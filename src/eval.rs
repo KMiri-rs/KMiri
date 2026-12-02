@@ -597,6 +597,9 @@ pub fn eval_entry<'tcx>(
     }
     let memory_map = mirch::resolve_memory_map(config.kmiri_toml.as_ref(), &phys_config);
     mirch::init_pseudo_physical_mem(phys_config, page_table_enabled, memory_map);
+    if let Some(toml) = &config.kmiri_toml {
+        mirch::preload_kalloc_files(toml);
+    }
 
     // Copy setting before we move `config`.
     let ignore_leaks = config.ignore_leaks;
