@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
+use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
 use super::virtio_blk::{VIRTIO_MMIO_WINDOW, VirtioBlkConfigToml};
 
@@ -67,6 +68,10 @@ pub struct KMiriConfigToml {
     /// (`clint.rs`).
     #[serde(default)]
     clint: Option<ClintConfigToml>,
+    /// A platform-level interrupt controller: the external interrupt of CPU 0
+    /// (`plic.rs`).
+    #[serde(default)]
+    plic: Option<PlicConfigToml>,
     /// Optional firmware memory map entries (`[[memory_map]]`).
     /// Ranges omitted below `total_mem_size` are non-RAM holes.
     /// When omitted, KMiri uses a default map with a firmware hole and a reserved
@@ -273,6 +278,16 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if let Some(plic) = &config.plic
+            && (!config.irq.enabled()
+                || plic.num_sources >= PLIC_MAX_SOURCES
+                || plic.base_addr.checked_add(PLIC_WINDOW).is_none())
+        {
+            return Err(format!(
+                "invalid `[plic]` in `{}`: the PLIC needs `[irq] enabled = true`, `num_sources` must be below {PLIC_MAX_SOURCES}, and the register window must fit in the address space",
+                path.display()
+            ));
+        }
         if !config.memory_map.is_empty() {
             let page = page_size() as u64;
             let mut sorted = config.memory_map.clone();
@@ -423,6 +438,10 @@ impl KMiriConfigToml {
 
     pub fn clint(&self) -> Option<&ClintConfigToml> {
         self.clint.as_ref()
+    }
+
+    pub fn plic(&self) -> Option<&PlicConfigToml> {
+        self.plic.as_ref()
     }
 }
 

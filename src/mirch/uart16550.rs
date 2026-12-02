@@ -9,11 +9,18 @@
 //!
 //! The model is a console that is always ready to send and never receives:
 //! a byte written to the transmit holding register goes to standard output at
-//! once, the line status register always reads "transmitter empty" and
-//! "no data", and no interrupt is ever pending (IIR reads 0x01, plus the FIFO
-//! bits once FCR enabled them). The other registers read back what was last
-//! written to them. The model raises no interrupt, so a driver that waits for
-//! a transmit or receive interrupt waits forever.
+//! once, and the line status register always reads "transmitter empty" and
+//! "no data". The other registers read back what was last written to them.
+//!
+//! The only interrupt is "transmit holding register empty". It becomes pending
+//! when a byte has been sent (at once, here) and when IER enables it while the
+//! register is empty (always, here); reading IIR while it is the reported
+//! interrupt, or turning it off in IER, ends it. While it is pending and
+//! enabled, IIR reads 0x02 instead of 0x01 ("no interrupt"), plus the FIFO
+//! bits once FCR enabled them, and the UART drives its interrupt line. The
+//! line goes to source `irq` of the PLIC (`plic.rs`) if the config names one;
+//! otherwise it is not connected and no interrupt reaches a CPU. No receive
+//! interrupt ever occurs, so a driver that waits for input waits forever.
 //!
 //! Register `n` is at offset `n << reg_shift`; an access may be up to
 //! `1 << reg_shift` bytes wide and uses its low 8 bits.
@@ -33,11 +40,16 @@ pub struct Uart16550ConfigToml {
     /// Register `n` is at `base_addr + (n << reg_shift)`.
     #[serde(default)]
     pub reg_shift: u32,
+    /// The PLIC source that the UART's interrupt line is wired to, if any.
+    #[serde(default)]
+    pub irq: Option<u32>,
 }
 
 const LCR_DLAB: u8 = 0x80;
 const FCR_FIFO_ENABLE: u8 = 0x01;
+const IER_THRI: u8 = 0x02;
 const IIR_NO_INTERRUPT: u8 = 0x01;
+const IIR_THRI: u8 = 0x02;
 const IIR_FIFOS_ENABLED: u8 = 0xc0;
 /// Transmit holding register empty and transmitter empty; no data ready.
 const LSR_IDLE: u8 = 0x60;
@@ -45,6 +57,10 @@ const LSR_IDLE: u8 = 0x60;
 pub struct Uart16550 {
     base_addr: u64,
     reg_shift: u32,
+    irq: Option<u32>,
+    /// "Transmit holding register empty" has happened and has not been
+    /// acknowledged since.
+    thr_ipending: bool,
     ier: u8,
     fcr: u8,
     lcr: u8,
@@ -59,6 +75,8 @@ impl Uart16550 {
         Self {
             base_addr: config.base_addr,
             reg_shift: config.reg_shift,
+            irq: config.irq,
+            thr_ipending: false,
             ier: 0,
             fcr: 0,
             lcr: 0,
@@ -92,16 +110,33 @@ impl Uart16550 {
         interp_ok(Some(offset >> self.reg_shift))
     }
 
-    fn read(&self, reg: u64) -> u8 {
+    /// Whether the transmit interrupt is pending and enabled.
+    fn thr_interrupt(&self) -> bool {
+        self.ier & IER_THRI != 0 && self.thr_ipending
+    }
+
+    /// The PLIC source of the interrupt line, if it is connected and high.
+    pub fn raised_irq(&self) -> Option<u32> {
+        self.irq.filter(|_| self.thr_interrupt())
+    }
+
+    fn read(&mut self, reg: u64) -> u8 {
         let dlab = self.lcr & LCR_DLAB != 0;
         match reg {
             0 if dlab => self.dll,
             0 => 0,
             1 if dlab => self.dlm,
             1 => self.ier,
-            2 =>
-                IIR_NO_INTERRUPT
-                    | if self.fcr & FCR_FIFO_ENABLE != 0 { IIR_FIFOS_ENABLED } else { 0 },
+            2 => {
+                let id = if self.thr_interrupt() {
+                    // Reading IIR while it reports this interrupt acknowledges it.
+                    self.thr_ipending = false;
+                    IIR_THRI
+                } else {
+                    IIR_NO_INTERRUPT
+                };
+                id | if self.fcr & FCR_FIFO_ENABLE != 0 { IIR_FIFOS_ENABLED } else { 0 }
+            }
             3 => self.lcr,
             4 => self.mcr,
             5 => LSR_IDLE,
@@ -119,9 +154,19 @@ impl Uart16550 {
                 let mut stdout = std::io::stdout();
                 let _ignore = stdout.write_all(&[value]);
                 let _ignore = stdout.flush();
+                // The byte is gone at once: the register is empty again.
+                self.thr_ipending = true;
             }
             1 if dlab => self.dlm = value,
-            1 => self.ier = value,
+            1 => {
+                // Turning the transmit interrupt on while the register is empty
+                // raises it, even if an IIR read had acknowledged it before;
+                // turning it off drops it (what QEMU's 16550 does).
+                if (self.ier ^ value) & IER_THRI != 0 {
+                    self.thr_ipending = value & IER_THRI != 0;
+                }
+                self.ier = value;
+            }
             2 => self.fcr = value,
             3 => self.lcr = value,
             4 => self.mcr = value,
@@ -176,7 +221,7 @@ pub fn volatile_on_uart16550<'tcx>(
     }
     match value {
         None => {
-            let byte = this.machine.uart16550.borrow()[index].read(reg);
+            let byte = this.machine.uart16550.borrow_mut()[index].read(reg);
             this.write_scalar(Scalar::from_uint(byte, size), dest)?;
         }
         Some(val) => {
