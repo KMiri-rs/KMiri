@@ -546,11 +546,14 @@ pub(crate) struct ActiveIrq {
 pub(crate) struct CpuIrqState {
     pub(crate) enabled: bool,
     pub(crate) pending: VecDeque<PendingIrq>,
+    /// The level interrupts that are masked on this CPU, one bit per vector
+    /// (`kern_miri_irq_source_set_enabled`).
+    pub(crate) masked_sources: [u64; 4],
 }
 
 impl CpuIrqState {
     fn new(enabled: bool) -> Self {
-        Self { enabled, pending: VecDeque::new() }
+        Self { enabled, pending: VecDeque::new(), masked_sources: [0; 4] }
     }
 }
 
@@ -871,13 +874,45 @@ impl<'tcx> MiriMachine<'tcx> {
         context.is_some_and(|thread| self.irq_active.contains_key(&thread))
     }
 
-    /// Whether an interrupt for CPU `cpu` is pending, queued or a level.
+    /// Whether the level interrupt `vector` is unmasked on CPU `cpu`.
+    pub(crate) fn irq_source_enabled(&self, cpu: usize, vector: u8) -> bool {
+        self.irq_cpus[cpu].masked_sources[usize::from(vector / 64)] & (1 << (vector % 64)) == 0
+    }
+
+    pub(crate) fn set_irq_source_enabled(&mut self, cpu: usize, vector: u8, enabled: bool) {
+        let word = &mut self.irq_cpus[cpu].masked_sources[usize::from(vector / 64)];
+        if enabled {
+            *word &= !(1 << (vector % 64));
+        } else {
+            *word |= 1 << (vector % 64);
+        }
+    }
+
+    /// Whether a device raises the level interrupt `vector` of CPU `cpu`,
+    /// masked or not.
+    pub(crate) fn irq_level_raised(&self, cpu: usize, vector: u8) -> bool {
+        self.clint
+            .as_ref()
+            .is_some_and(|clint| clint.vector_raised(cpu, vector, self.basic_block_count))
+    }
+
+    /// The level interrupt to deliver to CPU `cpu`: raised and not masked. The
+    /// software interrupt goes before the timer, as on RISC-V.
+    fn pending_level(&self, cpu: usize) -> Option<(u8, IrqSource)> {
+        [
+            (mirch::CLINT_SOFTWARE_VECTOR, IrqSource::Clint),
+            (mirch::CLINT_TIMER_VECTOR, IrqSource::Clint),
+        ]
+        .into_iter()
+        .find(|&(vector, _)| {
+            self.irq_source_enabled(cpu, vector) && self.irq_level_raised(cpu, vector)
+        })
+    }
+
+    /// Whether an interrupt for CPU `cpu` is pending: a queued one, or a level
+    /// that is raised and not masked.
     pub(crate) fn irq_pending(&self, cpu: usize) -> bool {
-        !self.irq_cpus[cpu].pending.is_empty()
-            || self
-                .clint
-                .as_ref()
-                .is_some_and(|clint| clint.pending_vector(cpu, self.basic_block_count).is_some())
+        !self.irq_cpus[cpu].pending.is_empty() || self.pending_level(cpu).is_some()
     }
 
     /// Takes the next interrupt to deliver to CPU `cpu`: a queued one first,
@@ -886,10 +921,10 @@ impl<'tcx> MiriMachine<'tcx> {
         if let Some(pending) = self.irq_cpus[cpu].pending.pop_front() {
             return Some(pending);
         }
-        let vector = self.clint.as_ref()?.pending_vector(cpu, self.basic_block_count)?;
+        let (vector, source) = self.pending_level(cpu)?;
         let event_id = self.next_irq_event_id;
         self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
-        Some(PendingIrq { vector, event_id, source: IrqSource::Clint, clock: None })
+        Some(PendingIrq { vector, event_id, source, clock: None })
     }
 
     pub(crate) fn maybe_queue_timer_irq(&mut self, cpu: usize) -> Option<u64> {
