@@ -1,4 +1,4 @@
-error: unsupported operation: CLINT at $HEX: a 2-byte access at $HEX is not one of its registers (4-byte `msip`, 8-byte `mtimecmp` and `mtime`, for 2 CPUs)
+error: unsupported operation: CLINT at $HEX: a 2-byte access at $HEX is not one of its registers (4-byte `msip`; `mtimecmp` and `mtime` as 8 bytes or as 4-byte halves; for 2 CPUs)
   --> tests/fail/kmiri/clint-narrow-access.rs:LL:CC
    |
 LL |     unsafe { std::ptr::read_volatile($HEX as *const u16) };
