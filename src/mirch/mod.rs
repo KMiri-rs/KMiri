@@ -10,6 +10,7 @@ mod physical_mem;
 mod plic;
 mod uart16550;
 mod virtio_blk;
+mod virtio_mmio_empty;
 
 pub use self::clint::*;
 pub use self::config::*;
@@ -19,3 +20,4 @@ pub use self::physical_mem::*;
 pub use self::plic::*;
 pub use self::uart16550::*;
 pub use self::virtio_blk::*;
+pub use self::virtio_mmio_empty::*;

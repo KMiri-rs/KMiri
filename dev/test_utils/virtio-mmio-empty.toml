@@ -1,0 +1,12 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[[virtio_mmio_empty]]
+base_addr = 0x1001000
+
+# The memory under the register window, as a kernel's device mapping.
+[[kalloc]]
+name = "virtio-mmio"
+base_addr = 0x1001000
+size = 0x1000
+align = 0x1000
