@@ -20,7 +20,9 @@
 
 use rustc_middle::ty::{self, Ty};
 
-use super::{Uart16550, VirtioBlk, VirtioMmio, VirtioMmioEmpty, VirtioRng, physical_mem};
+use super::{
+    PflashCfi01, Uart16550, VirtioBlk, VirtioMmio, VirtioMmioEmpty, VirtioRng, physical_mem,
+};
 use crate::*;
 
 /// One load or store of `size` bytes at physical address `paddr`.
@@ -54,6 +56,14 @@ pub trait Device {
         value: Option<u64>,
     ) -> InterpResult<'tcx, u64>;
 
+    /// Whether a load in the window reads the memory there instead of the
+    /// device, as a load from a ROM device in ROMD mode does on QEMU: the
+    /// array of a flash in read-array mode (`pflash_cfi01.rs`). Stores still
+    /// go to the device.
+    fn reads_as_memory(&self) -> bool {
+        false
+    }
+
     /// The PLIC source that the device's interrupt line goes to, if the line
     /// is connected and high.
     fn raised_irq(&self) -> Option<u32> {
@@ -80,6 +90,9 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     }
     for rng in toml.virtio_rng() {
         devices.push(Some(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, Box::new(VirtioRng)))));
+    }
+    for flash in toml.pflash_cfi01() {
+        devices.push(Some(Box::new(PflashCfi01::new(flash))));
     }
     devices
 }
@@ -175,8 +188,14 @@ pub fn volatile_on_device<'tcx>(
     };
     let Some(paddr) = device_paddr(ptr.addr().bytes()) else { return interp_ok(false) };
     let access = DeviceAccess { paddr, size: layout.size.bytes(), ty: Some(layout.ty) };
-    if slot_of(&this.machine, &access).is_none() {
-        return interp_ok(false);
+    match slot_of(&this.machine, &access) {
+        None => return interp_ok(false),
+        // The load reads memory, as any other load there would.
+        Some(Slot::Device(index))
+            if value.is_none()
+                && this.machine.devices[index].as_ref().unwrap().reads_as_memory() =>
+            return interp_ok(false),
+        Some(_) => {}
     }
     let integral = layout.ty.is_integral();
     let value = match value {
