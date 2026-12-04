@@ -27,7 +27,8 @@
 //! and goes before the CLINT's interrupts when several are pending, as on
 //! RISC-V.
 //!
-//! The only device with an interrupt line is the 16550 UART (`uart16550.rs`).
+//! The devices with an interrupt line are the 16550 UART (`uart16550.rs`) and
+//! the virtio MMIO transport (`virtio_mmio.rs`).
 
 use serde::Deserialize;
 
