@@ -1434,13 +1434,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let count = ecx.read_target_usize(count)? as usize;
                 dealloc_pages(ecx, paddr, count)?;
             }
-            "kern_miri_dealloc_heap_slot" => {
-                let [ptr, size] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let ptr = ecx.read_pointer(ptr)?;
-                let size = ecx.read_target_usize(size)? as usize;
-                ecx.dealloc_heap_slot(ptr, size)?;
-            }
             "kern_miri_object_born" => {
                 let [ptr, size, align] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
@@ -1480,13 +1473,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let align = ecx.read_target_usize(align)?;
                 let ptr = ecx.kernel_object_realloc_end(old, new, size, align)?;
                 ecx.write_pointer(ptr, dest)?;
-            }
-            "kern_miri_alloc_heap_slot" => {
-                let [ptr, size] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let ptr = ecx.read_pointer(ptr)?;
-                let size = ecx.read_target_usize(size)? as usize;
-                ecx.alloc_heap_slot(ptr, size)?;
             }
             "kern_miri_zero" => {
                 let [paddr, page_count] =

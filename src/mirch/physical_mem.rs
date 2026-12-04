@@ -714,9 +714,6 @@ pub struct PhysicalMemory {
     /// Allocations that stand for free slab slots rather than for heap
     /// objects; see `lazy_alloc_typed_slot_allocation`.
     pub free_slab_slots: BTreeSet<AllocId>,
-    /// Object size for the heap slot allocation being created by
-    /// `kern_miri_alloc_heap_slot`.
-    pub pending_heap_slot_size: Option<usize>,
     pub page_table: Option<PageTable>,
     /// For each physical address of untyped memory that an atomic access
     /// (`kernel_atomic_u32`) has written, the clock its writers released, so
@@ -732,7 +729,6 @@ impl PhysicalMemory {
             page_states: Vec::new(),
             init_masks: BTreeMap::new(),
             free_slab_slots: BTreeSet::new(),
-            pending_heap_slot_size: None,
             page_table: None,
             untyped_atomic_clocks: BTreeMap::new(),
         }
@@ -774,7 +770,6 @@ impl PhysicalMemory {
             page_states,
             init_masks: BTreeMap::new(),
             free_slab_slots: BTreeSet::new(),
-            pending_heap_slot_size: None,
             page_table: None,
             untyped_atomic_clocks: BTreeMap::new(),
         }

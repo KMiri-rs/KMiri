@@ -1,7 +1,7 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
 //! `kern_miri_copy` between untyped pages and a large heap object. The kernel
-//! places such an object directly on frames (`kern_miri_alloc_heap_slot` on
+//! places such an object directly on frames (`kern_miri_object_born` on
 //! untyped pages), so its pages stay untyped, but the object is an interpreter
 //! allocation: the copy must go through it, so that Rust accesses to the object
 //! see the result.
@@ -20,7 +20,7 @@ use std::ptr;
 use utils::*;
 
 unsafe extern "Rust" {
-    fn kern_miri_alloc_heap_slot(ptr: *mut u8, size: usize);
+    fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
 }
 
 fn main() {
@@ -28,8 +28,7 @@ fn main() {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
         kern_miri_alloc_pages(DST, 2);
-        let obj = ptr::with_exposed_provenance_mut::<u8>(LINEAR + DST);
-        kern_miri_alloc_heap_slot(obj, 8192);
+        let obj = kern_miri_object_born(ptr::with_exposed_provenance_mut(LINEAR + DST), 8192, 4096);
 
         let pattern: [u8; 100] = core::array::from_fn(|i| i as u8 + 1);
         kern_miri_write_bytes(SRC, pattern.as_ptr(), pattern.len());
