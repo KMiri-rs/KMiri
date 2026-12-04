@@ -227,6 +227,32 @@ pub fn dealloc_pages<'tcx>(
     paddr: usize,
     count: usize,
 ) -> InterpResult<'tcx, ()> {
+    // A kernel object still on the freed pages ends with them, as if freed: a
+    // later access through it is a use-after-free, a later free of it a
+    // double free. Freeing the pages is not itself reported. An object may
+    // start on an earlier page.
+    let (start, end) = (paddr as u64, (paddr + page_size() * count) as u64);
+    let ended: Vec<(u64, AllocId, u64)> = {
+        let global_state = this.machine.alloc_addresses.borrow();
+        global_state
+            .objects
+            .range(..end)
+            .rev()
+            // Objects do not overlap: none before the first one that ends
+            // before `start` reaches the pages.
+            .take_while(|(base, (len, _))| **base + (*len).max(1) > start)
+            .map(|(&base, &(len, id))| (base, id, len))
+            .collect()
+    };
+    for (base, alloc_id, len) in ended {
+        let addr = {
+            let mut global_state = this.machine.alloc_addresses.borrow_mut();
+            global_state.objects.remove(&base);
+            global_state.object_addrs[&alloc_id]
+        };
+        this.free_object(Pointer::new(None, Size::from_bytes(addr)), alloc_id, len)?;
+    }
+
     let mut global_state = this.machine.alloc_addresses.borrow_mut();
     let physical_mem = physical_mem_mut();
 

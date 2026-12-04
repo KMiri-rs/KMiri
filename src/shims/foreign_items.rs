@@ -1456,6 +1456,15 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let ptr = ecx.kernel_object_died(ptr)?;
                 ecx.write_pointer(ptr, dest)?;
             }
+            "kern_miri_object_died_layout" => {
+                let [ptr, size, align] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ptr = ecx.read_pointer(ptr)?;
+                let size = ecx.read_target_usize(size)?;
+                let align = ecx.read_target_usize(align)?;
+                let ptr = ecx.kernel_object_died_layout(ptr, size, align)?;
+                ecx.write_pointer(ptr, dest)?;
+            }
             "kern_miri_object_realloc_begin" => {
                 let [ptr] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let ptr = ecx.read_pointer(ptr)?;
