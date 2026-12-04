@@ -733,6 +733,24 @@ impl Tree {
         for i in 0..(self.roots.len()) {
             self.remove_useless_children(self.roots[i], live_tags);
         }
+        // Also remove wildcard subtree roots (never the main root at index 0) that are dead,
+        // childless and not exposed: no pointer carries their tag and no wildcard access can
+        // pick them, and a foreign access only reports UB on protected nodes, whose tags are live.
+        let keep: Vec<bool> = self
+            .roots
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                i == 0 || !self.is_useless(r, live_tags) || self.nodes.get(r).unwrap().is_exposed
+            })
+            .collect();
+        for (i, &k) in keep.iter().enumerate() {
+            if !k {
+                self.remove_useless_node(self.roots[i]);
+            }
+        }
+        let mut keep = keep.into_iter();
+        self.roots.retain(|_| keep.next().unwrap());
         // Right after the GC runs is a good moment to check if we can
         // merge some adjacent ranges that were made equal by the removal of some
         // tags (this does not necessarily mean that they have identical internal representations,
@@ -1199,11 +1217,9 @@ impl Node {
 
 impl VisitProvenance for Tree {
     fn visit_provenance(&self, visit: &mut VisitWith<'_>) {
-        // To ensure that the roots never get removed, we visit them.
-        // FIXME: it should be possible to GC wildcard tree roots.
-        for id in self.roots.iter().copied() {
-            visit(None, Some(self.nodes.get(id).unwrap().tag));
-        }
+        // The main root is never removed, so we visit it. Wildcard subtree roots are removed by
+        // `remove_unreachable_tags` once they are dead, childless and not exposed.
+        visit(None, Some(self.nodes.get(self.roots[0]).unwrap().tag));
         // We also need to keep around any exposed tags through which
         // an access could still happen.
         for (_id, node) in self.nodes.iter() {
