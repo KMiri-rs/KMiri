@@ -77,7 +77,8 @@ pub fn device_read<'tcx>(
     interp_ok(out)
 }
 
-/// The kernel's linear mapping of `paddr`, as an address with no provenance:
+/// The kernel's linear mapping of `paddr` (`paddr` itself on a machine without
+/// page tables), as an address with no provenance:
 /// the access finds whatever is there, as an access through a pointer cast
 /// from that address does.
 fn device_ptr(paddr: u64) -> Pointer {

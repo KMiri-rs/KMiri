@@ -127,6 +127,9 @@ impl PhysConfig {
             // Allocation lookup uses physical addresses without page tables. Give
             // interpreter-created Rust allocations matching identity addresses too.
             config.kernel_code_base_vaddr = 0;
+            // The kernel reaches physical memory at the physical address
+            // itself, and so does a device's DMA (`dma.rs`).
+            config.boot_pt_linear_mapping_base_vaddr = 0;
         }
         config
     }
