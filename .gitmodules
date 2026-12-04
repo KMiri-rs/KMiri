@@ -12,7 +12,7 @@
 	url = https://github.com/KMiri-rs/kern_miri-os-course.git
 [submodule "kmiri"]
 	path = kmiri
-	url = https://github.com/KMiri-rs/miri.git
+	url = https://github.com/KMiri-rs/KMiri.git
 [submodule "asterinas"]
 	path = asterinas
 	url = https://github.com/KMiri-rs/asterinas.git
