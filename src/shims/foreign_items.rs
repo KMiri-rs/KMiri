@@ -1685,20 +1685,23 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     throw_unsup_format!("`{link_name}`: unsupported access size {size}");
                 }
                 let layout = ecx.machine.layouts.uint(Size::from_bytes(size)).unwrap();
+                let value = match value {
+                    None => None,
+                    Some(value) => Some(ecx.read_scalar(value)?.to_u64()?),
+                };
                 let outside = mirch::outside_ram_paddr(ptr.addr().bytes() as usize);
-                let device = outside.and_then(|paddr| {
-                    ecx.machine.virtio_blk.borrow().as_ref()?.offset_of(paddr as u64)
-                });
-                if device.is_some_and(|offset| offset + size > mirch::VIRTIO_MMIO_WINDOW) {
-                    throw_unsup_format!("`{link_name}`: access crosses the end of a device's registers");
-                }
-                let floating = outside.is_some();
+                let device = match outside {
+                    Some(paddr) => {
+                        let access = mirch::DeviceAccess { paddr: paddr as u64, size, ty: None };
+                        mirch::device_access(ecx, &access, value)?
+                    }
+                    None => None,
+                };
                 match value {
                     None => {
-                        let read = if let Some(offset) = device {
-                            let mut blk = ecx.machine.virtio_blk.borrow_mut();
-                            blk.as_mut().unwrap().read(offset, size)?.into()
-                        } else if floating {
+                        let read = if let Some(read) = device {
+                            read.into()
+                        } else if outside.is_some() {
                             u128::MAX >> (128 - 8 * size)
                         } else {
                             let place = ecx.ptr_to_mplace(ptr, layout);
@@ -1706,20 +1709,11 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         };
                         ecx.write_scalar(Scalar::from_u64(read as u64), dest)?;
                     }
-                    Some(value) => {
-                        let value = ecx.read_scalar(value)?.to_u64()?;
-                        if let Some(offset) = device {
-                            // The device may access memory (DMA), so it is taken out of the
-                            // machine while it acts.
-                            let mut blk = ecx.machine.virtio_blk.borrow_mut().take().unwrap();
-                            let result = blk.write(ecx, offset, size, value);
-                            *ecx.machine.virtio_blk.borrow_mut() = Some(blk);
-                            result?;
-                        } else if !floating {
+                    Some(value) =>
+                        if outside.is_none() {
                             let place = ecx.ptr_to_mplace(ptr, layout);
                             ecx.write_scalar(Scalar::from_uint(value, layout.size), &place)?;
-                        }
-                    }
+                        },
                 }
             }
             "kern_miri_copy_untyped" => {

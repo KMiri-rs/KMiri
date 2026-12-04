@@ -58,11 +58,10 @@ pub struct KMiriConfigToml {
     /// Configuration for the simulated CPUs.
     #[serde(default)]
     smp: SmpConfigToml,
-    /// A virtio block device on the MMIO transport (`virtio_blk.rs`). Without
-    /// it, nothing is outside RAM.
+    /// A virtio block device on the MMIO transport (`virtio_blk.rs`).
     #[serde(default)]
     virtio_blk: Option<VirtioBlkConfigToml>,
-    /// 16550-compatible UARTs reached by volatile accesses (`uart16550.rs`).
+    /// 16550-compatible UARTs (`uart16550.rs`).
     #[serde(default)]
     uart16550: Vec<Uart16550ConfigToml>,
     /// A core-local interruptor: per-CPU timer and software interrupts
@@ -316,6 +315,35 @@ impl KMiriConfigToml {
             return Err(format!(
                 "invalid `[[virtio_mmio_empty]]` in `{}`: the register window must fit in the address space",
                 path.display()
+            ));
+        }
+        // The device bus (`bus.rs`) sends an access to the one device whose
+        // window it overlaps.
+        let mut windows: Vec<(u64, u64, &str)> = Vec::new();
+        if let Some(blk) = &config.virtio_blk {
+            windows.push((blk.mmio_base, VIRTIO_MMIO_WINDOW, "[virtio_blk]"));
+        }
+        for uart in &config.uart16550 {
+            windows.push((uart.base_addr, 8 << uart.reg_shift, "[[uart16550]]"));
+        }
+        if let Some(clint) = &config.clint {
+            windows.push((clint.base_addr, CLINT_WINDOW, "[clint]"));
+        }
+        if let Some(plic) = &config.plic {
+            windows.push((plic.base_addr, PLIC_WINDOW, "[plic]"));
+        }
+        for transport in &config.virtio_mmio_empty {
+            windows.push((transport.base_addr, VIRTIO_MMIO_EMPTY_WINDOW, "[[virtio_mmio_empty]]"));
+        }
+        windows.sort_unstable();
+        if let Some(pair) = windows.windows(2).find(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
+            return Err(format!(
+                "invalid devices in `{}`: the register windows of `{}` at {:#x} and `{}` at {:#x} overlap",
+                path.display(),
+                pair[0].2,
+                pair[0].0,
+                pair[1].2,
+                pair[1].0
             ));
         }
         if !config.memory_map.is_empty() {

@@ -1,0 +1,189 @@
+//! The device bus: the register windows of the devices that the KMiri config
+//! names, in one table of physical address ranges.
+//!
+//! A kernel reaches a device register in one of two ways, and both go through
+//! this table:
+//!
+//! - a volatile load or store (`volatile_on_device`). Its address is
+//!   translated by the current page table if there is one; without one (a
+//!   kernel without an MMU) it is the physical address.
+//! - `kern_miri_mmio_read` / `kern_miri_mmio_write` (`foreign_items.rs`), for
+//!   kernel virtual addresses that map outside RAM.
+//!
+//! An access that overlaps a device's window goes to that device, which
+//! reports one that is not exactly one of its registers. An access outside
+//! every window is not a device access: the caller handles it as memory, or
+//! as the floating bus outside RAM.
+//!
+//! A device is taken out of the machine while it acts, so that it can use the
+//! interpreter: access memory (DMA, `dma.rs`), read the time, wake a CPU.
+
+use rustc_middle::ty::{self, Ty};
+
+use super::{Uart16550, VirtioBlk, VirtioMmioEmpty, physical_mem};
+use crate::*;
+
+/// One load or store of `size` bytes at physical address `paddr`.
+pub struct DeviceAccess<'tcx> {
+    pub paddr: u64,
+    pub size: u64,
+    /// The type of a volatile access; `None` for `kern_miri_mmio_*`, which
+    /// always move an integer.
+    pub ty: Option<Ty<'tcx>>,
+}
+
+impl DeviceAccess<'_> {
+    /// One past the last byte accessed.
+    pub fn end(&self) -> u64 {
+        self.paddr.saturating_add(self.size)
+    }
+}
+
+/// A device on the bus.
+pub trait Device {
+    /// The register window: `size` bytes at physical address `base`.
+    fn window(&self) -> (u64, u64);
+
+    /// Performs `access`, which overlaps the window: a load if `value` is
+    /// `None`, returning the value read, or a store of `value`. A store of a
+    /// type that is not an integer passes 0 as `value`.
+    fn access<'tcx>(
+        &mut self,
+        this: &mut MiriInterpCx<'tcx>,
+        access: &DeviceAccess<'tcx>,
+        value: Option<u64>,
+    ) -> InterpResult<'tcx, u64>;
+
+    /// The PLIC source that the device's interrupt line goes to, if the line
+    /// is connected and high.
+    fn raised_irq(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// The devices of the KMiri config other than the CLINT and the PLIC, which
+/// the machine keeps by name for its interrupt logic.
+pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>>> {
+    let mut devices: Vec<Option<Box<dyn Device>>> = Vec::new();
+    if let Some(blk) = toml.virtio_blk() {
+        devices.push(Some(Box::new(VirtioBlk::new(blk))));
+    }
+    for uart in toml.uart16550() {
+        devices.push(Some(Box::new(Uart16550::new(uart))));
+    }
+    for transport in toml.virtio_mmio_empty() {
+        devices.push(Some(Box::new(VirtioMmioEmpty::new(transport))));
+    }
+    devices
+}
+
+enum Slot {
+    Clint,
+    Plic,
+    Device(usize),
+}
+
+/// The device whose window `access` overlaps.
+fn slot_of(machine: &MiriMachine<'_>, access: &DeviceAccess<'_>) -> Option<Slot> {
+    let overlaps = |(base, size): (u64, u64)| access.end() > base && access.paddr < base + size;
+    if machine.clint.as_ref().is_some_and(|clint| overlaps(clint.window())) {
+        return Some(Slot::Clint);
+    }
+    if machine.plic.as_ref().is_some_and(|plic| overlaps(plic.window())) {
+        return Some(Slot::Plic);
+    }
+    machine
+        .devices
+        .iter()
+        .position(|device| device.as_ref().is_some_and(|device| overlaps(device.window())))
+        .map(Slot::Device)
+}
+
+/// Performs `access` (a load if `value` is `None`, else a store of `value`) on
+/// the device whose window it overlaps, and returns the value read (0 for a
+/// store); `None` if it overlaps no window.
+pub fn device_access<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    access: &DeviceAccess<'tcx>,
+    value: Option<u64>,
+) -> InterpResult<'tcx, Option<u64>> {
+    let Some(slot) = slot_of(&this.machine, access) else { return interp_ok(None) };
+    let result = match slot {
+        Slot::Clint => {
+            let mut clint = this.machine.clint.take().unwrap();
+            let result = clint.access(this, access, value);
+            this.machine.clint = Some(clint);
+            result
+        }
+        Slot::Plic => {
+            let mut plic = this.machine.plic.take().unwrap();
+            let result = plic.access(this, access, value);
+            this.machine.plic = Some(plic);
+            result
+        }
+        Slot::Device(index) => {
+            let mut device = this.machine.devices[index].take().unwrap();
+            let result = device.access(this, access, value);
+            this.machine.devices[index] = Some(device);
+            result
+        }
+    };
+    interp_ok(Some(result?))
+}
+
+/// The physical address that a volatile access at `addr` goes to: through the
+/// current page table if there is one, else `addr` itself.
+fn device_paddr(addr: u64) -> Option<u64> {
+    match &physical_mem().page_table {
+        Some(page_table) => page_table.page_walk(addr as usize).map(|paddr| paddr as u64),
+        None => Some(addr),
+    }
+}
+
+/// Performs the volatile intrinsic `instance` if its pointer lands in the
+/// register window of a device, and returns whether it did.
+pub fn volatile_on_device<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    instance: ty::Instance<'tcx>,
+    args: &[OpTy<'tcx>],
+    dest: &PlaceTy<'tcx>,
+) -> InterpResult<'tcx, bool> {
+    if this.machine.clint.is_none()
+        && this.machine.plic.is_none()
+        && this.machine.devices.is_empty()
+    {
+        return interp_ok(false);
+    }
+    let name = this.tcx.item_name(instance.def_id());
+    let (ptr, layout, value) = match name.as_str() {
+        "volatile_load" | "unaligned_volatile_load" => {
+            let [ptr] = args else { return interp_ok(false) };
+            (this.read_pointer(ptr)?, dest.layout, None)
+        }
+        "volatile_store" | "unaligned_volatile_store" => {
+            let [ptr, val] = args else { return interp_ok(false) };
+            (this.read_pointer(ptr)?, val.layout, Some(val))
+        }
+        _ => return interp_ok(false),
+    };
+    let Some(paddr) = device_paddr(ptr.addr().bytes()) else { return interp_ok(false) };
+    let access = DeviceAccess { paddr, size: layout.size.bytes(), ty: Some(layout.ty) };
+    if slot_of(&this.machine, &access).is_none() {
+        return interp_ok(false);
+    }
+    let integral = layout.ty.is_integral();
+    let value = match value {
+        None => None,
+        // Devices take at most 8 bytes, except a UART with wide registers,
+        // which uses the low byte.
+        Some(val) if integral => Some(this.read_scalar(val)?.to_uint(layout.size)? as u64),
+        // The device reports the type before it uses the value.
+        Some(_) => Some(0),
+    };
+    let read = device_access(this, &access, value)?.unwrap();
+    if value.is_none() {
+        assert!(integral, "a device returned a value for a load of type `{}`", layout.ty);
+        this.write_scalar(Scalar::from_uint(read, layout.size), dest)?;
+    }
+    interp_ok(true)
+}

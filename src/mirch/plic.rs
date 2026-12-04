@@ -1,6 +1,6 @@
 //! A platform-level interrupt controller (PLIC, the SiFive layout that QEMU's
 //! `virt` machine also uses) at the address that `[plic]` in the KMiri config
-//! gives, reached through volatile loads and stores.
+//! gives, on the device bus (`bus.rs`).
 //!
 //! The PLIC collects the interrupt lines of devices ("sources", numbered from
 //! 1) and drives the external interrupt of CPU 0. Only that one target
@@ -29,9 +29,9 @@
 //!
 //! The only device with an interrupt line is the 16550 UART (`uart16550.rs`).
 
-use rustc_middle::ty;
 use serde::Deserialize;
 
+use super::bus::{Device, DeviceAccess};
 use crate::*;
 
 /// `[plic]` in the KMiri config.
@@ -204,50 +204,36 @@ impl Plic {
     }
 }
 
-/// Performs the volatile intrinsic `instance` if its pointer lands in the
-/// register window of the configured PLIC, and returns whether it did.
-pub fn volatile_on_plic<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    instance: ty::Instance<'tcx>,
-    args: &[OpTy<'tcx>],
-    dest: &PlaceTy<'tcx>,
-) -> InterpResult<'tcx, bool> {
-    let Some(plic) = &this.machine.plic else { return interp_ok(false) };
-    let name = this.tcx.item_name(instance.def_id());
-    let (ptr, size, value) = match name.as_str() {
-        "volatile_load" | "unaligned_volatile_load" => {
-            let [ptr] = args else { return interp_ok(false) };
-            (this.read_pointer(ptr)?, dest.layout.size, None)
-        }
-        "volatile_store" | "unaligned_volatile_store" => {
-            let [ptr, val] = args else { return interp_ok(false) };
-            (this.read_pointer(ptr)?, val.layout.size, Some(val))
-        }
-        _ => return interp_ok(false),
-    };
-    let addr = ptr.addr().bytes();
-    let Some(register) = plic.register(addr, size.bytes())? else { return interp_ok(false) };
-    let ty = match value {
-        None => dest.layout.ty,
-        Some(val) => val.layout.ty,
-    };
-    if !ty.is_integral() {
-        throw_unsup_format!(
-            "PLIC at {:#x}: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled",
-            plic.base_addr
-        );
+impl Device for Plic {
+    fn window(&self) -> (u64, u64) {
+        (self.base_addr, PLIC_WINDOW)
     }
-    match value {
-        None => {
-            let raised = this.machine.plic_raised_sources();
-            let read = this.machine.plic.as_mut().unwrap().read(register, &raised);
-            this.write_scalar(Scalar::from_uint(read, size), dest)?;
+
+    fn access<'tcx>(
+        &mut self,
+        this: &mut MiriInterpCx<'tcx>,
+        access: &DeviceAccess<'tcx>,
+        value: Option<u64>,
+    ) -> InterpResult<'tcx, u64> {
+        let addr = access.paddr;
+        let register = self.register(addr, access.size)?.unwrap();
+        if let Some(ty) = access.ty
+            && !ty.is_integral()
+        {
+            throw_unsup_format!(
+                "PLIC at {:#x}: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled",
+                self.base_addr
+            );
         }
-        Some(val) => {
-            let value = this.read_scalar(val)?.to_uint(size)?;
-            let value = u32::try_from(value).unwrap();
-            this.machine.plic.as_mut().unwrap().write(register, value);
+        match value {
+            None => {
+                let raised = this.machine.plic_raised_sources();
+                interp_ok(u64::from(self.read(register, &raised)))
+            }
+            Some(value) => {
+                self.write(register, u32::try_from(value).unwrap());
+                interp_ok(0)
+            }
         }
     }
-    interp_ok(true)
 }

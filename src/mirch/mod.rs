@@ -1,6 +1,7 @@
 //! Mirch is the core component of the KernMiri. This module mainly provides abstractions for
 //! pseudo physical memory which can be used to simulate the behaviors in physical memory of a system.
 
+mod bus;
 mod clint;
 mod config;
 mod config_toml;
@@ -12,6 +13,7 @@ mod uart16550;
 mod virtio_blk;
 mod virtio_mmio_empty;
 
+pub use self::bus::*;
 pub use self::clint::*;
 pub use self::config::*;
 pub use self::config_toml::*;
