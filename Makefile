@@ -163,6 +163,22 @@ else \
 fi
 endef
 
+# A read through a freed `Vec` buffer, or a second free of it, must be reported
+# as a use-after-free in the test's own code, though the buffer pointer only
+# carries the slot's address and the slot may be reused.
+define RUN_HEAP_UAF_TEST
+log=$$(mktemp); \
+if (cd $(PROJ)/tests/$(1) && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1; then \
+	cat "$$log"; rm -f "$$log"; echo "$(1) unexpectedly completed without aborting"; exit 1; \
+fi; \
+cat "$$log"; \
+if grep -qE "Undefined Behavior: .*(has been freed|use-after-free)" "$$log" && grep -qF "tests/$(1)/src/lib.rs" "$$log"; then \
+	echo "Observed expected use-after-free."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "$(1) failed without the expected use-after-free"; exit 1; \
+fi
+endef
+
 define RUN_FRAME_FROM_UNUSED_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/frame-from-unused && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1 || true; \
@@ -279,6 +295,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    task-switch-back task-exit-last task-exit-with-runnable \
                    irq-simulation irq-trap-path irq-rcu-uaf \
                    irq-rcu-uaf-lifo heap-box-drop \
+                   heap-vec-raw-uaf heap-vec-raw-uaf-reused heap-vec-double-free \
                    vmspace-activate-irq vmspace-activate-irq-control \
                    smp-ap-tasks smp-ap-task-returns smp-data-race \
                    smp-ipi-call smp-tlb-shootdown smp-halt-idle \
@@ -339,6 +356,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_FRAME_FROM_UNUSED_TEST); \
 		elif [ "$${test}" = memory-map-hole-unbacked ]; then \
 			$(RUN_MEMORY_MAP_HOLE_UNBACKED_TEST); \
+		elif [ "$${test}" = heap-vec-raw-uaf ] || [ "$${test}" = heap-vec-raw-uaf-reused ] || [ "$${test}" = heap-vec-double-free ]; then \
+			$(call RUN_HEAP_UAF_TEST,$${test}); \
 		else \
 			(cd $(PROJ)/tests/$${test} && $(ASTERINAS_ENV_VARS) cargo osdk miri test); \
 		fi; \

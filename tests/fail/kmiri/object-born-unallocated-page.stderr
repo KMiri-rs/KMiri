@@ -1,0 +1,12 @@
+error: unsupported operation: KMiri: the allocator handed out the block $HEX..$HEX, which is neither in a slab slot nor on allocated untyped pages
+  --> tests/fail/kmiri/object-born-unallocated-page.rs:LL:CC
+   |
+LL |         kern_miri_object_born(at(LINEAR + DST), 24, 8);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

@@ -109,6 +109,9 @@ pub struct GlobalStateInner {
     pub objects: std::collections::BTreeMap<u64, (u64, AllocId)>,
     /// kmiri: objects being reallocated, left out of address lookups.
     pub suspended_objects: FxHashMap<u64, (u64, AllocId)>,
+    /// kmiri: the address each live object was handed out at, to free it by
+    /// when its page is freed under it (`mirch::dealloc_pages`).
+    pub object_addrs: FxHashMap<AllocId, u64>,
 }
 
 impl VisitProvenance for GlobalStateInner {
@@ -129,6 +132,7 @@ impl VisitProvenance for GlobalStateInner {
             pool_allocs: _,
             objects: _,
             suspended_objects: _,
+            object_addrs: _,
         } = self;
         // Though base_addr, int_to_ptr_map, and exposed contain AllocIds, we do not want to visit them.
         // int_to_ptr_map and exposed must contain only live allocations, and those
@@ -163,6 +167,7 @@ impl GlobalStateInner {
             pool_allocs: FxHashMap::default(),
             objects: Default::default(),
             suspended_objects: FxHashMap::default(),
+            object_addrs: FxHashMap::default(),
         }
     }
 
