@@ -16,14 +16,14 @@ mod utils;
 use utils::*;
 
 unsafe extern "Rust" {
-    fn kern_miri_alloc_heap_slot(ptr: *mut u8, size: usize);
+    fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
 }
 
 fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(DST, 2);
-        kern_miri_alloc_heap_slot(at(LINEAR + DST + 4096), 4096);
+        kern_miri_object_born(at(LINEAR + DST + 4096), 4096, 4096);
 
         let mut buf = [0u8; 200];
         kern_miri_copy(buf.as_mut_ptr(), at(LINEAR + DST + 4000), buf.len()); //~ ERROR: unsupported operation

@@ -521,11 +521,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if occupied {
                 return None;
             }
-            // A heap object gets an allocation of exactly its own size, like a
-            // Rust heap allocation in Miri; other typed slots span the slot.
-            if let Some(size) = mirch::physical_mem_mut().pending_heap_slot_size.take() {
-                return Some(self.kernel_allocation_at(slot_start, size, align));
-            }
             // The slot has existed since the page was typed, however late it is
             // first touched.
             let made_at = self
@@ -541,133 +536,13 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 // accessing a free slot through its address, e.g. the
                 // free-list link that `SlabSlotList::push` writes into the
                 // slot. The allocation stands for the free slot until
-                // `alloc_heap_slot` hands the slot out.
+                // `kern_miri_object_born` hands the slot out.
                 mirch::physical_mem_mut().free_slab_slots.insert(alloc_id);
             }
             return Some(alloc_id);
         }
 
         None
-    }
-
-    fn dealloc_heap_slot(&mut self, ptr: Pointer, size: usize) -> InterpResult<'tcx, ()> {
-        let this = self.eval_context_ref();
-        let (alloc_id, _, _) = this.ptr_get_alloc_id(ptr, 0)?;
-        if this.memory.alloc_map().get(alloc_id).is_none() {
-            return interp_ok(());
-        }
-
-        // Deallocate through the pointer the kernel passed to
-        // `GlobalAlloc::dealloc`, as Miri's own `__rust_dealloc` shim does.
-        // The free-list link is written into the slot only after this, through
-        // the slot's address (see `SlabSlotList::push`), so this pointer is
-        // still valid.
-        // Using the root tag instead would make the deallocation's write
-        // access pop the item of the very `Box` being dropped, which is
-        // weakly protected while it is passed by value (e.g. to `mem::drop`),
-        // and report UB for every such drop.
-        let align = this.get_alloc_info(alloc_id).align;
-        let kind = MemoryKind::Machine(MiriMemoryKind::Kernel);
-        self.eval_context_mut().deallocate_ptr(
-            ptr,
-            Some((Size::from_bytes(size as u64), align)),
-            kind,
-        )?;
-        interp_ok(())
-    }
-
-    /// Creates the allocation for a heap object that the kernel placed
-    /// directly on frames from its frame allocator instead of in a slab slot.
-    ///
-    /// Such frames are untyped pages, so there is no slot to look up: the
-    /// object gets an allocation of exactly `size` bytes starting at its first
-    /// page. Returns `false` if `vaddr` is not on an untyped page.
-    fn alloc_large_heap_object(&self, vaddr: u64, size: usize) -> InterpResult<'tcx, bool> {
-        let this = self.eval_context_ref();
-        if !this.machine.is_page_table_enabled() {
-            return interp_ok(false);
-        }
-        let page_size = mirch::page_size();
-        let vaddr = vaddr as usize;
-        let paddr = mirch::page_walk_or(vaddr, || unreachable!())
-            .or_else(|| mirch::try_kernel_code_vaddr_to_paddr(vaddr))
-            .or_else(|| mirch::try_boot_pt_vaddr_to_paddr(vaddr));
-        let Some(paddr) = paddr else {
-            return interp_ok(false);
-        };
-        let is_untyped = |paddr: usize| {
-            mirch::physical_mem().page_states.get(paddr / page_size) == Some(&PageState::Untyped)
-        };
-        if !is_untyped(paddr) {
-            return interp_ok(false);
-        }
-
-        if paddr % page_size != 0 {
-            throw_unsup_format!(
-                "KMiri: large heap object at {vaddr:#x} does not start on a page boundary"
-            );
-        }
-        let end = paddr + size;
-        if let Some(bad) = (paddr..end).step_by(page_size).find(|page| !is_untyped(*page)) {
-            throw_unsup_format!(
-                "KMiri: {size}-byte large heap object at {vaddr:#x} covers the page at paddr {bad:#x}, which is not an allocated untyped page"
-            );
-        }
-        {
-            let global_state = this.machine.alloc_addresses.borrow();
-            let pos = global_state.int_to_ptr_map.partition_point(|(addr, _)| *addr < paddr as u64);
-            if let Some((live, _)) = global_state.int_to_ptr_map.get(pos) {
-                if *live < end as u64 {
-                    throw_unsup_format!(
-                        "KMiri: {size}-byte large heap object at {vaddr:#x} overlaps a live allocation at paddr {live:#x}"
-                    );
-                }
-            }
-        }
-        this.kernel_allocation_at(paddr, size, page_size);
-        interp_ok(true)
-    }
-
-    fn alloc_heap_slot(&mut self, ptr: Pointer, size: usize) -> InterpResult<'tcx, ()> {
-        let this = self.eval_context_mut();
-        if this.alloc_large_heap_object(ptr.addr().bytes(), size)? {
-            return interp_ok(());
-        }
-        // A free slot is covered by the allocation that stands for it (see
-        // `lazy_alloc_typed_slot_allocation`), e.g. because the free-list link
-        // was written into it. End that allocation: the object replaces it.
-        if let Some(free_id) = this.alloc_id_from_addr(ptr.addr().bytes(), 0) {
-            if mirch::physical_mem_mut().free_slab_slots.remove(&free_id) {
-                let info = this.get_alloc_info(free_id);
-                // `ptr` may still carry the provenance of the object that last
-                // lived in this slot, so free the slot through its address.
-                this.deallocate_ptr(
-                    Pointer::new(Some(Provenance::Wildcard), ptr.addr()),
-                    Some((info.size, info.align)),
-                    MemoryKind::Machine(MiriMemoryKind::Kernel),
-                )?;
-            }
-        }
-        // Look the slot up by address, so that a fresh allocation of `size`
-        // bytes is created here even if `ptr` still carries the provenance of
-        // the object that previously lived in this slot.
-        mirch::physical_mem_mut().pending_heap_slot_size = Some(size);
-        let alloc_id = this.alloc_id_from_addr(ptr.addr().bytes(), 0);
-        let reused = mirch::physical_mem_mut().pending_heap_slot_size.take().is_some();
-        let Some(alloc_id) = alloc_id else {
-            throw_unsup_format!(
-                "KMiri: heap slot at {:#x} is not in a typed slab page",
-                ptr.addr().bytes()
-            );
-        };
-        let live_size = this.get_alloc_info(alloc_id).size.bytes();
-        if reused && live_size != size as u64 {
-            throw_unsup_format!(
-                "KMiri: heap slot at {:#x} already has a live {live_size}-byte allocation; cannot hand out a {size}-byte object",
-                ptr.addr().bytes()
-            );
-        }
-        interp_ok(())
     }
 
     /// Construct a new alloc when a fresh paddr is accessed the first time.
