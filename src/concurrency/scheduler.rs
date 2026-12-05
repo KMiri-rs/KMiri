@@ -149,7 +149,8 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 return interp_ok(SchedulingAction::ExecuteStep);
             }
             // With a CLINT, time moves on to the next timer interrupt of a
-            // halted CPU; nothing else would happen before it.
+            // halted CPU or the next time a device changes by itself, until
+            // one of them wakes a CPU; nothing else would happen before.
             let halted: Vec<usize> = (0..ecx.machine.threads.num_cpus())
                 .filter(|&c| ecx.machine.threads.is_cpu_halted(c))
                 .collect();
@@ -160,11 +161,20 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 .copied()
                 .filter(|&c| ecx.machine.irq_source_enabled(c, crate::mirch::CLINT_TIMER_VECTOR))
                 .collect();
-            if let Some(clint) = &mut ecx.machine.clint
-                && clint.skip_to_next_timer(&timer_cpus, block_count)
-            {
-                let woken: Vec<usize> =
-                    halted.iter().copied().filter(|&c| ecx.machine.irq_pending(c)).collect();
+            let mut woken: Vec<usize> = Vec::new();
+            loop {
+                let device_event = ecx.machine.next_device_event;
+                let Some(clint) = &mut ecx.machine.clint else { break };
+                if !clint.skip_to_next_event(&timer_cpus, device_event, block_count) {
+                    break;
+                }
+                crate::mirch::advance_devices(&mut ecx.machine);
+                woken = halted.iter().copied().filter(|&c| ecx.machine.irq_pending(c)).collect();
+                if !woken.is_empty() {
+                    break;
+                }
+            }
+            if !woken.is_empty() {
                 for &cpu in &woken {
                     ecx.machine.threads.set_cpu_halted(cpu, false);
                 }

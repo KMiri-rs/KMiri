@@ -814,6 +814,9 @@ pub struct MiriMachine<'tcx> {
     /// other than the CLINT and the PLIC. A slot is empty while its device
     /// acts.
     pub(crate) devices: Vec<Option<Box<dyn mirch::Device>>>,
+    /// The earliest `mtime` at which one of `devices` changes by itself
+    /// (`Device::next_event`); `u64::MAX` if none will.
+    pub(crate) next_device_event: u64,
     /// The CLINT of the KMiri config.
     pub(crate) clint: Option<mirch::Clint>,
     /// The PLIC of the KMiri config.
@@ -875,6 +878,11 @@ impl<'tcx> MiriMachine<'tcx> {
             self.threads.cpu_thread(cpu)
         };
         context.is_some_and(|thread| self.irq_active.contains_key(&thread))
+    }
+
+    /// The CLINT's `mtime` now; 0 without a CLINT.
+    pub(crate) fn mtime_now(&self) -> u64 {
+        self.clint.as_ref().map_or(0, |clint| clint.mtime(self.basic_block_count))
     }
 
     /// Whether the level interrupt `vector` is unmasked on CPU `cpu`.
@@ -1135,6 +1143,9 @@ impl<'tcx> MiriMachine<'tcx> {
                 .as_ref()
                 .map(|toml| mirch::devices_from_config(toml))
                 .unwrap_or_default(),
+            // The first basic block brings the devices up to time 0 and finds
+            // their first event.
+            next_device_event: 0,
             clint: config
                 .kmiri_toml
                 .as_ref()
@@ -2479,6 +2490,11 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         ecx.machine.basic_block_count += 1u64; // a u64 that is only incremented by 1 will "never" overflow
+        if ecx.machine.next_device_event != u64::MAX
+            && ecx.machine.mtime_now() >= ecx.machine.next_device_event
+        {
+            mirch::advance_devices(&mut ecx.machine);
+        }
         ecx.machine.since_gc += 1;
         // Possibly report our progress. This will point at the terminator we are about to execute.
         if let Some(report_progress) = ecx.machine.report_progress {

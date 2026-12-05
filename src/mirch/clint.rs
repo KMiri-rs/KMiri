@@ -22,8 +22,10 @@
 //!
 //! `mtime` is virtual: it advances by one every `basic_blocks_per_tick` basic
 //! blocks that any CPU executes. When every CPU waits for an interrupt, time
-//! jumps to the earliest `mtimecmp` of a waiting CPU; if there is none, nothing
-//! can wake them and the program is reported as halted. `mtimecmp` starts at
+//! jumps to the earliest `mtimecmp` of a waiting CPU or the earliest time a
+//! device changes by itself (input arriving at the UART, `uart16550.rs`),
+//! whichever comes first; if there is neither, nothing can wake them and the
+//! program is reported as halted. `mtimecmp` starts at
 //! `u64::MAX`, so no timer interrupt is pending until the program sets one
 //! (the specification leaves the reset value unspecified).
 //!
@@ -114,11 +116,22 @@ impl Clint {
         }
     }
 
-    /// Advances `mtime` to the earliest compare value of the CPUs in `cpus`
-    /// that lies in the future, and returns whether there was one.
-    pub fn skip_to_next_timer(&mut self, cpus: &[usize], basic_block_count: u64) -> bool {
+    /// Advances `mtime` to the earliest future event: a compare value of the
+    /// CPUs in `cpus`, or `device_event`, the next time a device changes by
+    /// itself. Returns whether there was one.
+    pub fn skip_to_next_event(
+        &mut self,
+        cpus: &[usize],
+        device_event: u64,
+        basic_block_count: u64,
+    ) -> bool {
         let now = self.mtime(basic_block_count);
-        let Some(next) = cpus.iter().map(|&cpu| self.mtimecmp[cpu]).filter(|&t| t > now).min()
+        let Some(next) = cpus
+            .iter()
+            .map(|&cpu| self.mtimecmp[cpu])
+            .chain([device_event])
+            .filter(|&t| t > now)
+            .min()
         else {
             return false;
         };

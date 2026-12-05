@@ -13,9 +13,10 @@
 //! - Transmit: a byte written to THR goes to standard output at once, so the
 //!   transmit holding register and the transmitter are always empty.
 //! - Receive: the input is the `[[uart16550.input]]` entries of the config, in
-//!   order. The bytes of an entry arrive once the UART has sent its `after`
-//!   text since the previous entry arrived (at once if it has none), as a test
-//!   script types into QEMU's console when it sees a prompt. Arrived bytes
+//!   order. The bytes of an entry arrive `delay` ticks of the CLINT's `mtime`
+//!   (`clint.rs`) after the UART has sent its `after` text since the previous
+//!   entry arrived (`after` empty: from then on), as a test script types into
+//!   QEMU's console a while after it sees a prompt. Arrived bytes
 //!   enter the receiver as fast as it takes them, as QEMU lets its character
 //!   backend deliver them: with the FIFO (FCR bit 0) while it holds fewer
 //!   bytes than its trigger level, one more once it holds more, and none while
@@ -72,12 +73,14 @@ pub struct Uart16550ConfigToml {
     pub input: Vec<Uart16550InputToml>,
 }
 
-/// `[[uart16550.input]]` in the KMiri config: bytes that arrive once the UART
-/// has sent `after`.
+/// `[[uart16550.input]]` in the KMiri config: bytes that arrive `delay`
+/// `mtime` ticks after the UART has sent `after`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Uart16550InputToml {
     #[serde(default)]
     pub after: String,
+    #[serde(default)]
+    pub delay: u64,
     pub bytes: String,
 }
 
@@ -133,6 +136,11 @@ pub struct Uart16550 {
     /// The last bytes sent since the previous entry arrived, as many as the
     /// `after` of the next one.
     sent: Vec<u8>,
+    /// The entry whose `after` has been sent, with the `mtime` at which its
+    /// bytes arrive.
+    scheduled: Option<(u64, Vec<u8>)>,
+    /// The `mtime` the model has been brought up to (`Device::advance`).
+    now: u64,
     /// Arrived bytes that the receiver has not taken yet.
     arrived: VecDeque<u8>,
 }
@@ -155,6 +163,8 @@ impl Uart16550 {
             rbr: 0,
             input: config.input.iter().cloned().collect(),
             sent: Vec::new(),
+            scheduled: None,
+            now: 0,
             arrived: VecDeque::new(),
         };
         uart.deliver();
@@ -203,16 +213,27 @@ impl Uart16550 {
         }
     }
 
-    /// Lets the entries whose `after` has been sent arrive, and moves arrived
-    /// bytes into the receiver while it takes them.
+    /// Schedules the entries whose `after` has been sent, lets those due by
+    /// `now` arrive, and moves arrived bytes into the receiver while it takes
+    /// them.
     fn deliver(&mut self) {
-        while let Some(entry) = self.input.front() {
+        let now = self.now;
+        loop {
+            if let Some((due, _)) = &self.scheduled {
+                if *due > now {
+                    break;
+                }
+                let (_, bytes) = self.scheduled.take().unwrap();
+                self.arrived.extend(bytes);
+                self.sent.clear();
+                continue;
+            }
+            let Some(entry) = self.input.front() else { break };
             if !self.sent.ends_with(entry.after.as_bytes()) {
                 break;
             }
             let entry = self.input.pop_front().unwrap();
-            self.arrived.extend(entry.bytes.into_bytes());
-            self.sent.clear();
+            self.scheduled = Some((now.saturating_add(entry.delay), entry.bytes.into_bytes()));
         }
         loop {
             if self.room() == 0 {
@@ -366,5 +387,14 @@ impl Device for Uart16550 {
     /// The PLIC source of the interrupt line, if it is connected and high.
     fn raised_irq(&self) -> Option<u32> {
         self.irq.filter(|_| self.interrupt().is_some())
+    }
+
+    fn next_event(&self) -> Option<u64> {
+        self.scheduled.as_ref().map(|&(due, _)| due)
+    }
+
+    fn advance(&mut self, now: u64) {
+        self.now = now;
+        self.deliver();
     }
 }
