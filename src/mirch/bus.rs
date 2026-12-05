@@ -69,6 +69,28 @@ pub trait Device {
     fn raised_irq(&self) -> Option<u32> {
         None
     }
+
+    /// The `mtime` at which the device next changes by itself, without an
+    /// access (input that arrives at a set time), if it will.
+    fn next_event(&self) -> Option<u64> {
+        None
+    }
+
+    /// Brings the device up to time `now` (`mtime`): what was due by then has
+    /// happened.
+    fn advance(&mut self, _now: u64) {}
+}
+
+/// Brings every device up to the current `mtime`, and records when the next
+/// one changes by itself (`MiriMachine::next_device_event`).
+pub fn advance_devices(machine: &mut MiriMachine<'_>) {
+    let now = machine.mtime_now();
+    let mut next = u64::MAX;
+    for device in machine.devices.iter_mut().flatten() {
+        device.advance(now);
+        next = next.min(device.next_event().unwrap_or(u64::MAX));
+    }
+    machine.next_device_event = next;
 }
 
 /// The devices of the KMiri config other than the CLINT and the PLIC, which
@@ -143,8 +165,10 @@ pub fn device_access<'tcx>(
         }
         Slot::Device(index) => {
             let mut device = this.machine.devices[index].take().unwrap();
+            device.advance(this.machine.mtime_now());
             let result = device.access(this, access, value);
             this.machine.devices[index] = Some(device);
+            advance_devices(&mut this.machine);
             result
         }
     };
