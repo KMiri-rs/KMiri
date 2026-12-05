@@ -139,6 +139,21 @@ enum Memory {
     Device,
 }
 
+/// Whether an allocation of the interpreter holds a byte of physical memory in
+/// `[paddr, end)`.
+pub fn overlaps_allocation(this: &MiriInterpCx<'_>, paddr: u64, end: u64) -> bool {
+    let candidates: Vec<(u64, AllocId)> = {
+        let state = this.machine.alloc_addresses.borrow();
+        let map = &state.int_to_ptr_map;
+        let first = map.partition_point(|(base, _)| *base < paddr);
+        let last = map.partition_point(|(base, _)| *base < end);
+        map[first.saturating_sub(1)..last].to_vec()
+    };
+    candidates
+        .into_iter()
+        .any(|(base, alloc_id)| base + this.get_alloc_info(alloc_id).size.bytes() > paddr)
+}
+
 fn pieces<'tcx>(
     this: &MiriInterpCx<'tcx>,
     paddr: u64,

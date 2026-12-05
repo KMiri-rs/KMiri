@@ -1,0 +1,7 @@
+total_mem_size = 0x08000000
+
+# Where QEMU's `virt` puts the first virtio-gpu-device when it is the only
+# virtio device (its last slot).
+[[virtio_gpu]]
+base_addr = 0x10008000
+screendump = "../../target/kmiri-virtio-gpu-test.ppm"

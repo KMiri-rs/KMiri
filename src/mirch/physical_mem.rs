@@ -82,6 +82,18 @@ pub fn is_ram_range(paddr: usize, len: usize) -> bool {
     false
 }
 
+/// Whether no page in `[paddr, end)` has been taken: each is `Unused`, `NonRam`
+/// or beyond the physical memory.
+pub fn pages_unused(paddr: u64, end: u64) -> bool {
+    let page = page_size() as u64;
+    (paddr / page..end.div_ceil(page)).all(|index| {
+        matches!(
+            physical_mem().page_states.get(index as usize),
+            None | Some(PageState::Unused | PageState::NonRam)
+        )
+    })
+}
+
 /// Returns whether the page at `paddr` is a non-RAM hole/reserved page inside `[0, total_mem_size)`.
 pub fn is_non_ram_page(paddr: usize) -> bool {
     let index = paddr / page_size();

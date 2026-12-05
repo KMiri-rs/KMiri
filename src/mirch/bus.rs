@@ -21,7 +21,7 @@
 use rustc_middle::ty::{self, Ty};
 
 use super::{
-    PflashCfi01, Uart16550, VirtioBlk, VirtioMmio, VirtioMmioEmpty, VirtioRng, physical_mem,
+    PflashCfi01, Uart16550, VirtioBlk, VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioRng, physical_mem,
 };
 use crate::*;
 
@@ -113,6 +113,10 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     for rng in toml.virtio_rng() {
         devices.push(Some(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, Box::new(VirtioRng)))));
     }
+    for gpu in toml.virtio_gpu() {
+        let device = Box::new(VirtioGpu::new(gpu));
+        devices.push(Some(Box::new(VirtioMmio::new(gpu.base_addr, gpu.irq, device))));
+    }
     for flash in toml.pflash_cfi01() {
         devices.push(Some(Box::new(PflashCfi01::new(flash))));
     }
@@ -139,6 +143,12 @@ fn slot_of(machine: &MiriMachine<'_>, access: &DeviceAccess<'_>) -> Option<Slot>
         .iter()
         .position(|device| device.as_ref().is_some_and(|device| overlaps(device.window())))
         .map(Slot::Device)
+}
+
+/// Whether the `size` bytes at physical address `paddr` overlap the register
+/// window of a device.
+pub fn overlaps_device(machine: &MiriMachine<'_>, paddr: u64, size: u64) -> bool {
+    slot_of(machine, &DeviceAccess { paddr, size, ty: None }).is_some()
 }
 
 /// Performs `access` (a load if `value` is `None`, else a store of `value`) on
