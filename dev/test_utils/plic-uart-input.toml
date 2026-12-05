@@ -1,0 +1,33 @@
+page_table = false
+total_mem_size = 0x10000000
+
+[irq]
+enabled = true
+# The test enables interrupts itself, after setting up the UART.
+enabled_at_start = false
+
+# The UART's interrupt line is PLIC source 10, as on QEMU's `virt`.
+[plic]
+base_addr = 0xc000000
+
+[[uart16550]]
+base_addr = 0x1000000
+irq = 10
+
+# Fourteen bytes, once the UART has sent "?".
+[[uart16550.input]]
+after = "?"
+bytes = "hello, world!\n"
+
+# The memory under the register windows, as a kernel's device mappings.
+[[kalloc]]
+name = "uart"
+base_addr = 0x1000000
+size = 0x100
+align = 0x100
+
+[[kalloc]]
+name = "plic"
+base_addr = 0xc000000
+size = 0x200008
+align = 0x4
