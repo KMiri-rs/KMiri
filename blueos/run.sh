@@ -13,9 +13,11 @@
 #
 # Environment: BLUEOS_KERNEL (default: ./kernel), BLUEOS_WORK (default: ./work),
 # BLUEOS_BUILD_TYPE (the kernel's build type, debug or release; default: debug),
-# KMIRI_FLAGS (Miri flags, default when unset: -Zmiri-disable-stacked-borrows),
-# BLUEOS_MIRI_TEST_FILTER (tests `test` runs, in libtest form: name filters,
-# --exact; default: all).
+# BLUEOS_IMAGE (the test kernel that build and test take: kernel_unittest, the
+# unit tests, or kernel_integration_test, the kernel integration tests; default:
+# kernel_unittest), KMIRI_FLAGS (Miri flags, default when unset:
+# -Zmiri-disable-stacked-borrows), BLUEOS_MIRI_TEST_FILTER (unit tests `test`
+# runs, in libtest form: name filters, --exact; default: all).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -25,6 +27,7 @@ export RUSTUP_TOOLCHAIN=nightly-2026-11-16
 BUILD_TYPE=${BLUEOS_BUILD_TYPE:-debug}
 OUT=$KERNEL/out/kmiri.$BUILD_TYPE.dsc
 SYSROOT=$WORK/miri-sysroot
+IMAGE=${BLUEOS_IMAGE:-kernel_unittest}
 LIB=$WORK/rust-lib
 TARGET=$KERNEL/build/scripts/kmiri/riscv64-vivo-blueos.json
 
@@ -52,10 +55,10 @@ setup() {
 
 build() {
     (cd "$KERNEL" && gn gen "$OUT" --args="board=\"kmiri\" build_type=\"$BUILD_TYPE\" syscall_mode=\"dsc\" miri_sysroot=\"$SYSROOT\"")
-    # Everything the unit-test kernel needs; building that target itself
-    # would interpret it.
+    # Everything the test kernel needs; building that target itself would
+    # interpret it.
     local deps
-    deps=$(ninja -C "$OUT" -t query bin/kernel_unittest |
+    deps=$(ninja -C "$OUT" -t query "bin/$IMAGE" |
         awk '/^  input:/ { f = 1; next } /^  outputs:/ { f = 0 } f { sub(/^ *(\|\| |\| )?/, ""); print }' |
         sort -u)
     # shellcheck disable=SC2086
@@ -66,12 +69,12 @@ build() {
 log_end() {
     if grep -q "^Oops: " "$1" && grep -q "^Memory: total=" "$1"; then
         echo panic
-    elif grep -q "^---- Done kernel unittests" "$1"; then
+    elif grep -q "^---- Done kernel unittests\|^Kernel integration test end\." "$1"; then
         echo done
     fi
 }
 
-# Interprets the unit-test kernel once, with the tests BLUEOS_MIRI_TEST_FILTER
+# Interprets the test kernel once, with the unit tests BLUEOS_MIRI_TEST_FILTER
 # selects; the output goes to file $2, and to stdout as well if $3 is given.
 # The kernel's panic handler ends in `loop {}` (natively too), and the kernel
 # idles once the tests are done, so the run stops after the panic report or
@@ -80,7 +83,7 @@ log_end() {
 interpret() {
     local secs=$1 log=$2 cmd pid
     END=
-    cmd=$(cd "$OUT" && ninja -t commands bin/kernel_unittest | tail -1)
+    cmd=$(cd "$OUT" && ninja -t commands "bin/$IMAGE" | tail -1)
     : >"$log"
     (cd "$OUT" && exec setsid timeout "$secs" bash -c "$cmd") >"$log" 2>&1 &
     pid=$!
