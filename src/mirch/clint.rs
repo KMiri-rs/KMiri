@@ -24,10 +24,11 @@
 //! `u64::MAX`, so no timer interrupt is pending until the program sets one
 //! (the specification leaves the reset value unspecified).
 //!
-//! The model has no counterpart of the `mie` register: once interrupts are on
-//! (`kern_miri_irq_enable`), both kinds are taken. Writing `msip` is not a
-//! synchronization: the CPU that takes the interrupt sees the writer's earlier
-//! stores only through the program's own synchronization.
+//! Each kind can be masked on its own (`kern_miri_irq_source_set_enabled`, the
+//! counterpart of a bit of the `mie` register); both start unmasked, so once
+//! interrupts are on (`kern_miri_irq_enable`) both kinds are taken. Writing
+//! `msip` is not a synchronization: the CPU that takes the interrupt sees the
+//! writer's earlier stores only through the program's own synchronization.
 
 use rustc_middle::ty;
 use serde::Deserialize;
@@ -87,14 +88,12 @@ impl Clint {
         self.mtime_offset.wrapping_add(basic_block_count / self.basic_blocks_per_tick)
     }
 
-    /// The interrupt of CPU `cpu` that is pending, the software one first.
-    pub fn pending_vector(&self, cpu: usize, basic_block_count: u64) -> Option<u8> {
-        if self.msip[cpu] {
-            Some(CLINT_SOFTWARE_VECTOR)
-        } else if self.mtime(basic_block_count) >= self.mtimecmp[cpu] {
-            Some(CLINT_TIMER_VECTOR)
-        } else {
-            None
+    /// Whether the interrupt of CPU `cpu` with vector `vector` is raised.
+    pub fn vector_raised(&self, cpu: usize, vector: u8, basic_block_count: u64) -> bool {
+        match vector {
+            CLINT_SOFTWARE_VECTOR => self.msip[cpu],
+            CLINT_TIMER_VECTOR => self.mtime(basic_block_count) >= self.mtimecmp[cpu],
+            _ => false,
         }
     }
 

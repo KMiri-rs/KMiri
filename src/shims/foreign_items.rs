@@ -1073,6 +1073,46 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
             }
+            // Mask or unmask one level interrupt of the current CPU, named by its
+            // vector, like a bit of RISC-V `mie`. A masked interrupt stays raised, but
+            // it is not delivered and does not wake a CPU that waits for an interrupt.
+            // Every interrupt starts unmasked.
+            "kern_miri_irq_source_set_enabled" => {
+                let [vector, enabled] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let vector = ecx.read_scalar(vector)?.to_u8()?;
+                let enabled = ecx.read_scalar(enabled)?.to_bool()?;
+                if !ecx.machine.irq_config.enabled() {
+                    throw_machine_stop!(TerminationInfo::Abort(
+                        "IRQ shim used while KMiri IRQ simulation is disabled".to_owned()
+                    ));
+                }
+                let cpu = ecx.machine.threads.active_cpu;
+                ecx.machine.set_irq_source_enabled(cpu, vector, enabled);
+                if ecx.machine.irq_config.trace() {
+                    eprintln!(
+                        "KMiri IRQ: cpu={cpu} action=source-{} vector={vector} block_count={}",
+                        if enabled { "unmask" } else { "mask" },
+                        ecx.machine.basic_block_count,
+                    );
+                }
+            }
+            // Whether the interrupt with vector `vector` is raised for the current CPU,
+            // masked or not, like a bit of RISC-V `mip`: a level that its device holds, or
+            // a queued interrupt.
+            "kern_miri_irq_source_is_pending" => {
+                let [vector] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let vector = ecx.read_scalar(vector)?.to_u8()?;
+                if !ecx.machine.irq_config.enabled() {
+                    throw_machine_stop!(TerminationInfo::Abort(
+                        "IRQ shim used while KMiri IRQ simulation is disabled".to_owned()
+                    ));
+                }
+                let cpu = ecx.machine.threads.active_cpu;
+                let raised = ecx.machine.irq_level_raised(cpu, vector)
+                    || ecx.machine.irq_cpus[cpu].pending.iter().any(|p| p.vector == vector);
+                ecx.write_scalar(Scalar::from_bool(raised), dest)?;
+            }
             "kern_miri_register_irq_entry" => {
                 let [entry] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 if !ecx.machine.irq_config.enabled() {

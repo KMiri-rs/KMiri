@@ -154,8 +154,14 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 .filter(|&c| ecx.machine.threads.is_cpu_halted(c))
                 .collect();
             let block_count = ecx.machine.basic_block_count;
+            // A CPU whose timer interrupt is masked is not woken by it.
+            let timer_cpus: Vec<usize> = halted
+                .iter()
+                .copied()
+                .filter(|&c| ecx.machine.irq_source_enabled(c, crate::mirch::CLINT_TIMER_VECTOR))
+                .collect();
             if let Some(clint) = &mut ecx.machine.clint
-                && clint.skip_to_next_timer(&halted, block_count)
+                && clint.skip_to_next_timer(&timer_cpus, block_count)
             {
                 let woken: Vec<usize> =
                     halted.iter().copied().filter(|&c| ecx.machine.irq_pending(c)).collect();
