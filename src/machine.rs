@@ -521,6 +521,8 @@ pub(crate) enum IrqSource {
     Ipi,
     /// A level of the CLINT (`mirch/clint.rs`).
     Clint,
+    /// The external interrupt of the PLIC (`mirch/plic.rs`).
+    Plic,
 }
 
 /// A pending simulated interrupt, delivered to the entry on the current Miri thread.
@@ -815,6 +817,8 @@ pub struct MiriMachine<'tcx> {
     pub uart16550: RefCell<Vec<mirch::Uart16550>>,
     /// The CLINT of the KMiri config.
     pub(crate) clint: Option<mirch::Clint>,
+    /// The PLIC of the KMiri config.
+    pub(crate) plic: Option<mirch::Plic>,
 
     /// Whether `exit` has been called (or, equivalently, `main` has returned).
     /// It is UB to call `exit` again.
@@ -888,18 +892,31 @@ impl<'tcx> MiriMachine<'tcx> {
         }
     }
 
+    /// The PLIC sources whose device holds the interrupt line high.
+    pub(crate) fn plic_raised_sources(&self) -> Vec<u32> {
+        self.uart16550.borrow().iter().filter_map(|uart| uart.raised_irq()).collect()
+    }
+
     /// Whether a device raises the level interrupt `vector` of CPU `cpu`,
     /// masked or not.
     pub(crate) fn irq_level_raised(&self, cpu: usize, vector: u8) -> bool {
+        if vector == mirch::PLIC_EXTERNAL_VECTOR
+            && let Some(plic) = &self.plic
+        {
+            // The PLIC model has one target, CPU 0.
+            return cpu == 0 && plic.best(&self.plic_raised_sources()).is_some();
+        }
         self.clint
             .as_ref()
             .is_some_and(|clint| clint.vector_raised(cpu, vector, self.basic_block_count))
     }
 
     /// The level interrupt to deliver to CPU `cpu`: raised and not masked. The
-    /// software interrupt goes before the timer, as on RISC-V.
+    /// external interrupt goes first, then the software interrupt, then the
+    /// timer, as on RISC-V.
     fn pending_level(&self, cpu: usize) -> Option<(u8, IrqSource)> {
         [
+            (mirch::PLIC_EXTERNAL_VECTOR, IrqSource::Plic),
             (mirch::CLINT_SOFTWARE_VECTOR, IrqSource::Clint),
             (mirch::CLINT_TIMER_VECTOR, IrqSource::Clint),
         ]
@@ -1129,6 +1146,7 @@ impl<'tcx> MiriMachine<'tcx> {
                 .as_ref()
                 .and_then(|toml| toml.clint())
                 .map(|clint| mirch::Clint::new(clint, smp_config.num_cpus())),
+            plic: config.kmiri_toml.as_ref().and_then(|toml| toml.plic()).map(mirch::Plic::new),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,
             user_relevant_crates,
