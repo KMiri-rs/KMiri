@@ -11,6 +11,9 @@
 //!   interrupt is pending while `mtime >= mtimecmp[h]`.
 //! - `mtime` (8 bytes at `base + 0xbff8`).
 //!
+//! `mtimecmp[h]` and `mtime` can also be accessed as two 4-byte halves, the
+//! low one first, as 32-bit software does (and some 64-bit software too).
+//!
 //! Both interrupts are levels, as on hardware: a handler that does not clear
 //! the condition (write `msip` back to 0, or move `mtimecmp` past `mtime`) is
 //! entered again as soon as it returns. The software interrupt is delivered as
@@ -62,6 +65,20 @@ enum Register {
     Msip(usize),
     Mtimecmp(usize),
     Mtime,
+    /// The low (`false`) or high (`true`) 4 bytes of `mtimecmp`.
+    MtimecmpHalf(usize, bool),
+    /// The low (`false`) or high (`true`) 4 bytes of `mtime`.
+    MtimeHalf(bool),
+}
+
+/// The half of `value` that `high` selects.
+fn half(value: u64, high: bool) -> u64 {
+    if high { value >> 32 } else { value & 0xffff_ffff }
+}
+
+/// `value` with the half that `high` selects replaced by `new`.
+fn with_half(value: u64, high: bool, new: u64) -> u64 {
+    if high { (value & 0xffff_ffff) | (new << 32) } else { (value & !0xffff_ffff) | new }
 }
 
 pub struct Clint {
@@ -127,17 +144,28 @@ impl Clint {
         } else if offset < MTIMECMP {
             (size == 4 && offset.is_multiple_of(4) && offset / 4 < num_cpus)
                 .then(|| Register::Msip((offset / 4) as usize))
-        } else if offset == MTIME {
-            (size == 8).then_some(Register::Mtime)
+        } else if offset >= MTIME {
+            match (offset - MTIME, size) {
+                (0, 8) => Some(Register::Mtime),
+                (0, 4) => Some(Register::MtimeHalf(false)),
+                (4, 4) => Some(Register::MtimeHalf(true)),
+                _ => None,
+            }
         } else {
             let index = (offset - MTIMECMP) / 8;
-            (size == 8 && offset.is_multiple_of(8) && index < num_cpus)
-                .then(|| Register::Mtimecmp(index as usize))
+            let cpu = index as usize;
+            match ((offset - MTIMECMP) % 8, size) {
+                _ if index >= num_cpus => None,
+                (0, 8) => Some(Register::Mtimecmp(cpu)),
+                (0, 4) => Some(Register::MtimecmpHalf(cpu, false)),
+                (4, 4) => Some(Register::MtimecmpHalf(cpu, true)),
+                _ => None,
+            }
         };
         let Some(register) = register else {
             throw_unsup_format!(
                 "CLINT at {:#x}: a {size}-byte access at {addr:#x} is not one of its registers \
-                 (4-byte `msip`, 8-byte `mtimecmp` and `mtime`, for {num_cpus} CPUs)",
+                 (4-byte `msip`; `mtimecmp` and `mtime` as 8 bytes or as 4-byte halves; for {num_cpus} CPUs)",
                 self.base_addr
             );
         };
@@ -186,6 +214,8 @@ pub fn volatile_on_clint<'tcx>(
                 Register::Msip(cpu) => u64::from(clint.msip[cpu]),
                 Register::Mtimecmp(cpu) => clint.mtimecmp[cpu],
                 Register::Mtime => clint.mtime(now),
+                Register::MtimecmpHalf(cpu, high) => half(clint.mtimecmp[cpu], high),
+                Register::MtimeHalf(high) => half(clint.mtime(now), high),
             };
             this.write_scalar(Scalar::from_uint(value, size), dest)?;
         }
@@ -204,6 +234,15 @@ pub fn volatile_on_clint<'tcx>(
                 }
                 Register::Mtime => {
                     clint.mtime_offset = value.wrapping_sub(now / clint.basic_blocks_per_tick);
+                    None
+                }
+                Register::MtimecmpHalf(cpu, high) => {
+                    clint.mtimecmp[cpu] = with_half(clint.mtimecmp[cpu], high, value);
+                    None
+                }
+                Register::MtimeHalf(high) => {
+                    let mtime = with_half(clint.mtime(now), high, value);
+                    clint.mtime_offset = mtime.wrapping_sub(now / clint.basic_blocks_per_tick);
                     None
                 }
             };
