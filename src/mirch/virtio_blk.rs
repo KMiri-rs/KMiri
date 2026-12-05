@@ -24,6 +24,7 @@
 
 use serde::Deserialize;
 
+use super::bus::{Device, DeviceAccess};
 use super::dma::{device_read, device_write};
 use crate::*;
 
@@ -104,13 +105,6 @@ impl VirtioBlk {
         }
     }
 
-    /// The offset of physical address `paddr` in the register window, if it
-    /// lies there.
-    pub fn offset_of(&self, paddr: u64) -> Option<u64> {
-        let offset = paddr.checked_sub(self.mmio_base)?;
-        (offset < VIRTIO_MMIO_WINDOW).then_some(offset)
-    }
-
     fn reset(&mut self) {
         self.status = 0;
         self.device_features_sel = 0;
@@ -127,7 +121,7 @@ impl VirtioBlk {
         (self.disk.len() as u64 / SECTOR_SIZE).to_le_bytes()
     }
 
-    pub fn read<'tcx>(&mut self, offset: u64, size: u64) -> InterpResult<'tcx, u64> {
+    fn read_register<'tcx>(&mut self, offset: u64, size: u64) -> InterpResult<'tcx, u64> {
         if offset >= 0x100 {
             let config = self.config_space();
             let start = (offset - 0x100) as usize;
@@ -160,7 +154,7 @@ impl VirtioBlk {
         interp_ok(u64::from(value))
     }
 
-    pub fn write<'tcx>(
+    fn write_register<'tcx>(
         &mut self,
         this: &mut MiriInterpCx<'tcx>,
         offset: u64,
@@ -341,6 +335,43 @@ impl VirtioBlk {
             pos += len;
         }
         interp_ok(if status == S_OK && typ == T_IN { writable_len as u32 } else { 1 })
+    }
+}
+
+impl Device for VirtioBlk {
+    fn window(&self) -> (u64, u64) {
+        (self.mmio_base, VIRTIO_MMIO_WINDOW)
+    }
+
+    fn access<'tcx>(
+        &mut self,
+        this: &mut MiriInterpCx<'tcx>,
+        access: &DeviceAccess<'tcx>,
+        value: Option<u64>,
+    ) -> InterpResult<'tcx, u64> {
+        let (addr, size) = (access.paddr, access.size);
+        if addr < self.mmio_base || access.end() > self.mmio_base + VIRTIO_MMIO_WINDOW {
+            throw_unsup_format!(
+                "virtio-mmio at {:#x}: a {size}-byte access at {addr:#x} crosses the edge of its registers",
+                self.mmio_base
+            );
+        }
+        if let Some(ty) = access.ty
+            && !ty.is_integral()
+        {
+            throw_unsup_format!(
+                "virtio-mmio at {:#x}: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled",
+                self.mmio_base
+            );
+        }
+        let offset = addr - self.mmio_base;
+        match value {
+            None => self.read_register(offset, size),
+            Some(value) => {
+                self.write_register(this, offset, size, value)?;
+                interp_ok(0)
+            }
+        }
     }
 }
 

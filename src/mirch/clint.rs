@@ -1,6 +1,6 @@
 //! A core-local interruptor (CLINT, the SiFive layout that QEMU's `virt`
 //! machine also uses) at the address that `[clint]` in the KMiri config gives,
-//! reached through volatile loads and stores.
+//! on the device bus (`bus.rs`).
 //!
 //! It has one machine timer for all CPUs and, for each CPU `h`, a software
 //! interrupt bit and a timer compare register:
@@ -33,9 +33,9 @@
 //! `msip` is not a synchronization: the CPU that takes the interrupt sees the
 //! writer's earlier stores only through the program's own synchronization.
 
-use rustc_middle::ty;
 use serde::Deserialize;
 
+use super::bus::{Device, DeviceAccess};
 use crate::*;
 
 /// `[clint]` in the KMiri config.
@@ -173,83 +173,63 @@ impl Clint {
     }
 }
 
-/// Performs the volatile intrinsic `instance` if its pointer lands in the
-/// register window of the configured CLINT, and returns whether it did.
-pub fn volatile_on_clint<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    instance: ty::Instance<'tcx>,
-    args: &[OpTy<'tcx>],
-    dest: &PlaceTy<'tcx>,
-) -> InterpResult<'tcx, bool> {
-    let Some(clint) = &this.machine.clint else { return interp_ok(false) };
-    let name = this.tcx.item_name(instance.def_id());
-    let (ptr, size, value) = match name.as_str() {
-        "volatile_load" | "unaligned_volatile_load" => {
-            let [ptr] = args else { return interp_ok(false) };
-            (this.read_pointer(ptr)?, dest.layout.size, None)
-        }
-        "volatile_store" | "unaligned_volatile_store" => {
-            let [ptr, val] = args else { return interp_ok(false) };
-            (this.read_pointer(ptr)?, val.layout.size, Some(val))
-        }
-        _ => return interp_ok(false),
-    };
-    let addr = ptr.addr().bytes();
-    let Some(register) = clint.register(addr, size.bytes())? else { return interp_ok(false) };
-    let ty = match value {
-        None => dest.layout.ty,
-        Some(val) => val.layout.ty,
-    };
-    if !ty.is_integral() {
-        throw_unsup_format!(
-            "CLINT at {:#x}: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled",
-            clint.base_addr
-        );
+impl Device for Clint {
+    fn window(&self) -> (u64, u64) {
+        (self.base_addr, CLINT_WINDOW)
     }
-    let now = this.machine.basic_block_count;
-    match value {
-        None => {
-            let clint = this.machine.clint.as_ref().unwrap();
-            let value = match register {
-                Register::Msip(cpu) => u64::from(clint.msip[cpu]),
-                Register::Mtimecmp(cpu) => clint.mtimecmp[cpu],
-                Register::Mtime => clint.mtime(now),
-                Register::MtimecmpHalf(cpu, high) => half(clint.mtimecmp[cpu], high),
-                Register::MtimeHalf(high) => half(clint.mtime(now), high),
-            };
-            this.write_scalar(Scalar::from_uint(value, size), dest)?;
+
+    fn access<'tcx>(
+        &mut self,
+        this: &mut MiriInterpCx<'tcx>,
+        access: &DeviceAccess<'tcx>,
+        value: Option<u64>,
+    ) -> InterpResult<'tcx, u64> {
+        let addr = access.paddr;
+        let register = self.register(addr, access.size)?.unwrap();
+        if let Some(ty) = access.ty
+            && !ty.is_integral()
+        {
+            throw_unsup_format!(
+                "CLINT at {:#x}: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled",
+                self.base_addr
+            );
         }
-        Some(val) => {
-            let value = this.read_scalar(val)?.to_uint(size)?;
-            let value = u64::try_from(value).unwrap();
-            let clint = this.machine.clint.as_mut().unwrap();
-            let woken = match register {
-                Register::Msip(cpu) => {
-                    clint.msip[cpu] = value & 1 != 0;
-                    clint.msip[cpu].then_some(cpu)
-                }
-                Register::Mtimecmp(cpu) => {
-                    clint.mtimecmp[cpu] = value;
-                    None
-                }
-                Register::Mtime => {
-                    clint.mtime_offset = value.wrapping_sub(now / clint.basic_blocks_per_tick);
-                    None
-                }
-                Register::MtimecmpHalf(cpu, high) => {
-                    clint.mtimecmp[cpu] = with_half(clint.mtimecmp[cpu], high, value);
-                    None
-                }
-                Register::MtimeHalf(high) => {
-                    let mtime = with_half(clint.mtime(now), high, value);
-                    clint.mtime_offset = mtime.wrapping_sub(now / clint.basic_blocks_per_tick);
-                    None
-                }
-            };
-            if let Some(cpu) = woken {
-                this.machine.threads.set_cpu_halted(cpu, false);
+        let now = this.machine.basic_block_count;
+        let Some(value) = value else {
+            return interp_ok(match register {
+                Register::Msip(cpu) => u64::from(self.msip[cpu]),
+                Register::Mtimecmp(cpu) => self.mtimecmp[cpu],
+                Register::Mtime => self.mtime(now),
+                Register::MtimecmpHalf(cpu, high) => half(self.mtimecmp[cpu], high),
+                Register::MtimeHalf(high) => half(self.mtime(now), high),
+            });
+        };
+        let woken = match register {
+            Register::Msip(cpu) => {
+                self.msip[cpu] = value & 1 != 0;
+                self.msip[cpu].then_some(cpu)
             }
+            Register::Mtimecmp(cpu) => {
+                self.mtimecmp[cpu] = value;
+                None
+            }
+            Register::Mtime => {
+                self.mtime_offset = value.wrapping_sub(now / self.basic_blocks_per_tick);
+                None
+            }
+            Register::MtimecmpHalf(cpu, high) => {
+                self.mtimecmp[cpu] = with_half(self.mtimecmp[cpu], high, value);
+                None
+            }
+            Register::MtimeHalf(high) => {
+                let mtime = with_half(self.mtime(now), high, value);
+                self.mtime_offset = mtime.wrapping_sub(now / self.basic_blocks_per_tick);
+                None
+            }
+        };
+        if let Some(cpu) = woken {
+            this.machine.threads.set_cpu_halted(cpu, false);
         }
+        interp_ok(0)
     }
-    interp_ok(true)
 }

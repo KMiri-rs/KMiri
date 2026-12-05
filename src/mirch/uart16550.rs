@@ -1,5 +1,5 @@
 //! A 16550-compatible UART at the address that `[[uart16550]]` in the KMiri
-//! config gives, reached through volatile loads and stores.
+//! config gives, on the device bus (`bus.rs`).
 //!
 //! Without an MMU a kernel reaches device registers by plain volatile
 //! accesses to their physical address. The memory under the register window is
@@ -27,9 +27,9 @@
 
 use std::io::Write;
 
-use rustc_middle::ty;
 use serde::Deserialize;
 
+use super::bus::{Device, DeviceAccess};
 use crate::*;
 
 /// `[[uart16550]]` in the KMiri config.
@@ -87,16 +87,12 @@ impl Uart16550 {
         }
     }
 
-    fn window(&self) -> u64 {
-        8 << self.reg_shift
-    }
-
     /// The register at `addr` if an access of `size` bytes there lies in the
     /// window. An access that overlaps the window without fitting one register
     /// is reported.
     fn register<'tcx>(&self, addr: u64, size: u64) -> InterpResult<'tcx, Option<u64>> {
         let end = addr.saturating_add(size);
-        if end <= self.base_addr || addr >= self.base_addr + self.window() {
+        if end <= self.base_addr || addr >= self.base_addr + (8 << self.reg_shift) {
             return interp_ok(None);
         }
         let offset = addr.wrapping_sub(self.base_addr);
@@ -113,11 +109,6 @@ impl Uart16550 {
     /// Whether the transmit interrupt is pending and enabled.
     fn thr_interrupt(&self) -> bool {
         self.ier & IER_THRI != 0 && self.thr_ipending
-    }
-
-    /// The PLIC source of the interrupt line, if it is connected and high.
-    pub fn raised_irq(&self) -> Option<u32> {
-        self.irq.filter(|_| self.thr_interrupt())
     }
 
     fn read(&mut self, reg: u64) -> u8 {
@@ -177,57 +168,38 @@ impl Uart16550 {
     }
 }
 
-/// Performs the volatile intrinsic `instance` if its pointer lands in the
-/// register window of a configured 16550 UART, and returns whether it did.
-pub fn volatile_on_uart16550<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    instance: ty::Instance<'tcx>,
-    args: &[OpTy<'tcx>],
-    dest: &PlaceTy<'tcx>,
-) -> InterpResult<'tcx, bool> {
-    if this.machine.uart16550.borrow().is_empty() {
-        return interp_ok(false);
+impl Device for Uart16550 {
+    fn window(&self) -> (u64, u64) {
+        (self.base_addr, 8 << self.reg_shift)
     }
-    let name = this.tcx.item_name(instance.def_id());
-    let (ptr, size, value) = match name.as_str() {
-        "volatile_load" | "unaligned_volatile_load" => {
-            let [ptr] = args else { return interp_ok(false) };
-            (this.read_pointer(ptr)?, dest.layout.size, None)
+
+    fn access<'tcx>(
+        &mut self,
+        _this: &mut MiriInterpCx<'tcx>,
+        access: &DeviceAccess<'tcx>,
+        value: Option<u64>,
+    ) -> InterpResult<'tcx, u64> {
+        let addr = access.paddr;
+        let reg = self.register(addr, access.size)?.unwrap();
+        if let Some(ty) = access.ty
+            && !ty.is_integral()
+        {
+            throw_unsup_format!(
+                "16550 UART at {:#x}: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled",
+                self.base_addr
+            );
         }
-        "volatile_store" | "unaligned_volatile_store" => {
-            let [ptr, val] = args else { return interp_ok(false) };
-            (this.read_pointer(ptr)?, val.layout.size, Some(val))
-        }
-        _ => return interp_ok(false),
-    };
-    let addr = ptr.addr().bytes();
-    let mut found = None;
-    for (index, uart) in this.machine.uart16550.borrow().iter().enumerate() {
-        if let Some(reg) = uart.register(addr, size.bytes())? {
-            found = Some((index, reg));
-            break;
+        match value {
+            None => interp_ok(u64::from(self.read(reg))),
+            Some(value) => {
+                self.write(reg, value as u8);
+                interp_ok(0)
+            }
         }
     }
-    let Some((index, reg)) = found else { return interp_ok(false) };
-    let ty = match value {
-        None => dest.layout.ty,
-        Some(val) => val.layout.ty,
-    };
-    if !ty.is_integral() {
-        throw_unsup_format!(
-            "16550 UART at {:#x}: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled",
-            this.machine.uart16550.borrow()[index].base_addr
-        );
+
+    /// The PLIC source of the interrupt line, if it is connected and high.
+    fn raised_irq(&self) -> Option<u32> {
+        self.irq.filter(|_| self.thr_interrupt())
     }
-    match value {
-        None => {
-            let byte = this.machine.uart16550.borrow_mut()[index].read(reg);
-            this.write_scalar(Scalar::from_uint(byte, size), dest)?;
-        }
-        Some(val) => {
-            let byte = this.read_scalar(val)?.to_uint(size)? as u8;
-            this.machine.uart16550.borrow_mut()[index].write(reg, byte);
-        }
-    }
-    interp_ok(true)
 }

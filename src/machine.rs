@@ -810,18 +810,14 @@ pub struct MiriMachine<'tcx> {
 
     pub kmiri_toml: Option<Box<KMiriConfigToml>>,
 
-    /// The virtio block device, if the KMiri config has one.
-    pub virtio_blk: RefCell<Option<mirch::VirtioBlk>>,
-
-    /// The 16550 UARTs of the KMiri config.
-    pub uart16550: RefCell<Vec<mirch::Uart16550>>,
+    /// The devices of the KMiri config on the device bus (`mirch/bus.rs`),
+    /// other than the CLINT and the PLIC. A slot is empty while its device
+    /// acts.
+    pub(crate) devices: Vec<Option<Box<dyn mirch::Device>>>,
     /// The CLINT of the KMiri config.
     pub(crate) clint: Option<mirch::Clint>,
     /// The PLIC of the KMiri config.
     pub(crate) plic: Option<mirch::Plic>,
-    /// The base addresses of the empty VirtIO MMIO transports of the KMiri
-    /// config.
-    pub(crate) virtio_mmio_empty: Vec<u64>,
 
     /// Whether `exit` has been called (or, equivalently, `main` has returned).
     /// It is UB to call `exit` again.
@@ -897,7 +893,7 @@ impl<'tcx> MiriMachine<'tcx> {
 
     /// The PLIC sources whose device holds the interrupt line high.
     pub(crate) fn plic_raised_sources(&self) -> Vec<u32> {
-        self.uart16550.borrow().iter().filter_map(|uart| uart.raised_irq()).collect()
+        self.devices.iter().flatten().filter_map(|device| device.raised_irq()).collect()
     }
 
     /// Whether a device raises the level interrupt `vector` of CPU `cpu`,
@@ -1134,27 +1130,17 @@ impl<'tcx> MiriMachine<'tcx> {
                 map
             },
             kmiri_toml: config.kmiri_toml.as_ref().map(|val | Box::new( val.clone())),
-            virtio_blk: RefCell::new(
-                config.kmiri_toml.as_ref().and_then(|toml| toml.virtio_blk()).map(mirch::VirtioBlk::new),
-            ),
-            uart16550: RefCell::new(
-                config
-                    .kmiri_toml
-                    .as_ref()
-                    .map(|toml| toml.uart16550().iter().map(mirch::Uart16550::new).collect())
-                    .unwrap_or_default(),
-            ),
+            devices: config
+                .kmiri_toml
+                .as_ref()
+                .map(|toml| mirch::devices_from_config(toml))
+                .unwrap_or_default(),
             clint: config
                 .kmiri_toml
                 .as_ref()
                 .and_then(|toml| toml.clint())
                 .map(|clint| mirch::Clint::new(clint, smp_config.num_cpus())),
             plic: config.kmiri_toml.as_ref().and_then(|toml| toml.plic()).map(mirch::Plic::new),
-            virtio_mmio_empty: config
-                .kmiri_toml
-                .as_ref()
-                .map(|toml| toml.virtio_mmio_empty().iter().map(|t| t.base_addr).collect())
-                .unwrap_or_default(),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,
             user_relevant_crates,
