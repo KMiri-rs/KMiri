@@ -8,8 +8,10 @@ use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
+use super::virtio_blk::VirtioBlkConfigToml;
+use super::virtio_mmio::VIRTIO_MMIO_WINDOW;
 use super::virtio_mmio_empty::{VIRTIO_MMIO_EMPTY_WINDOW, VirtioMmioEmptyConfigToml};
-use super::virtio_blk::{VIRTIO_MMIO_WINDOW, VirtioBlkConfigToml};
+use super::virtio_rng::VirtioRngConfigToml;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct KMiriConfigToml {
@@ -75,6 +77,9 @@ pub struct KMiriConfigToml {
     /// VirtIO MMIO transports without a device (`virtio_mmio_empty.rs`).
     #[serde(default)]
     virtio_mmio_empty: Vec<VirtioMmioEmptyConfigToml>,
+    /// Virtio entropy devices on the MMIO transport (`virtio_rng.rs`).
+    #[serde(default)]
+    virtio_rng: Vec<VirtioRngConfigToml>,
     /// Optional firmware memory map entries (`[[memory_map]]`).
     /// Ranges omitted below `total_mem_size` are non-RAM holes.
     /// When omitted, KMiri uses a default map with a firmware hole and a reserved
@@ -317,6 +322,16 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if config
+            .virtio_rng
+            .iter()
+            .any(|rng| rng.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
+        {
+            return Err(format!(
+                "invalid `[[virtio_rng]]` in `{}`: the register window must fit in the address space",
+                path.display()
+            ));
+        }
         // The device bus (`bus.rs`) sends an access to the one device whose
         // window it overlaps.
         let mut windows: Vec<(u64, u64, &str)> = Vec::new();
@@ -334,6 +349,9 @@ impl KMiriConfigToml {
         }
         for transport in &config.virtio_mmio_empty {
             windows.push((transport.base_addr, VIRTIO_MMIO_EMPTY_WINDOW, "[[virtio_mmio_empty]]"));
+        }
+        for rng in &config.virtio_rng {
+            windows.push((rng.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_rng]]"));
         }
         windows.sort_unstable();
         if let Some(pair) = windows.windows(2).find(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
@@ -509,6 +527,10 @@ impl KMiriConfigToml {
 
     pub fn virtio_mmio_empty(&self) -> &[VirtioMmioEmptyConfigToml] {
         &self.virtio_mmio_empty
+    }
+
+    pub fn virtio_rng(&self) -> &[VirtioRngConfigToml] {
+        &self.virtio_rng
     }
 }
 

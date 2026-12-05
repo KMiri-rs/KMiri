@@ -1,0 +1,23 @@
+error: Undefined Behavior: attempting a read access using <TAG> at ALLOC[0x0], but that tag does not exist in the borrow stack for this location
+  --> tests/fail/kmiri/virtio-rng-dma-reborrowed-mut.rs:LL:CC
+   |
+LL |         std::hint::black_box(kept[0]);
+   |                              ^^^^^^^ this error occurs as part of an access at ALLOC[0x0..0x1]
+   |
+   = help: this indicates a potential bug in the program: it performed an invalid operation, but the Stacked Borrows rules it violated are still experimental
+   = help: see https://github.com/rust-lang/unsafe-code-guidelines/blob/master/wip/stacked-borrows.md for further information
+help: <TAG> was created by a Unique retag at offsets [0x0..0x20]
+  --> tests/fail/kmiri/virtio-rng-dma-reborrowed-mut.rs:LL:CC
+   |
+LL |         let kept = keep(buf);
+   |                    ^^^^^^^^^
+help: <TAG> was later invalidated at offsets [0x0..0x20] by a write access
+  --> tests/fail/kmiri/../../../dev/test_utils/virtio_rng.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), 4, value.into()) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

@@ -20,7 +20,7 @@
 
 use rustc_middle::ty::{self, Ty};
 
-use super::{Uart16550, VirtioBlk, VirtioMmioEmpty, physical_mem};
+use super::{Uart16550, VirtioBlk, VirtioMmio, VirtioMmioEmpty, VirtioRng, physical_mem};
 use crate::*;
 
 /// One load or store of `size` bytes at physical address `paddr`.
@@ -66,13 +66,20 @@ pub trait Device {
 pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>>> {
     let mut devices: Vec<Option<Box<dyn Device>>> = Vec::new();
     if let Some(blk) = toml.virtio_blk() {
-        devices.push(Some(Box::new(VirtioBlk::new(blk))));
+        devices.push(Some(Box::new(VirtioMmio::new(
+            blk.mmio_base,
+            None,
+            Box::new(VirtioBlk::new(blk)),
+        ))));
     }
     for uart in toml.uart16550() {
         devices.push(Some(Box::new(Uart16550::new(uart))));
     }
     for transport in toml.virtio_mmio_empty() {
         devices.push(Some(Box::new(VirtioMmioEmpty::new(transport))));
+    }
+    for rng in toml.virtio_rng() {
+        devices.push(Some(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, Box::new(VirtioRng)))));
     }
     devices
 }
