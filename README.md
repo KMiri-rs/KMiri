@@ -571,6 +571,10 @@ fn miri_start(argc: isize, argv: *const *const u8) -> isize {
 }
 ```
 
+The function may also be in a crate that the binary links, as a kernel's entry point is in the
+kernel library that its test binaries link. Miri takes it from there if the binary itself has no
+`main` and no `miri_start`; more than one linked crate defining it is an error.
+
 ## Contributing and getting help
 
 If you want to contribute to Miri, great!  Please check out our

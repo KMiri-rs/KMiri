@@ -42,29 +42,45 @@ pub fn entry_fn(tcx: TyCtxt<'_>) -> (DefId, MiriEntryFnType) {
     if let Some((def_id, entry_type)) = tcx.entry_fn(()) {
         return (def_id, MiriEntryFnType::Rustc(entry_type));
     }
-    // Look for a symbol in the local crate named `miri_start`, and treat that as the entry point.
-    let sym = tcx.exported_non_generic_symbols(LOCAL_CRATE).iter().find_map(|(sym, _)| {
-        if sym.symbol_name_for_local_instance(tcx).name == "miri_start" { Some(sym) } else { None }
+    // Look for a symbol named `miri_start`, and treat that as the entry point: in the local crate,
+    // else, as a linker resolves the entry symbol of a kernel (`_start`), in the crates it links
+    // (a kernel's test binary whose entry is in the kernel library).
+    let miri_start_of = |krate| {
+        tcx.exported_non_generic_symbols(krate).iter().find_map(|(sym, _)| {
+            (sym.symbol_name_for_local_instance(tcx).name == "miri_start").then_some(*sym)
+        })
+    };
+    let sym = miri_start_of(LOCAL_CRATE).or_else(|| {
+        let mut found =
+            tcx.crates(()).iter().filter_map(|&krate| Some((krate, miri_start_of(krate)?)));
+        let first = found.next();
+        if let (Some((krate, _)), Some((other, _))) = (first, found.next()) {
+            tcx.dcx().fatal(format!(
+                "`miri_start` is defined in more than one crate: `{}` and `{}`",
+                tcx.crate_name(krate),
+                tcx.crate_name(other),
+            ));
+        }
+        first.map(|(_, sym)| sym)
     });
     if let Some(ExportedSymbol::NonGeneric(id)) = sym {
-        let start_def_id = id.expect_local();
-        let start_span = tcx.def_span(start_def_id);
+        let start_span = tcx.def_span(id);
+        let cause = match id.as_local() {
+            Some(start_def_id) =>
+                ObligationCause::new(start_span, start_def_id, ObligationCauseCode::Misc),
+            None => ObligationCause::dummy_with_span(start_span),
+        };
 
         let expected_sig = ty::Binder::dummy(tcx.mk_fn_sig_safe_rust_abi(
             [tcx.types.isize, Ty::new_imm_ptr(tcx, Ty::new_imm_ptr(tcx, tcx.types.u8))],
             tcx.types.isize,
         ));
 
-        let correct_func_sig = check_function_signature(
-            tcx,
-            ObligationCause::new(start_span, start_def_id, ObligationCauseCode::Misc),
-            *id,
-            expected_sig,
-        )
-        .is_ok();
+        let correct_func_sig =
+            check_function_signature(tcx, cause, id, expected_sig).is_ok();
 
         if correct_func_sig {
-            (*id, MiriEntryFnType::MiriStart)
+            (id, MiriEntryFnType::MiriStart)
         } else {
             tcx.dcx().fatal(
                 "`miri_start` must have the following signature:\n\
