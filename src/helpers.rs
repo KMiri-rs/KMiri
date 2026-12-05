@@ -610,6 +610,34 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                             (self.unsafe_cell_action)(v)
                         }
                         Variants::Single { .. } | Variants::Empty => {
+                            // An array whose elements are `UnsafeCell` through and through,
+                            // with no gaps between them, is one `UnsafeCell`: handle it in one
+                            // go. Walking it costs a visit per element, which for a large
+                            // array (a block of memory-mapped registers, say) is seconds per
+                            // reference.
+                            if let FieldsShape::Array { stride, count } = v.layout.fields {
+                                if count > 1 && v.layout.is_sized() {
+                                    let elem = self.ecx.project_index(v, 0)?;
+                                    if stride == elem.layout.size {
+                                        let mut cells = Vec::new();
+                                        // `dyn`, so that probing inside the probe is the same
+                                        // instance.
+                                        let mut record = |cell: &MPlaceTy<'tcx>| {
+                                            cells.push((cell.ptr().addr(), cell.layout.size));
+                                            interp_ok(())
+                                        };
+                                        let record: &mut dyn FnMut(
+                                            &MPlaceTy<'tcx>,
+                                        )
+                                            -> InterpResult<'tcx> = &mut record;
+                                        UnsafeCellVisitor { ecx: self.ecx, unsafe_cell_action: record }
+                                            .visit_value(&elem)?;
+                                        if cells == [(elem.ptr().addr(), elem.layout.size)] {
+                                            return (self.unsafe_cell_action)(v);
+                                        }
+                                    }
+                                }
+                            }
                             // Proceed further, try to find where exactly that `UnsafeCell`
                             // is hiding.
                             self.walk_value(v)
