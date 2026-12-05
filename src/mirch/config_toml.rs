@@ -12,6 +12,7 @@ use super::uart16550::Uart16550ConfigToml;
 use super::virtio_blk::VirtioBlkConfigToml;
 use super::virtio_mmio::VIRTIO_MMIO_WINDOW;
 use super::virtio_mmio_empty::{VIRTIO_MMIO_EMPTY_WINDOW, VirtioMmioEmptyConfigToml};
+use super::virtio_gpu::VirtioGpuConfigToml;
 use super::virtio_rng::VirtioRngConfigToml;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -81,6 +82,9 @@ pub struct KMiriConfigToml {
     /// Virtio entropy devices on the MMIO transport (`virtio_rng.rs`).
     #[serde(default)]
     virtio_rng: Vec<VirtioRngConfigToml>,
+    /// Virtio GPUs on the MMIO transport (`virtio_gpu.rs`).
+    #[serde(default)]
+    virtio_gpu: Vec<VirtioGpuConfigToml>,
     /// CFI flashes with the Intel command set (`pflash_cfi01.rs`).
     #[serde(default)]
     pflash_cfi01: Vec<PflashCfi01ConfigToml>,
@@ -221,6 +225,11 @@ impl KMiriConfigToml {
             .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
         let mut config: Self = basic_toml::from_str(&text)
             .map_err(|err| format!("failed to parse `{}`: {err}", path.display()))?;
+        for gpu in &mut config.virtio_gpu {
+            if let Some(file) = &mut gpu.screendump {
+                *file = path.parent().unwrap_or(Path::new(".")).join(&*file);
+            }
+        }
         for kalloc in &mut config.kalloc {
             let Some(file) = &kalloc.file else { continue };
             let file = path.parent().unwrap_or(Path::new(".")).join(file);
@@ -336,6 +345,16 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if config
+            .virtio_gpu
+            .iter()
+            .any(|gpu| gpu.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
+        {
+            return Err(format!(
+                "invalid `[[virtio_gpu]]` in `{}`: the register window must fit in the address space",
+                path.display()
+            ));
+        }
         if let Some(flash) = config.pflash_cfi01.iter().find(|flash| {
             flash.base_addr.checked_add(flash.size).is_none()
                 || !flash.sector_size.is_power_of_two()
@@ -381,6 +400,9 @@ impl KMiriConfigToml {
         }
         for rng in &config.virtio_rng {
             windows.push((rng.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_rng]]"));
+        }
+        for gpu in &config.virtio_gpu {
+            windows.push((gpu.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_gpu]]"));
         }
         for flash in &config.pflash_cfi01 {
             windows.push((flash.base_addr, flash.size, "[[pflash_cfi01]]"));
@@ -563,6 +585,10 @@ impl KMiriConfigToml {
 
     pub fn virtio_rng(&self) -> &[VirtioRngConfigToml] {
         &self.virtio_rng
+    }
+
+    pub fn virtio_gpu(&self) -> &[VirtioGpuConfigToml] {
+        &self.virtio_gpu
     }
 
     pub fn pflash_cfi01(&self) -> &[PflashCfi01ConfigToml] {

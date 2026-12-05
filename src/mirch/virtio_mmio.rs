@@ -61,6 +61,8 @@ pub trait VirtioDevice {
     fn queue_sizes(&self) -> &'static [u32];
     /// A read of `size` bytes at `offset` in the configuration space.
     fn read_config(&self, offset: u64, size: u64) -> u64;
+    /// Called when the driver resets the device.
+    fn reset(&mut self) {}
     /// Uses the buffers the driver has made available in queue `index`.
     fn notify<'tcx>(
         &mut self,
@@ -219,6 +221,7 @@ impl VirtioMmio {
             *queue = Queue::new(queue.max);
         }
         self.interrupt_status = 0;
+        self.device.reset();
     }
 
     fn selected(&mut self) -> Option<&mut Queue> {
