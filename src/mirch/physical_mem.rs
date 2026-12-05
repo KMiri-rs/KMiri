@@ -25,6 +25,25 @@ pub fn init_pseudo_physical_mem(
     *physical_mem_mut() = PhysicalMemory::new(config, page_table_enabled, memory_map);
 }
 
+/// Puts the contents of the `[[kalloc]]` regions that name a `file` into
+/// physical memory, before the program starts.
+pub fn preload_kalloc_files(toml: &super::KMiriConfigToml) {
+    for kalloc in toml.kallocs() {
+        if kalloc.contents.is_empty() {
+            continue;
+        }
+        // SAFETY: the configuration checked that the contents fit in the
+        // region, and the region lies in the simulated physical memory.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                kalloc.contents.as_ptr(),
+                paddr_to_mem(kalloc.base_addr),
+                kalloc.contents.len(),
+            );
+        }
+    }
+}
+
 /// Returns the machine's firmware memory map entries.
 pub fn memory_map() -> &'static [super::MemoryMapEntry] {
     &physical_mem().memory_map

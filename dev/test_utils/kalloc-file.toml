@@ -1,0 +1,11 @@
+page_table = false
+total_mem_size = 0x8000000
+
+# An image a loader put into memory before reset; the path is relative to
+# this file.
+[[kalloc]]
+name = "image"
+base_addr = 0x2000000
+size = 0x1000
+align = 0x1000
+file = "kalloc-file.bin"

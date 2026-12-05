@@ -211,8 +211,24 @@ impl KMiriConfigToml {
     pub fn new(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
-        let config: Self = basic_toml::from_str(&text)
+        let mut config: Self = basic_toml::from_str(&text)
             .map_err(|err| format!("failed to parse `{}`: {err}", path.display()))?;
+        for kalloc in &mut config.kalloc {
+            let Some(file) = &kalloc.file else { continue };
+            let file = path.parent().unwrap_or(Path::new(".")).join(file);
+            kalloc.contents = fs::read(&file).map_err(|err| {
+                format!("failed to read `{}` for `[[kalloc]]` `{}`: {err}", file.display(), kalloc.name)
+            })?;
+            if kalloc.contents.len() > kalloc.size {
+                return Err(format!(
+                    "`{}` ({} bytes) does not fit in `[[kalloc]]` `{}` ({} bytes)",
+                    file.display(),
+                    kalloc.contents.len(),
+                    kalloc.name,
+                    kalloc.size
+                ));
+            }
+        }
         let rate = config.irq.random_injection_rate;
         if !rate.is_finite() || !(0.0..=1.0).contains(&rate) {
             return Err(format!(
@@ -425,6 +441,11 @@ impl KMiriConfigToml {
         self.pool.iter().find(|pool| addr.wrapping_sub(pool.base_addr) < pool.size)
     }
 
+    /// The `[[kalloc]]` regions.
+    pub fn kallocs(&self) -> &[KAlloc] {
+        &self.kalloc
+    }
+
     /// The `[[kalloc]]` region that contains `addr`, if any.
     pub fn kalloc_containing(&self, addr: usize) -> Option<&KAlloc> {
         self.kalloc.iter().find(|kalloc| addr.wrapping_sub(kalloc.base_addr) < kalloc.size)
@@ -501,6 +522,15 @@ pub struct KAlloc {
     pub base_addr: usize,
     pub size: usize,
     pub align: usize,
+    /// A file whose bytes the region holds when the machine starts, as when a
+    /// loader has put an image there before reset (QEMU's `-device loader`).
+    /// A relative path is taken from the directory of the configuration file.
+    /// The rest of the region reads as zero.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// The contents of `file`, read when the configuration is loaded.
+    #[serde(skip)]
+    pub contents: Vec<u8>,
 }
 
 #[test]
