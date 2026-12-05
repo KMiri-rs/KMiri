@@ -9,7 +9,8 @@ so that undefined behavior in kernel code is reported where it happens.
   The kernel's own allocator runs unchanged; at its boundary the kernel tells
   KMiri which blocks it hands out (`kernel/kernel/src/allocator/notify.rs`).
 - `kmiri.toml`: the KMiri machine: the `qemu_riscv64` memory map, the heap as a
-  `[[pool]]`, the NS16550 console, the link-section tables.
+  `[[pool]]`, the NS16550 console and the PLIC its interrupt goes through, the
+  CLINT, the link-section tables.
 - `std/blueos-std.patch`: BlueOS's patch to the Rust standard library for its
   target, against the library of nightly-2026-11-16. `@BLUEOS_LIBC@` stands for
   the kernel's `libs/libc`.
@@ -108,5 +109,7 @@ Listed in the descriptions of the board
 [#26](https://github.com/KMiri-rs/vivoblueos-kernel/pull/26),
 [#27](https://github.com/KMiri-rs/vivoblueos-kernel/pull/27)): 2 cores
 instead of 32; clock and software interrupts come from KMiri's CLINT model,
-which has no `mie` register and resets `mtimecmp` to the maximum.
+which has no `mie` register and resets `mtimecmp` to the maximum; KMiri's PLIC
+model drives the external interrupt of hart 0 only, the one the board enables
+the UART on.
 Stacked Borrows is off by default (`KMIRI_FLAGS`).

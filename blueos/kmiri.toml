@@ -45,6 +45,21 @@ align = 0x100
 
 [[uart16550]]
 base_addr = 0x10000000
+# Its interrupt line is PLIC source 10, as on QEMU's `virt`.
+irq = 10
+
+# PLIC (qemu_riscv64 layout), for the board's PLIC driver and the UART's
+# interrupt: the memory keeps references to the register block valid; volatile
+# accesses to the registers go to the PLIC model, which drives the external
+# interrupt of hart 0 (the board enables the UART's source on hart 0 only).
+[[kalloc]]
+name = "Plic"
+base_addr = 0x0c000000
+size = 0x200008
+align = 0x4
+
+[plic]
+base_addr = 0x0c000000
 
 # Section tables the linker script bounds with start/end symbols. The
 # interpreter lays out every static placed in the section as one array.
