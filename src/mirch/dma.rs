@@ -32,9 +32,31 @@ pub fn device_write<'tcx>(
     paddr: u64,
     bytes: &[u8],
 ) -> InterpResult<'tcx> {
+    let pieces = pieces(this, paddr, bytes.len(), Memory::Ram)?;
+    write_pieces(this, pieces, bytes)
+}
+
+/// Writes `bytes` at physical address `paddr` to memory of a device's own,
+/// as the device does: the array of a flash (`pflash_cfi01.rs`), which a
+/// `[[kalloc]]` region of the KMiri config holds. The write is made and
+/// checked as `device_write` makes and checks one to RAM.
+pub fn device_memory_write<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    paddr: u64,
+    bytes: &[u8],
+) -> InterpResult<'tcx> {
+    let pieces = pieces(this, paddr, bytes.len(), Memory::Device)?;
+    write_pieces(this, pieces, bytes)
+}
+
+fn write_pieces<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    pieces: Vec<(u64, usize)>,
+    bytes: &[u8],
+) -> InterpResult<'tcx> {
     let kind = MiriMemoryKind::Machine.into();
     let mut done = 0;
-    for (start, len) in pieces(this, paddr, bytes.len())? {
+    for (start, len) in pieces {
         let size = Size::from_bytes(len as u64);
         let tmp: Pointer = this.allocate_ptr(size, Align::ONE, kind, AllocInit::Uninit)?.into();
         this.write_bytes_ptr(tmp, bytes[done..done + len].iter().copied())?;
@@ -54,8 +76,27 @@ pub fn device_read<'tcx>(
     paddr: u64,
     len: usize,
 ) -> InterpResult<'tcx, Vec<u8>> {
+    let pieces = pieces(this, paddr, len, Memory::Ram)?;
+    read_pieces(this, pieces, len)
+}
+
+/// Reads `len` bytes at physical address `paddr` of memory of a device's own,
+/// as `device_memory_write` writes it.
+pub fn device_memory_read<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    paddr: u64,
+    len: usize,
+) -> InterpResult<'tcx, Vec<u8>> {
+    let pieces = pieces(this, paddr, len, Memory::Device)?;
+    read_pieces(this, pieces, len)
+}
+
+fn read_pieces<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    pieces: Vec<(u64, usize)>,
+    len: usize,
+) -> InterpResult<'tcx, Vec<u8>> {
     let kind = MiriMemoryKind::Machine.into();
-    let pieces = pieces(this, paddr, len)?;
     let mut out = Vec::with_capacity(len);
     for (start, len) in pieces {
         let size = Size::from_bytes(len as u64);
@@ -89,15 +130,25 @@ fn device_ptr(paddr: u64) -> Pointer {
 /// Splits the `len` bytes at `paddr` at the bounds of the interpreter
 /// allocations there (each piece is one allocation or lies outside all of
 /// them), after exposing those allocations.
+/// What a device accesses.
+#[derive(Clone, Copy, PartialEq)]
+enum Memory {
+    /// RAM.
+    Ram,
+    /// Memory of its own, outside RAM, which one interpreter allocation holds.
+    Device,
+}
+
 fn pieces<'tcx>(
     this: &MiriInterpCx<'tcx>,
     paddr: u64,
     len: usize,
+    memory: Memory,
 ) -> InterpResult<'tcx, Vec<(u64, usize)>> {
-    let Some(end) = paddr
-        .checked_add(len as u64)
-        .filter(|&end| end <= total_mem_size() as u64 && super::is_ram_range(paddr as usize, len))
-    else {
+    let Some(end) = paddr.checked_add(len as u64).filter(|&end| {
+        end <= total_mem_size() as u64
+            && (memory == Memory::Device || super::is_ram_range(paddr as usize, len))
+    }) else {
         throw_unsup_format!(
             "a device accessed {len} bytes at physical address {paddr:#x}, outside RAM"
         );
@@ -109,6 +160,15 @@ fn pieces<'tcx>(
         let last = map.partition_point(|(base, _)| *base < end);
         map[first.saturating_sub(1)..last].to_vec()
     };
+    if memory == Memory::Device
+        && !candidates.iter().any(|&(base, alloc_id)| {
+            base <= paddr && end <= base + this.get_alloc_info(alloc_id).size.bytes()
+        })
+    {
+        throw_unsup_format!(
+            "a device accessed {len} bytes of its memory at physical address {paddr:#x}, which no `[[kalloc]]` region holds"
+        );
+    }
     let mut cuts = vec![paddr, end];
     for (base, alloc_id) in candidates {
         let size = this.get_alloc_info(alloc_id).size.bytes();

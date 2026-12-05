@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
+use super::pflash_cfi01::PflashCfi01ConfigToml;
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
 use super::virtio_blk::VirtioBlkConfigToml;
@@ -80,6 +81,9 @@ pub struct KMiriConfigToml {
     /// Virtio entropy devices on the MMIO transport (`virtio_rng.rs`).
     #[serde(default)]
     virtio_rng: Vec<VirtioRngConfigToml>,
+    /// CFI flashes with the Intel command set (`pflash_cfi01.rs`).
+    #[serde(default)]
+    pflash_cfi01: Vec<PflashCfi01ConfigToml>,
     /// Optional firmware memory map entries (`[[memory_map]]`).
     /// Ranges omitted below `total_mem_size` are non-RAM holes.
     /// When omitted, KMiri uses a default map with a firmware hole and a reserved
@@ -332,6 +336,22 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if let Some(flash) = config.pflash_cfi01.iter().find(|flash| {
+            flash.base_addr.checked_add(flash.size).is_none()
+                || !flash.sector_size.is_power_of_two()
+                || !flash.size.is_multiple_of(flash.sector_size)
+                || !flash.base_addr.is_multiple_of(flash.sector_size)
+                || !matches!(flash.device_width, 1 | 2 | 4)
+                || !config.kalloc.iter().any(|kalloc| {
+                    kalloc.base_addr as u64 == flash.base_addr && kalloc.size as u64 == flash.size
+                })
+        }) {
+            return Err(format!(
+                "invalid `[[pflash_cfi01]]` at {:#x} in `{}`: the window must fit in the address space, `sector_size` must be a power of two that divides `base_addr` and `size`, `device_width` must be 1, 2 or 4, and a `[[kalloc]]` region with the same `base_addr` and `size` must hold the array",
+                flash.base_addr,
+                path.display()
+            ));
+        }
         // The device bus (`bus.rs`) sends an access to the one device whose
         // window it overlaps.
         let mut windows: Vec<(u64, u64, &str)> = Vec::new();
@@ -352,6 +372,9 @@ impl KMiriConfigToml {
         }
         for rng in &config.virtio_rng {
             windows.push((rng.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_rng]]"));
+        }
+        for flash in &config.pflash_cfi01 {
+            windows.push((flash.base_addr, flash.size, "[[pflash_cfi01]]"));
         }
         windows.sort_unstable();
         if let Some(pair) = windows.windows(2).find(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
@@ -531,6 +554,10 @@ impl KMiriConfigToml {
 
     pub fn virtio_rng(&self) -> &[VirtioRngConfigToml] {
         &self.virtio_rng
+    }
+
+    pub fn pflash_cfi01(&self) -> &[PflashCfi01ConfigToml] {
+        &self.pflash_cfi01
     }
 }
 

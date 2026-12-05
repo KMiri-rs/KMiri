@@ -1,0 +1,18 @@
+# A CFI flash outside RAM on a machine without page tables, as the first
+# `pflash` of QEMU's `virt` machine (smaller here): a 4-byte bank of two
+# 2-byte devices. The `[[kalloc]]` region at the window holds the array;
+# the path is relative to this file.
+page_table = false
+total_mem_size = 0x8000000
+
+[[pflash_cfi01]]
+base_addr = 0x4000000
+size = 0x20000
+sector_size = 0x10000
+
+[[kalloc]]
+name = "pflash"
+base_addr = 0x4000000
+size = 0x20000
+align = 0x10000
+file = "pflash-cfi01.bin"
