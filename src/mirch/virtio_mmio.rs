@@ -21,8 +21,10 @@
 //! used-buffer bit of `InterruptStatus`, unless the driver set
 //! `VIRTQ_AVAIL_F_NO_INTERRUPT` (section 2.7.10); `InterruptACK` clears bits.
 //! While a bit is set the transport drives its interrupt line, which goes to
-//! source `irq` of the PLIC (`plic.rs`) if the config names one; otherwise a
-//! driver can only poll.
+//! source `irq` of the PLIC (`plic.rs`) or pin `irq` of the I/O APIC
+//! (`ioapic.rs`) if the config names one; otherwise a driver can only poll.
+//! Setting a bit, and acknowledging some bits while others stay set, asserts
+//! the line again, as QEMU's `virtio_mmio_update_irq` does.
 
 use super::bus::{Device, DeviceAccess};
 use super::dma::{device_read, device_write};
@@ -191,6 +193,8 @@ pub struct VirtioMmio {
     queue_sel: u32,
     queues: Vec<Queue>,
     interrupt_status: u32,
+    /// The assertions of the interrupt line so far (`Device::irq_asserts`).
+    asserts: u64,
     device: Box<dyn VirtioDevice>,
 }
 
@@ -207,6 +211,7 @@ impl VirtioMmio {
             queue_sel: 0,
             queues,
             interrupt_status: 0,
+            asserts: 0,
             device,
         }
     }
@@ -309,7 +314,14 @@ impl VirtioMmio {
                     queue.ready = value & 1 != 0;
                 },
             0x050 => self.notify(this, value as usize)?,
-            0x064 => self.interrupt_status &= !value,
+            0x064 => {
+                self.interrupt_status &= !value;
+                // QEMU sets the line to whether a bit is still set: a bit left
+                // set asserts it again.
+                if self.interrupt_status != 0 {
+                    self.asserts += 1;
+                }
+            }
             0x070 =>
                 if value == 0 {
                     self.reset();
@@ -368,6 +380,7 @@ impl VirtioMmio {
             && read_u16(this, queue.driver)? & AVAIL_F_NO_INTERRUPT == 0
         {
             self.interrupt_status |= INTERRUPT_USED_BUFFER;
+            self.asserts += 1;
         }
         interp_ok(())
     }
@@ -409,9 +422,17 @@ impl Device for VirtioMmio {
         }
     }
 
-    /// The PLIC source of the interrupt line, if it is connected and high.
+    /// The interrupt line, if it is connected and high.
     fn raised_irq(&self) -> Option<u32> {
         self.irq.filter(|_| self.interrupt_status != 0)
+    }
+
+    fn irq_line(&self) -> Option<u32> {
+        self.irq
+    }
+
+    fn irq_asserts(&self) -> u64 {
+        self.asserts
     }
 }
 

@@ -83,6 +83,60 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         Some(alloc_id)
     }
 
+    /// `kern_miri_acpi_rsdp`: the address of the RSDP of the machine's ACPI
+    /// tables (`mirch/acpi.rs`), or 0 without `[acpi]`. The first call puts
+    /// the tables in firmware-reserved memory, as one exposed allocation that
+    /// the kernel reads through any address mapping to it.
+    fn acpi_rsdp(&mut self) -> InterpResult<'tcx, u64> {
+        let this = self.eval_context_mut();
+        if let Some(base) = this.machine.acpi_base.get() {
+            return interp_ok(base);
+        }
+        let Some(toml) = this.machine.kmiri_toml.as_ref() else {
+            return interp_ok(0);
+        };
+        let (Some(acpi), Some(ioapic)) = (toml.acpi().cloned(), toml.ioapic().cloned()) else {
+            return interp_ok(0);
+        };
+        let size = mirch::ACPI_BLOCK_SIZE as u64;
+        let reserved = |base: u64| {
+            mirch::memory_map().iter().any(|entry| {
+                entry.kind == mirch::MemoryMapKind::Reserved
+                    && entry.base <= base
+                    && base + size <= entry.base + entry.len
+            })
+        };
+        let base = acpi.base_addr.or_else(|| {
+            mirch::memory_map()
+                .iter()
+                .find(|entry| entry.kind == mirch::MemoryMapKind::Reserved && entry.len >= size)
+                .map(|entry| entry.base)
+        });
+        let Some(base) = base.filter(|&base| reserved(base)) else {
+            throw_unsup_format!(
+                "the ACPI tables need a page of reserved memory in the memory map, at `[acpi] base_addr` if given"
+            );
+        };
+        let tables = mirch::acpi_tables(base, this.machine.threads.num_cpus(), &ioapic);
+        // SAFETY: the page lies in a region of the memory map, which lies in
+        // the simulated physical memory.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                tables.as_ptr(),
+                mirch::paddr_to_mem(base as usize),
+                tables.len(),
+            );
+        }
+        let allocation = mirch::create_allocation_at(
+            base as usize,
+            Layout::from_size_align(tables.len(), mirch::page_size()).unwrap(),
+            this.machine.get_default_alloc_params(),
+        );
+        this.insert_kernel_allocation(base as usize, base as usize, allocation, None);
+        this.machine.acpi_base.set(Some(base));
+        interp_ok(base)
+    }
+
     /// The live object that holds `paddr`: its base, size and allocation.
     fn live_object_at(&self, paddr: u64) -> Option<(u64, u64, AllocId)> {
         let global_state = self.eval_context_ref().machine.alloc_addresses.borrow();

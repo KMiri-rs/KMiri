@@ -523,6 +523,8 @@ pub(crate) enum IrqSource {
     Clint,
     /// The external interrupt of the PLIC (`mirch/plic.rs`).
     Plic,
+    /// A message of the I/O APIC (`mirch/ioapic.rs`).
+    IoApic,
 }
 
 /// A pending simulated interrupt, delivered to the entry on the current Miri thread.
@@ -821,6 +823,9 @@ pub struct MiriMachine<'tcx> {
     pub(crate) clint: Option<mirch::Clint>,
     /// The PLIC of the KMiri config.
     pub(crate) plic: Option<mirch::Plic>,
+    pub(crate) ioapic: Option<mirch::IoApic>,
+    /// Where the ACPI tables (`mirch/acpi.rs`) lie, once the kernel asked for them.
+    pub(crate) acpi_base: std::cell::Cell<Option<u64>>,
 
     /// Whether `exit` has been called (or, equivalently, `main` has returned).
     /// It is UB to call `exit` again.
@@ -835,6 +840,33 @@ impl<'tcx> MiriMachine<'tcx> {
         self.irq_cpus[cpu].pending.push_back(PendingIrq { vector, event_id, source, clock: None });
         self.threads.set_cpu_halted(cpu, false);
         event_id
+    }
+
+    /// Delivers a message of the I/O APIC from pin `pin`: vector `vector` to
+    /// the local APIC of the CPU with ID `dest` (KMiri's CPU numbers are the
+    /// APIC IDs), or of every CPU if `dest` is 0xff. A local APIC holds one
+    /// request per vector, so a request for a vector already pending merges
+    /// with it; a destination that is no CPU drops the message.
+    pub(crate) fn queue_ioapic_irq(&mut self, dest: u8, vector: u8, pin: u32) {
+        let cpus: Vec<usize> = if dest == 0xff {
+            (0..self.irq_cpus.len()).collect()
+        } else if usize::from(dest) < self.irq_cpus.len() {
+            vec![usize::from(dest)]
+        } else {
+            vec![]
+        };
+        for cpu in cpus {
+            let merged = self.irq_cpus[cpu].pending.iter().any(|pending| pending.vector == vector);
+            let event_id = if merged { None } else { Some(self.queue_irq(cpu, vector, IrqSource::IoApic)) };
+            if self.irq_config.trace() {
+                eprintln!(
+                    "KMiri IRQ: event={} cpu={cpu} action=ioapic-{} vector={vector} source=IoApic pin={pin} block={}",
+                    event_id.map_or("-".to_string(), |id| id.to_string()),
+                    if merged { "merged" } else { "queued" },
+                    self.basic_block_count,
+                );
+            }
+        }
     }
 
     pub(crate) fn queue_ipi(
@@ -1152,6 +1184,8 @@ impl<'tcx> MiriMachine<'tcx> {
                 .and_then(|toml| toml.clint())
                 .map(|clint| mirch::Clint::new(clint, smp_config.num_cpus())),
             plic: config.kmiri_toml.as_ref().and_then(|toml| toml.plic()).map(mirch::Plic::new),
+            ioapic: config.kmiri_toml.as_ref().and_then(|toml| toml.ioapic()).map(mirch::IoApic::new),
+            acpi_base: std::cell::Cell::new(None),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,
             user_relevant_crates,

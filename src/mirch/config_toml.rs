@@ -7,6 +7,8 @@ use serde::Deserialize;
 use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
 use super::pflash_cfi01::PflashCfi01ConfigToml;
+use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
+use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
 use super::virtio_blk::VirtioBlkConfigToml;
@@ -76,6 +78,13 @@ pub struct KMiriConfigToml {
     /// (`plic.rs`).
     #[serde(default)]
     plic: Option<PlicConfigToml>,
+    /// An I/O APIC: the device lines' pins, routed to vectors of CPUs
+    /// (`ioapic.rs`).
+    #[serde(default)]
+    ioapic: Option<IoApicConfigToml>,
+    /// The ACPI tables of the machine (`acpi.rs`).
+    #[serde(default)]
+    acpi: Option<AcpiConfigToml>,
     /// VirtIO MMIO transports without a device (`virtio_mmio_empty.rs`).
     #[serde(default)]
     virtio_mmio_empty: Vec<VirtioMmioEmptyConfigToml>,
@@ -325,6 +334,37 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if let Some(ioapic) = &config.ioapic {
+            // The I/O APIC delivers one interrupt per assertion of a line
+            // (`Device::irq_asserts`), which the virtio MMIO transport counts
+            // and the 16550 UART does not.
+            let lines = config
+                .virtio_blk
+                .iter()
+                .filter_map(|blk| blk.irq)
+                .chain(config.virtio_rng.iter().filter_map(|rng| rng.irq))
+                .chain(config.virtio_gpu.iter().filter_map(|gpu| gpu.irq));
+            if !config.irq.enabled()
+                || config.plic.is_some()
+                || ioapic.base_addr.checked_add(IOAPIC_WINDOW).is_none()
+                || config.uart16550.iter().any(|uart| uart.irq.is_some())
+                || lines.into_iter().any(|line| line >= IOAPIC_NUM_PINS)
+            {
+                return Err(format!(
+                    "invalid `[ioapic]` in `{}`: the I/O APIC needs `[irq] enabled = true` and no `[plic]`, the register window must fit in the address space, a device line must be below {IOAPIC_NUM_PINS}, and a `[[uart16550]]` cannot have an `irq` (its assertions are not counted)",
+                    path.display()
+                ));
+            }
+        }
+        if let Some(acpi) = &config.acpi
+            && (config.ioapic.is_none()
+                || acpi.base_addr.is_some_and(|base| base % ACPI_BLOCK_SIZE as u64 != 0))
+        {
+            return Err(format!(
+                "invalid `[acpi]` in `{}`: the MADT describes the `[ioapic]`, which is missing, or `base_addr` is not page-aligned",
+                path.display()
+            ));
+        }
         if config
             .virtio_mmio_empty
             .iter()
@@ -394,6 +434,9 @@ impl KMiriConfigToml {
         }
         if let Some(plic) = &config.plic {
             windows.push((plic.base_addr, PLIC_WINDOW, "[plic]"));
+        }
+        if let Some(ioapic) = &config.ioapic {
+            windows.push((ioapic.base_addr, IOAPIC_WINDOW, "[ioapic]"));
         }
         for transport in &config.virtio_mmio_empty {
             windows.push((transport.base_addr, VIRTIO_MMIO_EMPTY_WINDOW, "[[virtio_mmio_empty]]"));
@@ -577,6 +620,14 @@ impl KMiriConfigToml {
 
     pub fn plic(&self) -> Option<&PlicConfigToml> {
         self.plic.as_ref()
+    }
+
+    pub fn ioapic(&self) -> Option<&IoApicConfigToml> {
+        self.ioapic.as_ref()
+    }
+
+    pub fn acpi(&self) -> Option<&AcpiConfigToml> {
+        self.acpi.as_ref()
     }
 
     pub fn virtio_mmio_empty(&self) -> &[VirtioMmioEmptyConfigToml] {

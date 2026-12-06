@@ -1256,6 +1256,29 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     ecx.write_scalar(Scalar::from_bool(false), dest)?;
                 }
             }
+            // The physical address of the RSDP of the machine's ACPI tables
+            // (`mirch/acpi.rs`), as a boot loader passes it, or 0 without
+            // `[acpi]`.
+            "kern_miri_acpi_rsdp" => {
+                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let rsdp = ecx.acpi_rsdp()?;
+                ecx.write_scalar(Scalar::from_target_usize(rsdp, ecx), dest)?;
+            }
+            // `cpuid` on the current CPU (`mirch/cpuid.rs`): writes EAX, EBX,
+            // ECX and EDX to `regs`.
+            "kern_miri_cpuid" => {
+                let [leaf, subleaf, regs] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let leaf = ecx.read_scalar(leaf)?.to_u32()?;
+                let subleaf = ecx.read_scalar(subleaf)?.to_u32()?;
+                let regs = ecx.read_pointer(regs)?;
+                let values = mirch::cpuid(leaf, subleaf, ecx.machine.threads.active_cpu);
+                for (i, value) in values.into_iter().enumerate() {
+                    let reg = regs.wrapping_offset(Size::from_bytes(4 * i as u64), ecx);
+                    let reg = ecx.ptr_to_mplace(reg, ecx.machine.layouts.u32);
+                    ecx.write_scalar(Scalar::from_u32(value), &reg)?;
+                }
+            }
             "kern_miri_cpu_count" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let num_cpus = ecx.machine.threads.num_cpus();
