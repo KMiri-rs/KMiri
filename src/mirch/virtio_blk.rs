@@ -32,6 +32,9 @@ pub struct VirtioBlkConfigToml {
     /// The physical address of the register window, outside RAM.
     pub mmio_base: u64,
     pub capacity_sectors: u64,
+    /// The interrupt line of the transport (`virtio_mmio.rs`), if connected.
+    #[serde(default)]
+    pub irq: Option<u32>,
 }
 
 pub struct VirtioBlk {

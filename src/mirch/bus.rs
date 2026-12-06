@@ -64,10 +64,22 @@ pub trait Device {
         false
     }
 
-    /// The PLIC source that the device's interrupt line goes to, if the line
-    /// is connected and high.
+    /// The interrupt line of the device, if it is connected and high: a source
+    /// of the PLIC (`plic.rs`) or a pin of the I/O APIC (`ioapic.rs`).
     fn raised_irq(&self) -> Option<u32> {
         None
+    }
+
+    /// The interrupt line of the device, if it is connected, high or not.
+    fn irq_line(&self) -> Option<u32> {
+        None
+    }
+
+    /// How many times the device has asserted its line so far: driven it high,
+    /// whether or not it already was, as QEMU's `qemu_set_irq(line, 1)` does.
+    /// An edge-triggered pin of the I/O APIC delivers one interrupt for each.
+    fn irq_asserts(&self) -> u64 {
+        0
     }
 
     /// The `mtime` at which the device next changes by itself, without an
@@ -91,6 +103,28 @@ pub fn advance_devices(machine: &mut MiriMachine<'_>) {
         next = next.min(device.next_event().unwrap_or(u64::MAX));
     }
     machine.next_device_event = next;
+    route_device_lines(machine);
+}
+
+/// Sends the I/O APIC's messages for the assertions of device lines since the
+/// last call to the CPUs they name.
+pub fn route_device_lines(machine: &mut MiriMachine<'_>) {
+    if machine.ioapic.is_none() {
+        return;
+    }
+    let lines: Vec<(usize, u32, u64)> = machine
+        .devices
+        .iter()
+        .enumerate()
+        .filter_map(|(index, device)| {
+            let device = device.as_ref()?;
+            Some((index, device.irq_line()?, device.irq_asserts()))
+        })
+        .collect();
+    let messages = machine.ioapic.as_mut().unwrap().take_assertions(&lines);
+    for (dest, vector, pin) in messages {
+        machine.queue_ioapic_irq(dest, vector, pin);
+    }
 }
 
 /// The devices of the KMiri config other than the CLINT and the PLIC, which
@@ -100,7 +134,7 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     if let Some(blk) = toml.virtio_blk() {
         devices.push(Some(Box::new(VirtioMmio::new(
             blk.mmio_base,
-            None,
+            blk.irq,
             Box::new(VirtioBlk::new(blk)),
         ))));
     }
@@ -126,6 +160,7 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
 enum Slot {
     Clint,
     Plic,
+    IoApic,
     Device(usize),
 }
 
@@ -137,6 +172,9 @@ fn slot_of(machine: &MiriMachine<'_>, access: &DeviceAccess<'_>) -> Option<Slot>
     }
     if machine.plic.as_ref().is_some_and(|plic| overlaps(plic.window())) {
         return Some(Slot::Plic);
+    }
+    if machine.ioapic.as_ref().is_some_and(|ioapic| overlaps(ioapic.window())) {
+        return Some(Slot::IoApic);
     }
     machine
         .devices
@@ -173,6 +211,12 @@ pub fn device_access<'tcx>(
             this.machine.plic = Some(plic);
             result
         }
+        Slot::IoApic => {
+            let mut ioapic = this.machine.ioapic.take().unwrap();
+            let result = ioapic.access(this, access, value);
+            this.machine.ioapic = Some(ioapic);
+            result
+        }
         Slot::Device(index) => {
             let mut device = this.machine.devices[index].take().unwrap();
             device.advance(this.machine.mtime_now());
@@ -204,6 +248,7 @@ pub fn volatile_on_device<'tcx>(
 ) -> InterpResult<'tcx, bool> {
     if this.machine.clint.is_none()
         && this.machine.plic.is_none()
+        && this.machine.ioapic.is_none()
         && this.machine.devices.is_empty()
     {
         return interp_ok(false);
