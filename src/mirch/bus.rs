@@ -82,28 +82,38 @@ pub trait Device {
         0
     }
 
-    /// The `mtime` at which the device next changes by itself, without an
-    /// access (input that arrives at a set time), if it will.
+    /// The time (`clock.rs`) at which the device next changes by itself,
+    /// without an access (input that arrives at a set time, a request it
+    /// completes), if it will.
     fn next_event(&self) -> Option<u64> {
         None
     }
 
-    /// Brings the device up to time `now` (`mtime`): what was due by then has
-    /// happened.
-    fn advance(&mut self, _now: u64) {}
+    /// Brings the device up to time `now` (`clock.rs`): what was due by then
+    /// has happened. What the device does then (DMA) it does on the CPU
+    /// thread that is active when the time comes.
+    fn advance<'tcx>(&mut self, _this: &mut MiriInterpCx<'tcx>, _now: u64) -> InterpResult<'tcx> {
+        interp_ok(())
+    }
 }
 
-/// Brings every device up to the current `mtime`, and records when the next
-/// one changes by itself (`MiriMachine::next_device_event`).
-pub fn advance_devices(machine: &mut MiriMachine<'_>) {
-    let now = machine.mtime_now();
+/// Brings every device up to the current time, and records when the next one
+/// changes by itself (`MiriMachine::next_device_event`).
+pub fn advance_devices<'tcx>(this: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx> {
+    let now = this.machine.time_now();
     let mut next = u64::MAX;
-    for device in machine.devices.iter_mut().flatten() {
-        device.advance(now);
+    for index in 0..this.machine.devices.len() {
+        let Some(mut device) = this.machine.devices[index].take() else { continue };
+        this.machine.device_acting = Some((device.window().0, true));
+        let result = device.advance(this, now);
         next = next.min(device.next_event().unwrap_or(u64::MAX));
+        this.machine.devices[index] = Some(device);
+        result?;
+        this.machine.device_acting = None;
     }
-    machine.next_device_event = next;
-    route_device_lines(machine);
+    this.machine.next_device_event = next;
+    route_device_lines(&mut this.machine);
+    interp_ok(())
 }
 
 /// Sends the I/O APIC's messages for the assertions of device lines since the
@@ -135,6 +145,7 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
         devices.push(Some(Box::new(VirtioMmio::new(
             blk.mmio_base,
             blk.irq,
+            blk.delay,
             Box::new(VirtioBlk::new(blk)),
         ))));
     }
@@ -145,11 +156,11 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
         devices.push(Some(Box::new(VirtioMmioEmpty::new(transport))));
     }
     for rng in toml.virtio_rng() {
-        devices.push(Some(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, Box::new(VirtioRng)))));
+        devices.push(Some(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, 0, Box::new(VirtioRng)))));
     }
     for gpu in toml.virtio_gpu() {
         let device = Box::new(VirtioGpu::new(gpu));
-        devices.push(Some(Box::new(VirtioMmio::new(gpu.base_addr, gpu.irq, device))));
+        devices.push(Some(Box::new(VirtioMmio::new(gpu.base_addr, gpu.irq, 0, device))));
     }
     for flash in toml.pflash_cfi01() {
         devices.push(Some(Box::new(PflashCfi01::new(flash))));
@@ -219,11 +230,17 @@ pub fn device_access<'tcx>(
         }
         Slot::Device(index) => {
             let mut device = this.machine.devices[index].take().unwrap();
-            device.advance(this.machine.mtime_now());
-            let result = device.access(this, access, value);
+            let now = this.machine.time_now();
+            this.machine.device_acting = Some((device.window().0, true));
+            let result = device.advance(this, now).and_then(|()| {
+                this.machine.device_acting = Some((device.window().0, false));
+                device.access(this, access, value)
+            });
             this.machine.devices[index] = Some(device);
-            advance_devices(&mut this.machine);
-            result
+            let result = result?;
+            this.machine.device_acting = None;
+            advance_devices(this)?;
+            interp_ok(result)
         }
     };
     interp_ok(Some(result?))

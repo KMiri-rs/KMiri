@@ -1,0 +1,17 @@
+total_mem_size = 0x08000000
+
+[irq]
+enabled = true
+tick_interval_basic_blocks = 0
+inject_at_basic_blocks = []
+random_injection_rate = 0.0
+random_seed = 0
+trace = false
+
+[ioapic]
+
+[virtio_blk]
+mmio_base = 0xfeb0_0000
+capacity_sectors = 8
+irq = 16
+delay = 1000

@@ -465,6 +465,13 @@ pub fn report_result<'tcx>(
         (Some(title), extras)
     };
 
+    // kmiri: an access that a device made (DMA) is reported at the code the
+    // CPU was running; say which device made it.
+    let mut extras = extras;
+    if let Some(note) = ecx.machine.device_acting_note() {
+        extras.insert(0, (ExtraKind::Note, None, note));
+    }
+
     let stacktrace = ecx.generate_stacktrace();
     let (stacktrace, pruned) = prune_stacktrace(stacktrace, &ecx.machine);
 

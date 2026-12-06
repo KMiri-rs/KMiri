@@ -411,15 +411,6 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
-        // A delay is counted in `mtime` ticks, which only a CLINT keeps.
-        if config.clint.is_none()
-            && config.uart16550.iter().any(|uart| uart.input.iter().any(|entry| entry.delay != 0))
-        {
-            return Err(format!(
-                "invalid `[[uart16550.input]]` in `{}`: a `delay` needs a `[clint]`, whose `mtime` counts it",
-                path.display()
-            ));
-        }
         // The device bus (`bus.rs`) sends an access to the one device whose
         // window it overlaps.
         let mut windows: Vec<(u64, u64, &str)> = Vec::new();

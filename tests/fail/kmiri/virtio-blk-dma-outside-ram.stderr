@@ -4,6 +4,7 @@ error: unsupported operation: a device accessed 512 bytes at physical address $H
 LL |         kern_miri_mmio_write(at(LINEAR + DEVICE + $HEX), 4, 0);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
+   = note: this access was made by the device at $HEX (DMA), acting on the MMIO access shown here
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace

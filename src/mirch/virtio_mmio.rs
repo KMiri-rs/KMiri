@@ -14,10 +14,15 @@
 //! 0x100 is the device's. Other registers (shared memory, queue reset) are
 //! not modelled and are reported.
 //!
-//! The device acts on buffers when the driver notifies their queue: the
-//! notifying write returns once the device has used every buffer it can, as
-//! a device as fast as can be would. Every access it makes to the rings and
-//! the buffers is a DMA access (`dma.rs`). After using buffers it sets the
+//! The device acts on buffers when the driver notifies their queue. With a
+//! `delay` of 0 the notifying write returns once the device has used every
+//! buffer it can, as a device as fast as can be would. With a `delay` of `d`
+//! the write returns at once and the device uses the buffers `d` ticks of the
+//! machine's time (`clock.rs`) later, as a device that works on its own does:
+//! whatever the driver has made available by then, on the CPU thread that is
+//! active then. Further notifications before then change nothing. Every
+//! access it makes to the rings and the buffers is a DMA access (`dma.rs`).
+//! After using buffers it sets the
 //! used-buffer bit of `InterruptStatus`, unless the driver set
 //! `VIRTQ_AVAIL_F_NO_INTERRUPT` (section 2.7.10); `InterruptACK` clears bits.
 //! While a bit is set the transport drives its interrupt line, which goes to
@@ -88,6 +93,9 @@ pub struct Queue {
     used_idx: u16,
     /// Buffers have been used since the transport last looked.
     used_some: bool,
+    /// The time at which the device acts on the queue, after a notification
+    /// with a delay.
+    due: Option<u64>,
 }
 
 pub struct Desc {
@@ -115,6 +123,7 @@ impl Queue {
             last_avail: 0,
             used_idx: 0,
             used_some: false,
+            due: None,
         }
     }
 
@@ -186,6 +195,8 @@ impl Queue {
 pub struct VirtioMmio {
     base_addr: u64,
     irq: Option<u32>,
+    /// Ticks from a notification to the device acting on the queue.
+    delay: u64,
     status: u32,
     device_features_sel: u32,
     driver_features: u64,
@@ -199,11 +210,17 @@ pub struct VirtioMmio {
 }
 
 impl VirtioMmio {
-    pub fn new(base_addr: u64, irq: Option<u32>, device: Box<dyn VirtioDevice>) -> Self {
+    pub fn new(
+        base_addr: u64,
+        irq: Option<u32>,
+        delay: u64,
+        device: Box<dyn VirtioDevice>,
+    ) -> Self {
         let queues = device.queue_sizes().iter().map(|&max| Queue::new(max)).collect();
         VirtioMmio {
             base_addr,
             irq,
+            delay,
             status: 0,
             device_features_sel: 0,
             driver_features: 0,
@@ -368,6 +385,18 @@ impl VirtioMmio {
 
     /// The driver notified queue `index`.
     fn notify<'tcx>(&mut self, this: &mut MiriInterpCx<'tcx>, index: usize) -> InterpResult<'tcx> {
+        if self.delay == 0 {
+            return self.act(this, index);
+        }
+        if let Some(queue) = self.queues.get_mut(index) {
+            let due = this.machine.time_now().saturating_add(self.delay);
+            queue.due.get_or_insert(due);
+        }
+        interp_ok(())
+    }
+
+    /// The device uses the buffers available in queue `index`.
+    fn act<'tcx>(&mut self, this: &mut MiriInterpCx<'tcx>, index: usize) -> InterpResult<'tcx> {
         let driver_ok = self.status & STATUS_DRIVER_OK != 0;
         let Some(queue) = self.queues.get_mut(index) else {
             return interp_ok(());
@@ -433,6 +462,20 @@ impl Device for VirtioMmio {
 
     fn irq_asserts(&self) -> u64 {
         self.asserts
+    }
+
+    fn next_event(&self) -> Option<u64> {
+        self.queues.iter().filter_map(|queue| queue.due).min()
+    }
+
+    fn advance<'tcx>(&mut self, this: &mut MiriInterpCx<'tcx>, now: u64) -> InterpResult<'tcx> {
+        for index in 0..self.queues.len() {
+            if self.queues[index].due.is_some_and(|due| due <= now) {
+                self.queues[index].due = None;
+                self.act(this, index)?;
+            }
+        }
+        interp_ok(())
     }
 }
 
