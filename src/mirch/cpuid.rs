@@ -5,23 +5,46 @@
 //! on a CPU, so it answers `cpuid` from this table, which describes the CPU
 //! that KMiri models, as the ACPI tables (`acpi.rs`) describe its machine:
 //!
-//! - leaf 0: the highest basic leaf (1) and the vendor `KMiriMachine`;
+//! - leaf 0: the highest basic leaf (0x15) and the vendor `KMiriMachine`;
 //! - leaf 1: family, model and stepping 0; the initial APIC ID of the CPU
 //!   asking (KMiri's CPU numbers are the APIC IDs, as in the MADT); and the
 //!   features of the x86-64 baseline that KMiri's interpretation provides:
-//!   FPU, PSE, PAE, CX8, APIC, PGE, CMOV, MMX, FXSR, SSE and SSE2. It has no
-//!   TSC, MSRs, XSAVE, x2APIC or RDRAND, which KMiri does not model, and the
-//!   hypervisor bit is clear: no hypervisor runs the CPU;
+//!   FPU, PSE, PAE, CX8, APIC, PGE, CMOV, MMX, FXSR, SSE and SSE2; with TSC
+//!   (`rdtsc`, which reads the machine clock) and RDRAND (`rdrand`, from
+//!   Miri's random number generator). It has no MSRs, XSAVE or x2APIC, which
+//!   KMiri does not model, and the hypervisor bit is clear: no hypervisor
+//!   runs the CPU;
+//! - leaf 0x15: the TSC frequency, [`TSC_HZ`], as a crystal clock of that
+//!   frequency with a TSC/crystal ratio of 1/1;
 //! - leaf 0x8000_0000: the highest extended leaf (0x8000_0001);
 //! - leaf 0x8000_0001: long mode;
+//! - every other leaf up to 0x15 reads as zeros: it has nothing the kernel
+//!   needs to know;
 //! - every other leaf, including the hypervisor leaves 0x4000_0000 and up,
 //!   reads as zeros, as on AMD CPUs past the highest leaf.
 
 /// The vendor string, as the CPU returns it in EBX, EDX and ECX.
 const VENDOR: &[u8; 12] = b"KMiriMachine";
 
+/// The frequency of the TSC. On x86 the machine clock (`mirch/clock.rs`)
+/// ticks once per basic block, as there is no CLINT, and the TSC counts its
+/// ticks: a basic block takes a nanosecond.
+pub const TSC_HZ: u32 = 1_000_000_000;
+
+/// The target features that the CPU has beyond those of the x86-64 baseline,
+/// as its CPUID reports them. A kernel may call a function that needs one of
+/// them even if it is not compiled with it, as on hardware, typically after it
+/// found the feature through `cpuid`.
+pub const TARGET_FEATURES: &[&str] = &["rdrand"];
+
+/// The highest basic leaf: the TSC leaf.
+const MAX_LEAF: u32 = 0x15;
+
+const LEAF1_ECX: u32 = 1 << 30; // RDRAND
+
 const LEAF1_EDX: u32 = 1 << 0 // FPU
     | 1 << 3 // PSE
+    | 1 << 4 // TSC
     | 1 << 6 // PAE
     | 1 << 8 // CX8
     | 1 << 9 // APIC
@@ -39,11 +62,12 @@ const EXT1_EDX: u32 = 1 << 29;
 pub fn cpuid(leaf: u32, _subleaf: u32, cpu: usize) -> [u32; 4] {
     let vendor = |at: usize| u32::from_le_bytes(VENDOR[at..at + 4].try_into().unwrap());
     match leaf {
-        0 => [1, vendor(0), vendor(8), vendor(4)],
+        0 => [MAX_LEAF, vendor(0), vendor(8), vendor(4)],
         1 => {
             let apic_id = u32::from(u8::try_from(cpu).expect("an xAPIC ID is 8 bits"));
-            [0, apic_id << 24, 0, LEAF1_EDX]
+            [0, apic_id << 24, LEAF1_ECX, LEAF1_EDX]
         }
+        0x15 => [1, 1, TSC_HZ, 0],
         0x8000_0000 => [0x8000_0001, 0, 0, 0],
         0x8000_0001 => [0, 0, 0, EXT1_EDX],
         _ => [0; 4],

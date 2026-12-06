@@ -1736,17 +1736,23 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         instance: ty::Instance<'tcx>,
     ) -> InterpResult<'tcx> {
         let attrs = ecx.tcx.codegen_instance_attrs(instance.def);
-        if attrs
-            .target_features
-            .iter()
-            .any(|feature| !ecx.tcx.sess.internal_target_features.contains(&feature.name))
-        {
+        // Besides the features the program is compiled with, the CPU of
+        // KMiri's x86 machine has those its CPUID reports.
+        let cpu_has = |name: Symbol| {
+            ecx.machine.kmiri_toml.is_some()
+                && ecx.tcx.sess.target.arch == Arch::X86_64
+                && mirch::TARGET_FEATURES.contains(&name.as_str())
+        };
+        if attrs.target_features.iter().any(|feature| {
+            !ecx.tcx.sess.internal_target_features.contains(&feature.name) && !cpu_has(feature.name)
+        }) {
             let unavailable = attrs
                 .target_features
                 .iter()
                 .filter(|&feature| {
                     feature.kind != TargetFeatureKind::Implied
                         && !ecx.tcx.sess.internal_target_features.contains(&feature.name)
+                        && !cpu_has(feature.name)
                 })
                 .fold(String::new(), |mut s, feature| {
                     if !s.is_empty() {
