@@ -148,9 +148,9 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 ecx.machine.threads.apply_cpu_switch();
                 return interp_ok(SchedulingAction::ExecuteStep);
             }
-            // With a CLINT, time moves on to the next timer interrupt of a
-            // halted CPU or the next time a device changes by itself, until
-            // one of them wakes a CPU; nothing else would happen before.
+            // Time moves on to the next CLINT timer interrupt of a halted CPU
+            // or the next time a device changes by itself, until one of them
+            // wakes a CPU; nothing else would happen before.
             let halted: Vec<usize> = (0..ecx.machine.threads.num_cpus())
                 .filter(|&c| ecx.machine.threads.is_cpu_halted(c))
                 .collect();
@@ -159,16 +159,26 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
             let timer_cpus: Vec<usize> = halted
                 .iter()
                 .copied()
-                .filter(|&c| ecx.machine.irq_source_enabled(c, crate::mirch::CLINT_TIMER_VECTOR))
+                .filter(|&c| {
+                    ecx.machine.clint.is_some()
+                        && ecx.machine.irq_source_enabled(c, crate::mirch::CLINT_TIMER_VECTOR)
+                })
                 .collect();
             let mut woken: Vec<usize> = Vec::new();
             loop {
-                let device_event = ecx.machine.next_device_event;
-                let Some(clint) = &mut ecx.machine.clint else { break };
-                if !clint.skip_to_next_event(&timer_cpus, device_event, block_count) {
+                let now = ecx.machine.time_now();
+                let clint = ecx.machine.clint.as_ref();
+                let Some(next) = timer_cpus
+                    .iter()
+                    .filter_map(|&c| clint.map(|clint| clint.mtimecmp(c)))
+                    .chain([ecx.machine.next_device_event])
+                    .filter(|&t| t > now && t != u64::MAX)
+                    .min()
+                else {
                     break;
-                }
-                crate::mirch::advance_devices(&mut ecx.machine);
+                };
+                ecx.machine.clock.set(next, block_count);
+                crate::mirch::advance_devices(ecx)?;
                 woken = halted.iter().copied().filter(|&c| ecx.machine.irq_pending(c)).collect();
                 if !woken.is_empty() {
                     break;
@@ -181,9 +191,9 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 ecx.machine.threads.set_active_cpu(woken[0]);
                 if ecx.machine.irq_config.trace() {
                     eprintln!(
-                        "KMiri IRQ: cpu={} action=time-skipped mtime={} reason=all-halted",
+                        "KMiri IRQ: cpu={} action=time-skipped time={} reason=all-halted",
                         woken[0],
-                        ecx.machine.clint.as_ref().unwrap().mtime(block_count),
+                        ecx.machine.time_now(),
                     );
                 }
                 return interp_ok(SchedulingAction::ExecuteStep);

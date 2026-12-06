@@ -6,9 +6,11 @@
 //! `VIRTIO_F_VERSION_1` and no device-specific feature, one virtqueue of at
 //! most 256 entries, and the requests `VIRTIO_BLK_T_IN` and
 //! `VIRTIO_BLK_T_OUT` (any other completes with `VIRTIO_BLK_S_UNSUPP`). Its
-//! interrupt line is not connected: a driver must poll for completion, as the
-//! used ring or the used-buffer bit of `InterruptStatus` shows it. A request's
-//! data must be whole sectors, or it fails with `VIRTIO_BLK_S_IOERR`.
+//! interrupt line is `irq` if the config gives one; otherwise a driver must
+//! poll for completion, as the used ring or the used-buffer bit of
+//! `InterruptStatus` shows it. Requests complete `delay` ticks after the
+//! driver notifies the queue (`virtio_mmio.rs`). A request's data must be
+//! whole sectors, or it fails with `VIRTIO_BLK_S_IOERR`.
 //!
 //! The disk holds `capacity_sectors` sectors of 512 bytes. Byte `i` of the
 //! disk is initially `i % 251`, so a read can be told from zeroed memory.
@@ -35,6 +37,11 @@ pub struct VirtioBlkConfigToml {
     /// The interrupt line of the transport (`virtio_mmio.rs`), if connected.
     #[serde(default)]
     pub irq: Option<u32>,
+    /// Ticks of the machine's time (`clock.rs`) from a notification to the
+    /// completion of the requests; 0 completes them before the notifying
+    /// store returns.
+    #[serde(default)]
+    pub delay: u64,
 }
 
 pub struct VirtioBlk {

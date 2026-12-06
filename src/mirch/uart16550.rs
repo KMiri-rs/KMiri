@@ -13,7 +13,7 @@
 //! - Transmit: a byte written to THR goes to standard output at once, so the
 //!   transmit holding register and the transmitter are always empty.
 //! - Receive: the input is the `[[uart16550.input]]` entries of the config, in
-//!   order. The bytes of an entry arrive `delay` ticks of the CLINT's `mtime`
+//!   order. The bytes of an entry arrive `delay` ticks of the machine's time (`clock.rs`)
 //!   (`clint.rs`) after the UART has sent its `after` text since the previous
 //!   entry arrived (`after` empty: from then on), as a test script types into
 //!   QEMU's console a while after it sees a prompt. Arrived bytes
@@ -74,7 +74,7 @@ pub struct Uart16550ConfigToml {
 }
 
 /// `[[uart16550.input]]` in the KMiri config: bytes that arrive `delay`
-/// `mtime` ticks after the UART has sent `after`.
+/// ticks of the machine's time (`clock.rs`) after the UART has sent `after`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Uart16550InputToml {
     #[serde(default)]
@@ -136,10 +136,10 @@ pub struct Uart16550 {
     /// The last bytes sent since the previous entry arrived, as many as the
     /// `after` of the next one.
     sent: Vec<u8>,
-    /// The entry whose `after` has been sent, with the `mtime` at which its
+    /// The entry whose `after` has been sent, with the time at which its
     /// bytes arrive.
     scheduled: Option<(u64, Vec<u8>)>,
-    /// The `mtime` the model has been brought up to (`Device::advance`).
+    /// The time the model has been brought up to (`Device::advance`).
     now: u64,
     /// Arrived bytes that the receiver has not taken yet.
     arrived: VecDeque<u8>,
@@ -393,8 +393,9 @@ impl Device for Uart16550 {
         self.scheduled.as_ref().map(|&(due, _)| due)
     }
 
-    fn advance(&mut self, now: u64) {
+    fn advance<'tcx>(&mut self, _this: &mut MiriInterpCx<'tcx>, now: u64) -> InterpResult<'tcx> {
         self.now = now;
         self.deliver();
+        interp_ok(())
     }
 }

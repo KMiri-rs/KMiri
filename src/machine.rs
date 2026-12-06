@@ -816,9 +816,18 @@ pub struct MiriMachine<'tcx> {
     /// other than the CLINT and the PLIC. A slot is empty while its device
     /// acts.
     pub(crate) devices: Vec<Option<Box<dyn mirch::Device>>>,
-    /// The earliest `mtime` at which one of `devices` changes by itself
+    /// The earliest time (`clock`) at which one of `devices` changes by itself
     /// (`Device::next_event`); `u64::MAX` if none will.
     pub(crate) next_device_event: u64,
+    /// The machine's virtual time (`mirch/clock.rs`).
+    pub(crate) clock: mirch::Clock,
+    /// The device of `devices` that is acting, by the base of its window, and
+    /// whether it acts on its own (`true`) rather than on an MMIO access; kept
+    /// when it fails, for the error report (`device_acting_note`).
+    pub(crate) device_acting: Option<(u64, bool)>,
+    /// Whether a DMA access (`mirch/dma.rs`) is under way; kept when it
+    /// fails, for the error report (`device_acting_note`).
+    pub(crate) in_dma: bool,
     /// The CLINT of the KMiri config.
     pub(crate) clint: Option<mirch::Clint>,
     /// The PLIC of the KMiri config.
@@ -912,9 +921,24 @@ impl<'tcx> MiriMachine<'tcx> {
         context.is_some_and(|thread| self.irq_active.contains_key(&thread))
     }
 
-    /// The CLINT's `mtime` now; 0 without a CLINT.
-    pub(crate) fn mtime_now(&self) -> u64 {
-        self.clint.as_ref().map_or(0, |clint| clint.mtime(self.basic_block_count))
+    /// The machine's virtual time now (`mirch/clock.rs`).
+    pub(crate) fn time_now(&self) -> u64 {
+        self.clock.now(self.basic_block_count)
+    }
+
+    /// For an error in a DMA access (`mirch/dma.rs`): which device made the
+    /// access, and what the code in the report is.
+    pub(crate) fn device_acting_note(&self) -> Option<String> {
+        let (base, on_its_own) = self.device_acting.filter(|_| self.in_dma)?;
+        Some(if on_its_own {
+            format!(
+                "this access was made by the device at {base:#x} (DMA), acting on its own when its time came; the code shown here is what the active CPU was running then"
+            )
+        } else {
+            format!(
+                "this access was made by the device at {base:#x} (DMA), acting on the MMIO access shown here"
+            )
+        })
     }
 
     /// Whether the level interrupt `vector` is unmasked on CPU `cpu`.
@@ -947,7 +971,7 @@ impl<'tcx> MiriMachine<'tcx> {
         }
         self.clint
             .as_ref()
-            .is_some_and(|clint| clint.vector_raised(cpu, vector, self.basic_block_count))
+            .is_some_and(|clint| clint.vector_raised(cpu, vector, self.time_now()))
     }
 
     /// The level interrupt to deliver to CPU `cpu`: raised and not masked. The
@@ -1178,6 +1202,15 @@ impl<'tcx> MiriMachine<'tcx> {
             // The first basic block brings the devices up to time 0 and finds
             // their first event.
             next_device_event: 0,
+            clock: mirch::Clock::new(
+                config
+                    .kmiri_toml
+                    .as_ref()
+                    .and_then(|toml| toml.clint())
+                    .map_or(1, |clint| clint.basic_blocks_per_tick),
+            ),
+            device_acting: None,
+            in_dma: false,
             clint: config
                 .kmiri_toml
                 .as_ref()
@@ -2525,9 +2558,9 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
 
         ecx.machine.basic_block_count += 1u64; // a u64 that is only incremented by 1 will "never" overflow
         if ecx.machine.next_device_event != u64::MAX
-            && ecx.machine.mtime_now() >= ecx.machine.next_device_event
+            && ecx.machine.time_now() >= ecx.machine.next_device_event
         {
-            mirch::advance_devices(&mut ecx.machine);
+            mirch::advance_devices(ecx)?;
         }
         ecx.machine.since_gc += 1;
         // Possibly report our progress. This will point at the terminator we are about to execute.
