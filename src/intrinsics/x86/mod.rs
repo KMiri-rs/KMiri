@@ -1,3 +1,4 @@
+use rand::RngExt;
 use rustc_abi::{FieldIdx, Size};
 use rustc_apfloat::Float;
 use rustc_apfloat::ieee::Single;
@@ -55,6 +56,30 @@ pub(super) trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let (sum, cb_out) = carrying_add(ecx, cb_in, a, b, op)?;
                 ecx.write_scalar(cb_out, &ecx.project_field(dest, FieldIdx::ZERO)?)?;
                 ecx.write_immediate(*sum, &ecx.project_field(dest, FieldIdx::ONE)?)?;
+            }
+
+            // Used to implement the `_rdtsc` function. The time-stamp counter
+            // counts the ticks of the machine clock (`mirch/clock.rs`); the
+            // CPUID table gives its frequency (`mirch/cpuid.rs`).
+            "rdtsc" => {
+                let [] = ecx.check_shim_sig_llvm_intrinsic(link_name, args)?;
+                let tsc = ecx.machine.time_now();
+                ecx.write_scalar(Scalar::from_u64(tsc), dest)?;
+            }
+
+            // Used to implement the `_rdrand{16,32,64}_step` functions. The
+            // random value comes from Miri's random number generator, so
+            // `-Zmiri-seed` fixes it, and the instruction always succeeds.
+            "rdrand.16" | "rdrand.32" | "rdrand.64" => {
+                if unprefixed_name.ends_with("64") && ecx.tcx.sess.target.arch != Arch::X86_64 {
+                    return interp_ok(EmulateItemResult::NotSupported);
+                }
+                let [] = ecx.check_shim_sig_llvm_intrinsic(link_name, args)?;
+                let value = ecx.project_field(dest, FieldIdx::ZERO)?;
+                let size = value.layout.size;
+                let bits = u128::from(ecx.machine.rng.get_mut().random::<u64>());
+                ecx.write_scalar(Scalar::from_uint(size.truncate(bits), size), &value)?;
+                ecx.write_scalar(Scalar::from_i32(1), &ecx.project_field(dest, FieldIdx::ONE)?)?;
             }
 
             // Used to implement the `_mm_pause` function.

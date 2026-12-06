@@ -27,7 +27,7 @@ pub use self::clock::Clock;
 pub use self::config::*;
 pub use self::acpi::*;
 pub use self::config_toml::*;
-pub use self::cpuid::cpuid;
+pub use self::cpuid::{TARGET_FEATURES, cpuid};
 pub use self::ioapic::*;
 pub use self::page_table::*;
 pub use self::pflash_cfi01::*;
