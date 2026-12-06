@@ -291,6 +291,46 @@ asterinas: install install-osdk
 		$(ASTERINAS_ENV_VARS) cargo osdk miri test
 endif
 
+# The same as dma-immutable-static with a device that completes requests on its
+# own, later, and raises its interrupt through the I/O APIC, which the driver
+# waits for. The control read must complete through the interrupt; then KMiri
+# must report the write to read-only memory when the device acts, at the code
+# the CPU runs while it waits, and say that the device made it.
+define RUN_DMA_IMMUTABLE_STATIC_IRQ_TEST
+log=$$(mktemp); \
+if (cd $(PROJ)/tests/dma-immutable-static-irq && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/dma-immutable-static-irq/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1; then \
+	cat "$$log"; rm -f "$$log"; echo "dma-immutable-static-irq unexpectedly completed without aborting"; exit 1; \
+fi; \
+cat "$$log"; \
+if grep -qF "dma-immutable-static-irq: control ok" "$$log" && grep -q "Undefined Behavior: writing to .* which is read-only" "$$log" && grep -qF "acting on its own when its time came" "$$log" && grep -qF "dma_immutable_static_irq::Blk::read_sector" "$$log"; then \
+	echo "Observed expected DMA write to an immutable static by the device on its own."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "dma-immutable-static-irq failed without the expected DMA write to read-only memory"; exit 1; \
+fi
+endef
+
+# Asterinas' own virtio block driver finds the device of `kmiri.toml` as on
+# QEMU microvm and reads a block through its interrupt; with `misrouted.toml`,
+# which wires the device to another I/O APIC input, the read never completes.
+define RUN_VIRTIO_BLK_MICROVM_TEST
+log=$$(mktemp); \
+(cd $(PROJ)/tests/virtio-blk-microvm && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "virtio-blk-microvm: read ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+	echo "Observed the read completing through the device's interrupt."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "virtio-blk-microvm failed to read through the device's interrupt"; exit 1; \
+fi; \
+log=$$(mktemp); \
+(cd $(PROJ)/tests/virtio-blk-microvm && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/misrouted.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "virtio-blk-microvm: the read did not complete" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "virtio-blk-microvm: read ok" "$$log"; then \
+	echo "Observed the misrouted interrupt never completing the read."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "virtio-blk-microvm with a misrouted interrupt did not fail as expected"; exit 1; \
+fi
+endef
+
 ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-map-hole-unbacked page-table-realloc segment-zeroed \
                    task-switch-back task-exit-last task-exit-with-runnable \
                    irq-simulation irq-trap-path irq-rcu-uaf \
@@ -306,6 +346,8 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    mmio-floating-bus \
                    dyn-cpu-local \
                    dma-immutable-static \
+                   dma-immutable-static-irq \
+                   virtio-blk-microvm \
                    iomem-podonce-size \
                    task-stack-reuse \
                    kernel-task-entry-private \
@@ -346,6 +388,10 @@ asterinas-test-all: install install-osdk
 			$(RUN_RAM_SIZE_SMALL_TEST); \
 		elif [ "$${test}" = dma-immutable-static ]; then \
 			$(RUN_DMA_IMMUTABLE_STATIC_TEST); \
+		elif [ "$${test}" = dma-immutable-static-irq ]; then \
+			$(RUN_DMA_IMMUTABLE_STATIC_IRQ_TEST); \
+		elif [ "$${test}" = virtio-blk-microvm ]; then \
+			$(RUN_VIRTIO_BLK_MICROVM_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \
