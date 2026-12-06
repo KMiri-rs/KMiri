@@ -32,8 +32,22 @@ pub fn device_write<'tcx>(
     paddr: u64,
     bytes: &[u8],
 ) -> InterpResult<'tcx> {
-    let pieces = pieces(this, paddr, bytes.len(), Memory::Ram)?;
-    write_pieces(this, pieces, bytes)
+    dma(this, |this| {
+        let pieces = pieces(this, paddr, bytes.len(), Memory::Ram)?;
+        write_pieces(this, pieces, bytes)
+    })
+}
+
+/// Runs `access`, a DMA access. If it fails, `in_dma` stays set, and the error
+/// report names the device (`MiriMachine::device_acting_note`).
+fn dma<'tcx, T>(
+    this: &mut MiriInterpCx<'tcx>,
+    access: impl FnOnce(&mut MiriInterpCx<'tcx>) -> InterpResult<'tcx, T>,
+) -> InterpResult<'tcx, T> {
+    this.machine.in_dma = true;
+    let value = access(this)?;
+    this.machine.in_dma = false;
+    interp_ok(value)
 }
 
 /// Writes `bytes` at physical address `paddr` to memory of a device's own,
@@ -45,8 +59,10 @@ pub fn device_memory_write<'tcx>(
     paddr: u64,
     bytes: &[u8],
 ) -> InterpResult<'tcx> {
-    let pieces = pieces(this, paddr, bytes.len(), Memory::Device)?;
-    write_pieces(this, pieces, bytes)
+    dma(this, |this| {
+        let pieces = pieces(this, paddr, bytes.len(), Memory::Device)?;
+        write_pieces(this, pieces, bytes)
+    })
 }
 
 fn write_pieces<'tcx>(
@@ -76,8 +92,10 @@ pub fn device_read<'tcx>(
     paddr: u64,
     len: usize,
 ) -> InterpResult<'tcx, Vec<u8>> {
-    let pieces = pieces(this, paddr, len, Memory::Ram)?;
-    read_pieces(this, pieces, len)
+    dma(this, |this| {
+        let pieces = pieces(this, paddr, len, Memory::Ram)?;
+        read_pieces(this, pieces, len)
+    })
 }
 
 /// Reads `len` bytes at physical address `paddr` of memory of a device's own,
@@ -87,8 +105,10 @@ pub fn device_memory_read<'tcx>(
     paddr: u64,
     len: usize,
 ) -> InterpResult<'tcx, Vec<u8>> {
-    let pieces = pieces(this, paddr, len, Memory::Device)?;
-    read_pieces(this, pieces, len)
+    dma(this, |this| {
+        let pieces = pieces(this, paddr, len, Memory::Device)?;
+        read_pieces(this, pieces, len)
+    })
 }
 
 fn read_pieces<'tcx>(

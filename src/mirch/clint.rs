@@ -20,12 +20,12 @@
 //! vector 3 and the timer interrupt as vector 7, their RISC-V `mcause` codes;
 //! the software interrupt goes first when both are pending, as on RISC-V.
 //!
-//! `mtime` is virtual: it advances by one every `basic_blocks_per_tick` basic
-//! blocks that any CPU executes. When every CPU waits for an interrupt, time
-//! jumps to the earliest `mtimecmp` of a waiting CPU or the earliest time a
-//! device changes by itself (input arriving at the UART, `uart16550.rs`),
-//! whichever comes first; if there is neither, nothing can wake them and the
-//! program is reported as halted. `mtimecmp` starts at
+//! `mtime` is the machine's virtual time (`clock.rs`), which advances by one
+//! every `basic_blocks_per_tick` basic blocks that any CPU executes. When every
+//! CPU waits for an interrupt, time jumps to the earliest `mtimecmp` of a
+//! waiting CPU or the earliest time a device changes by itself (input arriving
+//! at the UART, `uart16550.rs`), whichever comes first; if there is neither,
+//! nothing can wake them and the program is reported as halted. `mtimecmp` starts at
 //! `u64::MAX`, so no timer interrupt is pending until the program sets one
 //! (the specification leaves the reset value unspecified).
 //!
@@ -45,7 +45,8 @@ use crate::*;
 pub struct ClintConfigToml {
     /// Physical address of `msip[0]`.
     pub base_addr: u64,
-    /// Basic blocks per `mtime` tick.
+    /// Basic blocks per `mtime` tick: the rate of the machine's time
+    /// (`clock.rs`).
     #[serde(default = "default_basic_blocks_per_tick")]
     pub basic_blocks_per_tick: u64,
 }
@@ -85,9 +86,6 @@ fn with_half(value: u64, high: bool, new: u64) -> u64 {
 
 pub struct Clint {
     base_addr: u64,
-    basic_blocks_per_tick: u64,
-    /// `mtime` minus the time that basic blocks account for.
-    mtime_offset: u64,
     msip: Vec<bool>,
     mtimecmp: Vec<u64>,
 }
@@ -96,50 +94,24 @@ impl Clint {
     pub fn new(config: &ClintConfigToml, num_cpus: usize) -> Self {
         Self {
             base_addr: config.base_addr,
-            basic_blocks_per_tick: config.basic_blocks_per_tick,
-            mtime_offset: 0,
             msip: vec![false; num_cpus],
             mtimecmp: vec![u64::MAX; num_cpus],
         }
     }
 
-    pub fn mtime(&self, basic_block_count: u64) -> u64 {
-        self.mtime_offset.wrapping_add(basic_block_count / self.basic_blocks_per_tick)
-    }
-
-    /// Whether the interrupt of CPU `cpu` with vector `vector` is raised.
-    pub fn vector_raised(&self, cpu: usize, vector: u8, basic_block_count: u64) -> bool {
+    /// Whether the interrupt of CPU `cpu` with vector `vector` is raised at
+    /// time `mtime`.
+    pub fn vector_raised(&self, cpu: usize, vector: u8, mtime: u64) -> bool {
         match vector {
             CLINT_SOFTWARE_VECTOR => self.msip[cpu],
-            CLINT_TIMER_VECTOR => self.mtime(basic_block_count) >= self.mtimecmp[cpu],
+            CLINT_TIMER_VECTOR => mtime >= self.mtimecmp[cpu],
             _ => false,
         }
     }
 
-    /// Advances `mtime` to the earliest future event: a compare value of the
-    /// CPUs in `cpus`, or `device_event`, the next time a device changes by
-    /// itself. Returns whether there was one.
-    pub fn skip_to_next_event(
-        &mut self,
-        cpus: &[usize],
-        device_event: u64,
-        basic_block_count: u64,
-    ) -> bool {
-        let now = self.mtime(basic_block_count);
-        let Some(next) = cpus
-            .iter()
-            .map(|&cpu| self.mtimecmp[cpu])
-            .chain([device_event])
-            .filter(|&t| t > now)
-            .min()
-        else {
-            return false;
-        };
-        if next == u64::MAX {
-            return false;
-        }
-        self.mtime_offset = self.mtime_offset.wrapping_add(next - now);
-        true
+    /// The timer compare value of CPU `cpu`.
+    pub fn mtimecmp(&self, cpu: usize) -> u64 {
+        self.mtimecmp[cpu]
     }
 
     /// The register at `addr` if an access of `size` bytes there lies in the
@@ -207,14 +179,15 @@ impl Device for Clint {
                 self.base_addr
             );
         }
-        let now = this.machine.basic_block_count;
+        let blocks = this.machine.basic_block_count;
+        let mtime = this.machine.time_now();
         let Some(value) = value else {
             return interp_ok(match register {
                 Register::Msip(cpu) => u64::from(self.msip[cpu]),
                 Register::Mtimecmp(cpu) => self.mtimecmp[cpu],
-                Register::Mtime => self.mtime(now),
+                Register::Mtime => mtime,
                 Register::MtimecmpHalf(cpu, high) => half(self.mtimecmp[cpu], high),
-                Register::MtimeHalf(high) => half(self.mtime(now), high),
+                Register::MtimeHalf(high) => half(mtime, high),
             });
         };
         let woken = match register {
@@ -227,7 +200,7 @@ impl Device for Clint {
                 None
             }
             Register::Mtime => {
-                self.mtime_offset = value.wrapping_sub(now / self.basic_blocks_per_tick);
+                this.machine.clock.set(value, blocks);
                 None
             }
             Register::MtimecmpHalf(cpu, high) => {
@@ -235,8 +208,7 @@ impl Device for Clint {
                 None
             }
             Register::MtimeHalf(high) => {
-                let mtime = with_half(self.mtime(now), high, value);
-                self.mtime_offset = mtime.wrapping_sub(now / self.basic_blocks_per_tick);
+                this.machine.clock.set(with_half(mtime, high, value), blocks);
                 None
             }
         };

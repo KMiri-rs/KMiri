@@ -3,6 +3,7 @@
 
 mod bus;
 mod clint;
+mod clock;
 mod config;
 mod config_toml;
 mod acpi;
@@ -22,6 +23,7 @@ mod virtio_rng;
 
 pub use self::bus::*;
 pub use self::clint::*;
+pub use self::clock::Clock;
 pub use self::config::*;
 pub use self::acpi::*;
 pub use self::config_toml::*;
