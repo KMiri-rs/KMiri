@@ -137,6 +137,7 @@ pub fn phase_cargo_miri(mut args: Args) {
         // We always setup.
         setup(&subcommand, target, &rustc_version, verbose, quiet, &args);
     }
+    let cargo_targets = targets.join(" ");
     let miri_sysroot = get_sysroot_dir();
 
     // Invoke actual cargo for the job, but with different flags.
@@ -253,6 +254,9 @@ pub fn phase_cargo_miri(mut args: Args) {
 
     // Forward some crucial information to our own re-invocations.
     cmd.env("MIRI_SYSROOT", miri_sysroot);
+    // The targets we build for, so that `phase_rustc` can tell a build script's compiler probe
+    // for a host crate from a target crate (see `is_target_crate`).
+    cmd.env("MIRI_CARGO_TARGETS", cargo_targets);
     cmd.env("MIRI_LOCAL_CRATES", local_crates(&metadata));
     if verbose > 0 {
         cmd.env("MIRI_VERBOSE", verbose.to_string()); // This makes the other phases verbose.
@@ -284,8 +288,23 @@ pub fn phase_rustc(args: Args, phase: RustcPhase) {
     /// never set for host crates. This matches what rustc bootstrap does,
     /// which hopefully makes it "reliable enough". This relies on us always
     /// invoking cargo itself with `--target`, which `in_cargo_miri` ensures.
+    ///
+    /// Cargo itself never passes "--target=" for host crates, but build scripts
+    /// that probe the compiler (e.g. proc-macro2's feature probes) pass the
+    /// `TARGET` cargo gave them, which for the build script of a host crate is
+    /// `HOST`. Such a probe asks about the host compiler, so it is a host build,
+    /// unless the host is also one of the targets we interpret: then the probe
+    /// is indistinguishable from one for a target crate, and stays one.
     fn is_target_crate(args: &Args) -> bool {
-        args.get_arg_flag_value("--target").is_some()
+        let Some(target) = args.get_arg_flag_value("--target") else {
+            return false;
+        };
+        let host = env::var("HOST");
+        let probe_for_host_crate = host.as_deref() == Ok(target)
+            && env::var("TARGET").as_deref() == Ok(target)
+            && env::var("MIRI_CARGO_TARGETS")
+                .is_ok_and(|targets| !targets.split(' ').any(|t| t == target));
+        !probe_for_host_crate
     }
 
     /// Returns whether or not Cargo invoked the wrapper (this binary) to compile
