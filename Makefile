@@ -320,7 +320,12 @@ if grep -qF "virtio-blk-microvm: read ok" "$$log" && grep -qF "power off: Succes
 	echo "Observed the read completing through the device's interrupt."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-blk-microvm failed to read through the device's interrupt"; exit 1; \
-fi; \
+fi
+endef
+
+# The same kernel with the device's interrupt routed to the wrong line. A separate
+# test so that it runs in parallel with the one above; each takes about 30 minutes.
+define RUN_VIRTIO_BLK_MICROVM_MISROUTED_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-microvm && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/misrouted.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
@@ -348,6 +353,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    dma-immutable-static \
                    dma-immutable-static-irq \
                    virtio-blk-microvm \
+                   virtio-blk-microvm-misrouted \
                    iomem-podonce-size \
                    task-stack-reuse \
                    kernel-task-entry-private \
@@ -392,6 +398,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_DMA_IMMUTABLE_STATIC_IRQ_TEST); \
 		elif [ "$${test}" = virtio-blk-microvm ]; then \
 			$(RUN_VIRTIO_BLK_MICROVM_TEST); \
+		elif [ "$${test}" = virtio-blk-microvm-misrouted ]; then \
+			$(RUN_VIRTIO_BLK_MICROVM_MISROUTED_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \
