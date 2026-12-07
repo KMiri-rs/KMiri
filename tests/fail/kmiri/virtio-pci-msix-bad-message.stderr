@@ -1,0 +1,21 @@
+error: unsupported operation: MSI-X: the message of vector 1 (address $HEX, data 0x41) is not the x86 compatibility format with a fixed delivery mode, physical destination and edge trigger
+  --> tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + bar + offset), size, value) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: utils::bar_write
+               at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+           1: utils::notify
+               at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+           2: utils::rng_request
+               at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+           3: main
+               at tests/fail/kmiri/virtio-pci-msix-bad-message.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

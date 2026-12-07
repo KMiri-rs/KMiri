@@ -32,8 +32,13 @@
 //! - Reading the ISR status returns it and clears it.
 //!
 //! After the device uses buffers the transport sets the queue interrupt bit
-//! of the ISR status, which a driver without MSI-X would see as INTx. INTx
-//! is not modelled, and nothing is delivered.
+//! of the ISR status, and with MSI-X enabled raises the vector the driver set
+//! for the queue (`queue_msix_vector`) if it set one, as QEMU's
+//! `virtio_pci_notify` does. The device has two vectors, for the configuration
+//! and for its queue, in the table of BAR 1 (`msix.rs`); a driver may write
+//! `NO_VECTOR` (0xffff) or a number that is not one of them, which QEMU turns
+//! into `NO_VECTOR`. Without MSI-X a driver would see INTx, which is not
+//! modelled: nothing is delivered then.
 //!
 //! Not modelled: the legacy interface, an access that is not aligned to its size, the PCI configuration access
 //! capability's window (a write to the bytes of it is reported), the queue
@@ -42,12 +47,18 @@
 //! device-specific configuration. The device may use DMA only while the
 //! function's bus master bit is set; the transport reports it otherwise.
 
+use super::msix::{Msi, Msix};
 use super::pci::{BarKind, BarSpec, PciCapability, PciFunction, PciIds};
 use serde::Deserialize;
 
 use super::virtio::{Queue, VirtioCore, VirtioDevice};
 use crate::*;
 
+const BAR_MSIX: u8 = 1;
+const BAR_MSIX_SIZE: u64 = 0x1000;
+/// QEMU gives a virtio device with one queue two vectors: one for the
+/// configuration and one for the queue.
+const MSIX_VECTORS: usize = 2;
 const BAR_VIRTIO: u8 = 4;
 const BAR_VIRTIO_SIZE: u64 = 0x4000;
 const REGION_SIZE: u64 = 0x1000;
@@ -111,12 +122,16 @@ pub struct VirtioPci {
     queue_sel: u16,
     staged: Vec<Staged>,
     isr: u8,
+    msix: Msix,
+    config_vector: u16,
+    queue_vectors: Vec<u16>,
 }
 
 impl VirtioPci {
     pub fn new(class: u32, delay: u64, device: Box<dyn VirtioDevice>) -> Self {
         let core = VirtioCore::new("virtio-pci".to_string(), delay, device);
         let staged = Self::fresh(&core);
+        let queue_vectors = vec![NO_VECTOR; staged.len()];
         VirtioPci {
             class,
             core,
@@ -125,6 +140,9 @@ impl VirtioPci {
             queue_sel: 0,
             staged,
             isr: 0,
+            msix: Msix::new(BAR_MSIX, MSIX_VECTORS),
+            config_vector: NO_VECTOR,
+            queue_vectors,
         }
     }
 
@@ -139,6 +157,21 @@ impl VirtioPci {
         self.driver_features_sel = 0;
         self.queue_sel = 0;
         self.isr = 0;
+        self.config_vector = NO_VECTOR;
+        self.queue_vectors.fill(NO_VECTOR);
+        self.msix.reset();
+    }
+
+    /// The device used buffers of queue `queue` and wants to interrupt: the
+    /// ISR status gets its bit, and with MSI-X enabled the queue's vector,
+    /// if it has one, is raised.
+    fn interrupt<'tcx>(&mut self, queue: usize, bus_master: bool) -> InterpResult<'tcx> {
+        self.isr |= ISR_QUEUE;
+        let vector = self.queue_vectors[queue];
+        if self.msix.enabled() && vector != NO_VECTOR {
+            self.msix.notify(usize::from(vector), bus_master)?;
+        }
+        interp_ok(())
     }
 
     fn selected(&self) -> Option<(&Queue, &Staged)> {
@@ -162,14 +195,14 @@ impl VirtioPci {
                 1 => self.core.driver_features >> 32,
                 _ => 0,
             },
-            0x10 => u64::from(NO_VECTOR),
+            0x10 => u64::from(self.config_vector),
             0x12 => sized.map_or(0, |last| last as u64 + 1),
             0x14 => u64::from(self.core.status),
             // The configuration never changes.
             0x15 => 0,
             0x16 => u64::from(self.queue_sel),
             0x18 => self.selected().map_or(0, |(_, staged)| u64::from(staged.size)),
-            0x1a => u64::from(NO_VECTOR),
+            0x1a => self.queue_vectors.get(usize::from(self.queue_sel)).map_or(u64::from(NO_VECTOR), |&vector| u64::from(vector)),
             0x1c => self.selected().map_or(0, |(queue, _)| u64::from(queue.ready)),
             0x1e => u64::from(self.queue_sel),
             0x20 => self.selected().map_or(0, |(_, s)| s.desc & 0xffff_ffff),
@@ -195,8 +228,18 @@ impl VirtioPci {
                 1 => self.core.driver_features = self.core.driver_features & 0xffff_ffff | (value & 0xffff_ffff) << 32,
                 _ => {}
             },
-            // Without MSI-X every vector is `NO_VECTOR`.
-            0x10 | 0x1a => {}
+            // A vector that the function does not have becomes `NO_VECTOR`.
+            0x10 | 0x1a => {
+                let vector = match value as u16 {
+                    vector if usize::from(vector) < self.msix.vectors() => vector,
+                    _ => NO_VECTOR,
+                };
+                if offset == 0x10 {
+                    self.config_vector = vector;
+                } else if let Some(slot) = self.queue_vectors.get_mut(index) {
+                    *slot = vector;
+                }
+            }
             0x14 =>
                 if value & 0xff == 0 {
                     self.reset();
@@ -285,7 +328,7 @@ impl VirtioPci {
                     );
                 }
                 if self.core.notify(this, queue)? {
-                    self.isr |= ISR_QUEUE;
+                    self.interrupt(queue, bus_master)?;
                 }
                 interp_ok(0)
             }
@@ -328,7 +371,10 @@ impl PciFunction for VirtioPci {
     }
 
     fn bars(&self) -> Vec<BarSpec> {
-        vec![BarSpec { index: BAR_VIRTIO, size: BAR_VIRTIO_SIZE, kind: BarKind::Mem64Prefetchable }]
+        vec![
+            BarSpec { index: BAR_MSIX, size: BAR_MSIX_SIZE, kind: BarKind::Mem32 },
+            BarSpec { index: BAR_VIRTIO, size: BAR_VIRTIO_SIZE, kind: BarKind::Mem64Prefetchable },
+        ]
     }
 
     fn capabilities(&self) -> Vec<PciCapability> {
@@ -338,6 +384,7 @@ impl PciFunction for VirtioPci {
             virtio_cap(CAP_DEVICE, DEVICE_OFFSET, REGION_SIZE, &[]),
             virtio_cap(CAP_NOTIFY, NOTIFY_OFFSET, REGION_SIZE, &NOTIFY_MULTIPLIER.to_le_bytes()),
             virtio_cap(CAP_PCI, 0, 0, &[0; 4]),
+            self.msix.capability(),
         ]
     }
 
@@ -350,6 +397,9 @@ impl PciFunction for VirtioPci {
         size: u64,
         value: Option<u64>,
     ) -> InterpResult<'tcx, u64> {
+        if bar == BAR_MSIX {
+            return self.msix.bar_access(bus_master, offset, size, value);
+        }
         assert_eq!(bar, BAR_VIRTIO);
         // QEMU's regions do not accept a misaligned access (`valid.unaligned`
         // is false), and the access fails on the bus; KMiri does not model that.
@@ -383,9 +433,17 @@ impl PciFunction for VirtioPci {
                 "virtio-pci: the device would use DMA with the bus master bit of its command register clear, which KMiri does not model"
             );
         }
-        if !self.core.advance(this, now)?.is_empty() {
-            self.isr |= ISR_QUEUE;
+        for queue in self.core.advance(this, now)? {
+            self.interrupt(queue, bus_master)?;
         }
         interp_ok(())
+    }
+
+    fn config_written<'tcx>(&mut self, config: &[u8], bus_master: bool) -> InterpResult<'tcx> {
+        self.msix.config_written(config, bus_master)
+    }
+
+    fn take_msis(&mut self) -> Vec<Msi> {
+        self.msix.take()
     }
 }

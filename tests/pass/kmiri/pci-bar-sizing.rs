@@ -3,10 +3,12 @@
 //! The base address registers of a PCI function behave as the PCI
 //! specification and QEMU's `pci_update_mappings` have them:
 //!
-//! - The machine assigns the BARs before the kernel starts, from `mem64_base`
-//!   (0xfe000000) for 64-bit prefetchable BARs, each aligned to its size, in
-//!   the order of the slots: BAR 4 of the entropy device at 0xfe000000, that
-//!   of the block device at 0xfe004000.
+//! - The machine assigns the BARs before the kernel starts, each aligned to
+//!   its size, in the order of the slots: from `mem64_base` (0xfe000000) for
+//!   64-bit prefetchable BARs (BAR 4 of the entropy device at 0xfe000000,
+//!   that of the block device at 0xfe004000) and from `mem32_base`
+//!   (0xfebd0000) for 32-bit ones (the 4 KiB BAR 1 of the MSI-X table of the
+//!   entropy device at 0xfebd0000, of the block device at 0xfebd1000).
 //! - Writing all ones and reading back gives the size: BAR 4 is 16 KiB, so
 //!   the low register reads 0xffffc00c (the address bits above 14, and the
 //!   64-bit prefetchable flags) and the high one 0xffffffff.
@@ -28,7 +30,9 @@ fn main() {
         assert_eq!(ecam_read(1, BAR4, 4), 0xfe00_000c);
         assert_eq!(ecam_read(1, BAR5, 4), 0);
         assert_eq!(ecam_read(2, BAR4, 4), 0xfe00_400c);
-        for unused in [0x10, 0x14, 0x18, 0x1c] {
+        assert_eq!(ecam_read(1, 0x14, 4), 0xfebd_0000);
+        assert_eq!(ecam_read(2, 0x14, 4), 0xfebd_1000);
+        for unused in [0x10, 0x18, 0x1c] {
             assert_eq!(ecam_read(1, unused, 4), 0, "no BAR {}", (unused - 0x10) / 4);
         }
 
@@ -41,6 +45,10 @@ fn main() {
         ecam_write(1, BAR4, 4, 0xfe00_0000);
         ecam_write(1, BAR5, 4, 0);
         assert_eq!(ecam_read(1, BAR4, 4), 0xfe00_000c);
+        // A 32-bit BAR has no flags; its 4 KiB size shows in the low 12 bits.
+        ecam_write(1, 0x14, 4, 0xffff_ffff);
+        assert_eq!(ecam_read(1, 0x14, 4), 0xffff_f000);
+        ecam_write(1, 0x14, 4, 0xfebd_0000);
 
         // In the address space: the common configuration of the entropy device
         // reads `num_queues` = 1 at 0x12.
