@@ -1,0 +1,17 @@
+error: unsupported operation: virtio-pci: a queue reset, which KMiri does not model
+  --> tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + bar + offset), size, value) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: utils::bar_write
+               at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/virtio-pci-queue-reset.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

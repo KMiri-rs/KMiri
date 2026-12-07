@@ -6,8 +6,10 @@
 //! presents it: one request queue of at most 8 entries, no configuration
 //! space (reads there return all ones), and the features
 //! `VIRTIO_F_VERSION_1`, `VIRTIO_RING_F_INDIRECT_DESC`,
-//! `VIRTIO_RING_F_EVENT_IDX` and `VIRTIO_F_RING_RESET`; only the first may be
-//! accepted here. On a notification it fills the device-writable buffers of
+//! `VIRTIO_RING_F_EVENT_IDX` and `VIRTIO_F_RING_RESET`; the driver may accept
+//! version 1, indirect descriptors and queue reset (Asterinas' driver does),
+//! and the transport reports it when the driver then uses one of them. The
+//! event index is not accepted. On a notification it fills the device-writable buffers of
 //! every available request with random bytes and returns them, as QEMU does
 //! once its entropy backend answers; QEMU answers later, here the device is
 //! done when the notifying write returns. The bytes come from the
@@ -43,6 +45,12 @@ impl VirtioDevice for VirtioRng {
 
     fn features(&self) -> u64 {
         F_VERSION_1 | F_INDIRECT_DESC | F_EVENT_IDX | F_RING_RESET
+    }
+
+    /// Accepting indirect descriptors or queue reset only allows the driver
+    /// to use them; using one is reported (`Queue::pop`, the transport).
+    fn modelled_features(&self) -> u64 {
+        F_VERSION_1 | F_INDIRECT_DESC | F_RING_RESET
     }
 
     fn queue_sizes(&self) -> &'static [u32] {

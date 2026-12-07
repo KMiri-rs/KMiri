@@ -10,6 +10,10 @@
 //! - `kern_miri_mmio_read` / `kern_miri_mmio_write` (`foreign_items.rs`), for
 //!   kernel virtual addresses that map outside RAM.
 //!
+//! A port access (`kern_miri_port_read` / `kern_miri_port_write`) goes to the
+//! device that decodes the port (`Device::port_ranges`); a port that none
+//! decodes floats, as on a PC where nothing answers.
+//!
 //! An access that overlaps a device's window goes to that device, which
 //! reports one that is not exactly one of its registers. An access outside
 //! every window is not a device access: the caller handles it as memory, or
@@ -21,7 +25,8 @@
 use rustc_middle::ty::{self, Ty};
 
 use super::{
-    PflashCfi01, Uart16550, VirtioBlk, VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioRng, physical_mem,
+    PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk,
+    VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
 
@@ -45,6 +50,32 @@ impl DeviceAccess<'_> {
 pub trait Device {
     /// The register window: `size` bytes at physical address `base`.
     fn window(&self) -> (u64, u64);
+
+    /// Whether the device decodes some of the bytes `paddr..end`. By default,
+    /// whether they overlap the window; a device whose registers move
+    /// (the BARs of a PCI function, `pci.rs`) says so itself.
+    fn claims(&self, paddr: u64, end: u64) -> bool {
+        let (base, size) = self.window();
+        end > base && paddr < base + size
+    }
+
+    /// The I/O port ranges the device decodes, as (first port, number of
+    /// ports). An access to a port outside all of them finds a floating bus.
+    fn port_ranges(&self) -> Vec<(u16, u16)> {
+        Vec::new()
+    }
+
+    /// Performs a load (if `value` is `None`) or a store of `size` bytes at
+    /// `port`, a port in one of `port_ranges`.
+    fn port_access<'tcx>(
+        &mut self,
+        _this: &mut MiriInterpCx<'tcx>,
+        port: u16,
+        _size: u64,
+        _value: Option<u32>,
+    ) -> InterpResult<'tcx, u32> {
+        throw_unsup_format!("the device decoding port {port:#x} does not model port accesses")
+    }
 
     /// Performs `access`, which overlaps the window: a load if `value` is
     /// `None`, returning the value read, or a store of `value`. A store of a
@@ -165,6 +196,17 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     for flash in toml.pflash_cfi01() {
         devices.push(Some(Box::new(PflashCfi01::new(flash))));
     }
+    if let Some(pci) = toml.pci() {
+        let mut functions: Vec<(u8, Box<dyn PciFunction>)> = Vec::new();
+        for rng in toml.virtio_rng_pci() {
+            functions.push((rng.slot, Box::new(VirtioPci::new(PCI_CLASS_OTHERS, 0, Box::new(VirtioRng)))));
+        }
+        for blk in toml.virtio_blk_pci() {
+            let device = Box::new(VirtioBlk::with_capacity(blk.capacity_sectors));
+            functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, device))));
+        }
+        devices.push(Some(Box::new(PciHost::new(pci, functions))));
+    }
     devices
 }
 
@@ -190,7 +232,9 @@ fn slot_of(machine: &MiriMachine<'_>, access: &DeviceAccess<'_>) -> Option<Slot>
     machine
         .devices
         .iter()
-        .position(|device| device.as_ref().is_some_and(|device| overlaps(device.window())))
+        .position(|device| {
+            device.as_ref().is_some_and(|device| device.claims(access.paddr, access.end()))
+        })
         .map(Slot::Device)
 }
 
@@ -229,21 +273,57 @@ pub fn device_access<'tcx>(
             result
         }
         Slot::Device(index) => {
-            let mut device = this.machine.devices[index].take().unwrap();
-            let now = this.machine.time_now();
-            this.machine.device_acting = Some((device.window().0, true));
-            let result = device.advance(this, now).and_then(|()| {
-                this.machine.device_acting = Some((device.window().0, false));
-                device.access(this, access, value)
-            });
-            this.machine.devices[index] = Some(device);
-            let result = result?;
-            this.machine.device_acting = None;
-            advance_devices(this)?;
-            interp_ok(result)
+            return on_device(this, index, |device, this| device.access(this, access, value))
+                .map(Some);
         }
     };
     interp_ok(Some(result?))
+}
+
+/// Lets device `index` act: takes it out of the machine, brings it up to the
+/// current time, runs `access` on it, and then brings every device up to date
+/// (`advance_devices`), which sends the interrupts the access caused.
+fn on_device<'tcx, T>(
+    this: &mut MiriInterpCx<'tcx>,
+    index: usize,
+    access: impl FnOnce(&mut dyn Device, &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx, T>,
+) -> InterpResult<'tcx, T> {
+    let mut device = this.machine.devices[index].take().unwrap();
+    let now = this.machine.time_now();
+    this.machine.device_acting = Some((device.window().0, true));
+    let result = device.advance(this, now).and_then(|()| {
+        this.machine.device_acting = Some((device.window().0, false));
+        access(&mut *device, this)
+    });
+    this.machine.devices[index] = Some(device);
+    let result = result?;
+    this.machine.device_acting = None;
+    advance_devices(this)?;
+    interp_ok(result)
+}
+
+/// Performs a load (if `value` is `None`) or a store of `size` bytes at
+/// `port` on the device that decodes it, and returns the value read (0 for a
+/// store); `None` if no device decodes the port.
+pub fn device_port_access<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    port: u16,
+    size: u64,
+    value: Option<u32>,
+) -> InterpResult<'tcx, Option<u32>> {
+    let (first, end) = (u32::from(port), u32::from(port) + size as u32);
+    let decodes = |device: &Option<Box<dyn Device>>| {
+        device.as_ref().is_some_and(|device| {
+            device
+                .port_ranges()
+                .iter()
+                .any(|&(base, len)| end > u32::from(base) && first < u32::from(base) + u32::from(len))
+        })
+    };
+    let Some(index) = this.machine.devices.iter().position(decodes) else {
+        return interp_ok(None);
+    };
+    on_device(this, index, |device, this| device.port_access(this, port, size, value)).map(Some)
 }
 
 /// The physical address that a volatile access at `addr` goes to: through the

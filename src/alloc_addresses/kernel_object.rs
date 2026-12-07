@@ -117,7 +117,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 "the ACPI tables need a page of reserved memory in the memory map, at `[acpi] base_addr` if given"
             );
         };
-        let tables = mirch::acpi_tables(base, this.machine.threads.num_cpus(), &ioapic);
+        let tables = mirch::acpi_tables(
+            base,
+            this.machine.threads.num_cpus(),
+            &ioapic,
+            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.pci()),
+        );
         // SAFETY: the page lies in a region of the memory map, which lies in
         // the simulated physical memory.
         unsafe {

@@ -6,7 +6,9 @@ use serde::Deserialize;
 
 use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
+use super::pci::{PCI_ECAM_SIZE, PCI_MEM32_PER_DEVICE, PCI_MEM64_PER_DEVICE, PciConfigToml};
 use super::pflash_cfi01::PflashCfi01ConfigToml;
+use super::virtio_pci::{VirtioBlkPciConfigToml, VirtioRngPciConfigToml};
 use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
 use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
@@ -97,6 +99,15 @@ pub struct KMiriConfigToml {
     /// CFI flashes with the Intel command set (`pflash_cfi01.rs`).
     #[serde(default)]
     pflash_cfi01: Vec<PflashCfi01ConfigToml>,
+    /// A PCI host bridge and bus 0 (`pci.rs`).
+    #[serde(default)]
+    pci: Option<PciConfigToml>,
+    /// Virtio entropy devices on the PCI transport (`virtio_pci.rs`).
+    #[serde(default)]
+    virtio_rng_pci: Vec<VirtioRngPciConfigToml>,
+    /// Virtio block devices on the PCI transport (`virtio_pci.rs`).
+    #[serde(default)]
+    virtio_blk_pci: Vec<VirtioBlkPciConfigToml>,
     /// Optional firmware memory map entries (`[[memory_map]]`).
     /// Ranges omitted below `total_mem_size` are non-RAM holes.
     /// When omitted, KMiri uses a default map with a firmware hole and a reserved
@@ -411,6 +422,44 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        let pci_slots: Vec<u8> = config
+            .virtio_rng_pci
+            .iter()
+            .map(|rng| rng.slot)
+            .chain(config.virtio_blk_pci.iter().map(|blk| blk.slot))
+            .collect();
+        let mut distinct = pci_slots.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if config.pci.is_none() && !pci_slots.is_empty()
+            || pci_slots.iter().any(|slot| !(1..32).contains(slot))
+            || distinct.len() != pci_slots.len()
+            || config.virtio_blk_pci.iter().any(|blk| {
+                blk.capacity_sectors.checked_mul(512).is_none_or(|size| size > config.total_mem_size)
+            })
+        {
+            return Err(format!(
+                "invalid PCI devices in `{}`: they need `[pci]`, each in its own `slot` from 1 to 31, and a disk no larger than RAM",
+                path.display()
+            ));
+        }
+        if let Some(pci) = &config.pci
+            && (!config.page_table
+                || !pci.ecam_base.is_multiple_of(PCI_ECAM_SIZE)
+                || pci.ecam_base < config.total_mem_size
+                || pci.ecam_base.checked_add(PCI_ECAM_SIZE).is_none()
+                || pci.mem32_base < config.total_mem_size
+                || pci.mem64_base < config.total_mem_size
+                || !pci.mem32_base.is_multiple_of(PCI_MEM32_PER_DEVICE)
+                || !pci.mem64_base.is_multiple_of(PCI_MEM64_PER_DEVICE)
+                || pci_devices(&config) as u64 * PCI_MEM32_PER_DEVICE > u64::MAX - pci.mem32_base
+                || pci_devices(&config) as u64 * PCI_MEM64_PER_DEVICE > u64::MAX - pci.mem64_base)
+        {
+            return Err(format!(
+                "invalid `[pci]` in `{}`: it needs `page_table = true`, `ecam_base` aligned to {PCI_ECAM_SIZE:#x}, `mem32_base` to {PCI_MEM32_PER_DEVICE:#x} and `mem64_base` to {PCI_MEM64_PER_DEVICE:#x}, and every address outside RAM and below the end of the address space",
+                path.display()
+            ));
+        }
         // The device bus (`bus.rs`) sends an access to the one device whose
         // window it overlaps.
         let mut windows: Vec<(u64, u64, &str)> = Vec::new();
@@ -440,6 +489,13 @@ impl KMiriConfigToml {
         }
         for flash in &config.pflash_cfi01 {
             windows.push((flash.base_addr, flash.size, "[[pflash_cfi01]]"));
+        }
+        if let Some(pci) = &config.pci {
+            windows.push((pci.ecam_base, PCI_ECAM_SIZE, "[pci]"));
+            // The BARs the machine assigns to the devices.
+            let n = pci_devices(&config) as u64;
+            windows.push((pci.mem32_base, n * PCI_MEM32_PER_DEVICE, "[pci] mem32_base"));
+            windows.push((pci.mem64_base, n * PCI_MEM64_PER_DEVICE, "[pci] mem64_base"));
         }
         windows.sort_unstable();
         if let Some(pair) = windows.windows(2).find(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
@@ -633,6 +689,18 @@ impl KMiriConfigToml {
         &self.virtio_gpu
     }
 
+    pub fn pci(&self) -> Option<&PciConfigToml> {
+        self.pci.as_ref()
+    }
+
+    pub fn virtio_rng_pci(&self) -> &[VirtioRngPciConfigToml] {
+        &self.virtio_rng_pci
+    }
+
+    pub fn virtio_blk_pci(&self) -> &[VirtioBlkPciConfigToml] {
+        &self.virtio_blk_pci
+    }
+
     pub fn pflash_cfi01(&self) -> &[PflashCfi01ConfigToml] {
         &self.pflash_cfi01
     }
@@ -735,4 +803,9 @@ trace = true
     assert_eq!(config.irq().random_injection_rate(), 0.25);
     assert_eq!(config.irq().random_seed(), 7);
     assert!(config.irq().trace());
+}
+
+/// The number of PCI devices the config has.
+fn pci_devices(config: &KMiriConfigToml) -> usize {
+    config.virtio_rng_pci.len() + config.virtio_blk_pci.len()
 }
