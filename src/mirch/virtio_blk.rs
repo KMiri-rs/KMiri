@@ -18,7 +18,7 @@
 use serde::Deserialize;
 
 use super::dma::{device_read, device_write};
-use super::virtio_mmio::{Chain, F_VERSION_1, Queue, VirtioDevice};
+use super::virtio::{Chain, F_VERSION_1, Queue, VirtioDevice};
 use crate::*;
 
 const DEVICE_ID_BLOCK: u32 = 2;

@@ -15,6 +15,7 @@ mod pflash_cfi01;
 mod physical_mem;
 mod plic;
 mod uart16550;
+mod virtio;
 mod virtio_blk;
 mod virtio_gpu;
 mod virtio_mmio;
