@@ -1,6 +1,7 @@
 //! This module is responsible for managing the absolute addresses that allocations are located at,
 //! and for casting between pointers and integers based on those addresses.
 
+mod addr_map;
 mod address_generator;
 pub(crate) mod kernel_object;
 mod reuse_pool;
@@ -13,6 +14,7 @@ use rustc_abi::{Align, Size};
 use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_middle::ty::TyCtxt;
 
+pub use self::addr_map::AddrMap;
 pub use self::address_generator::AddressGenerator;
 use self::reuse_pool::ReusePool;
 use crate::alloc::MiriAllocParams;
@@ -60,7 +62,7 @@ pub struct GlobalStateInner {
     /// Note that in GenMC mode, dead allocations are *not* removed -- and also, addresses are never
     /// reused. This lets us use the address as a cross-execution-stable identifier for an allocation.
     /// kmiri: the u64 is a paddr.
-    pub int_to_ptr_map: Vec<(u64, AllocId)>,
+    pub int_to_ptr_map: AddrMap,
     /// The base address for each allocation.  We cannot put that into
     /// `AllocExtra` because function pointers also have a base address, and
     /// they do not have an `AllocExtra`.
@@ -146,7 +148,7 @@ impl VisitProvenance for GlobalStateInner {
 impl GlobalStateInner {
     pub fn new<'tcx>(config: &MiriConfig, stack_addr: u64, tcx: TyCtxt<'tcx>) -> Self {
         GlobalStateInner {
-            int_to_ptr_map: Vec::default(),
+            int_to_ptr_map: AddrMap::default(),
             base_paddr: FxHashMap::default(),
             paddr_to_vaddr: FxHashMap::default(),
             exposed: FxHashSet::default(),
@@ -176,7 +178,7 @@ impl GlobalStateInner {
     /// where addr is the returned u64, bytesize can be queried through AllocId.
     pub fn min_allocated_stack_paddr(&self) -> Option<(u64, AllocId)> {
         let mut min_allocated_stack_addr: Option<(u64, AllocId)> = None;
-        for &(paddr, alloc_id) in &self.int_to_ptr_map {
+        for &(paddr, alloc_id) in self.int_to_ptr_map.iter() {
             if CodeSection::paddr(paddr) == Some(CodeSection::Stack) {
                 if let Some((addr, _)) = min_allocated_stack_addr
                     && addr < paddr
@@ -212,8 +214,8 @@ impl GlobalStateInner {
     /// The position of `alloc_id`, which starts at `paddr`, in `int_to_ptr_map`.
     fn int_to_ptr_pos(&self, paddr: u64, alloc_id: AllocId) -> Option<usize> {
         let start = self.int_to_ptr_map.partition_point(|(addr, _)| *addr < paddr);
-        self.int_to_ptr_map[start..]
-            .iter()
+        self.int_to_ptr_map
+            .iter_from(start)
             .take_while(|(addr, _)| *addr == paddr)
             .position(|(_, id)| *id == alloc_id)
             .map(|offset| start + offset)
@@ -482,7 +484,7 @@ fn dummy_alloc(params: MiriAllocParams) -> *const u8 {
 /// further.
 fn holding_stack_range<'tcx>(
     ecx: &MiriInterpCx<'tcx>,
-    int_to_ptr_map: &[(u64, AllocId)],
+    int_to_ptr_map: &AddrMap,
     addr: u64,
 ) -> Option<AllocId> {
     ecx.machine.threads.stack_bottoms_up_to(addr).find_map(|bottom| {

@@ -181,8 +181,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let map = &global_state.int_to_ptr_map;
             let pos = map.partition_point(|&(base, _)| base < paddr);
             let free_slots = &mirch::physical_mem().free_slab_slots;
-            map[pos..]
-                .iter()
+            map.iter_from(pos)
                 .take_while(|&&(base, _)| base == paddr)
                 .map(|&(_, id)| id)
                 .find(|id| free_slots.contains(id))

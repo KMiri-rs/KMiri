@@ -167,7 +167,7 @@ pub fn overlaps_allocation(this: &MiriInterpCx<'_>, paddr: u64, end: u64) -> boo
         let map = &state.int_to_ptr_map;
         let first = map.partition_point(|(base, _)| *base < paddr);
         let last = map.partition_point(|(base, _)| *base < end);
-        map[first.saturating_sub(1)..last].to_vec()
+        map.range_to_vec(first.saturating_sub(1)..last)
     };
     candidates
         .into_iter()
@@ -193,7 +193,7 @@ fn pieces<'tcx>(
         let map = &state.int_to_ptr_map;
         let first = map.partition_point(|(base, _)| *base < paddr);
         let last = map.partition_point(|(base, _)| *base < end);
-        map[first.saturating_sub(1)..last].to_vec()
+        map.range_to_vec(first.saturating_sub(1)..last)
     };
     if memory == Memory::Device
         && !candidates.iter().any(|&(base, alloc_id)| {
