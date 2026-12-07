@@ -325,9 +325,11 @@ endef
 
 # The same kernel with the device's interrupt routed to the wrong line. A separate
 # test so that it runs in parallel with the one above; each takes about 30 minutes.
+# It builds in a target directory of its own: osdk regenerates its base crate in
+# the target directory at each run, which would pull it from under the other test.
 define RUN_VIRTIO_BLK_MICROVM_MISROUTED_TEST
 log=$$(mktemp); \
-(cd $(PROJ)/tests/virtio-blk-microvm && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/misrouted.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+(cd $(PROJ)/tests/virtio-blk-microvm && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-microvm/target/misrouted OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/misrouted.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
 if grep -qF "virtio-blk-microvm: the read did not complete" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "virtio-blk-microvm: read ok" "$$log"; then \
 	echo "Observed the misrouted interrupt never completing the read."; rm -f "$$log"; \
