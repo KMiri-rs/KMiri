@@ -34,10 +34,11 @@
 //! After the device uses buffers the transport sets the queue interrupt bit
 //! of the ISR status, and with MSI-X enabled raises the vector the driver set
 //! for the queue (`queue_msix_vector`) if it set one, as QEMU's
-//! `virtio_pci_notify` does. The device has two vectors, for the configuration
-//! and for its queue, in the table of BAR 1 (`msix.rs`); a driver may write
-//! `NO_VECTOR` (0xffff) or a number that is not one of them, which QEMU turns
-//! into `NO_VECTOR`. Without MSI-X a driver would see INTx, which is not
+//! `virtio_pci_notify` does. The device has `vectors` vectors (2 by default,
+//! for the configuration and for its queue) in the table of BAR 1
+//! (`msix.rs`); a driver may write `NO_VECTOR` (0xffff) or a number that is
+//! not one of them, which QEMU turns into `NO_VECTOR`, and then gets no
+//! interrupt for the queue. Without MSI-X a driver would see INTx, which is not
 //! modelled: nothing is delivered then.
 //!
 //! Not modelled: the legacy interface, an access that is not aligned to its size, the PCI configuration access
@@ -56,9 +57,6 @@ use crate::*;
 
 const BAR_MSIX: u8 = 1;
 const BAR_MSIX_SIZE: u64 = 0x1000;
-/// QEMU gives a virtio device with one queue two vectors: one for the
-/// configuration and one for the queue.
-const MSIX_VECTORS: usize = 2;
 const BAR_VIRTIO: u8 = 4;
 const BAR_VIRTIO_SIZE: u64 = 0x4000;
 const REGION_SIZE: u64 = 0x1000;
@@ -90,6 +88,9 @@ pub const PCI_CLASS_SCSI: u32 = 0x01_00_00;
 #[serde(deny_unknown_fields)]
 pub struct VirtioRngPciConfigToml {
     pub slot: u8,
+    /// The number of MSI-X vectors (QEMU's `vectors` property).
+    #[serde(default = "default_vectors")]
+    pub vectors: usize,
 }
 
 /// `[[virtio_blk_pci]]` in the KMiri config: a block device (`virtio_blk.rs`)
@@ -103,7 +104,19 @@ pub struct VirtioBlkPciConfigToml {
     /// `[virtio_blk]`.
     #[serde(default)]
     pub delay: u64,
+    /// The number of MSI-X vectors (QEMU's `vectors` property).
+    #[serde(default = "default_vectors")]
+    pub vectors: usize,
 }
+
+/// QEMU's default: one vector for the configuration, one for each of the
+/// device's queues (the two devices have one queue).
+fn default_vectors() -> usize {
+    2
+}
+
+/// The most vectors the table fits: it must end before the pending bit array.
+pub const MAX_VECTORS: usize = 128;
 
 /// What the driver has written for a queue and has not yet enabled.
 #[derive(Clone, Default)]
@@ -128,7 +141,7 @@ pub struct VirtioPci {
 }
 
 impl VirtioPci {
-    pub fn new(class: u32, delay: u64, device: Box<dyn VirtioDevice>) -> Self {
+    pub fn new(class: u32, delay: u64, vectors: usize, device: Box<dyn VirtioDevice>) -> Self {
         let core = VirtioCore::new("virtio-pci".to_string(), delay, device);
         let staged = Self::fresh(&core);
         let queue_vectors = vec![NO_VECTOR; staged.len()];
@@ -140,7 +153,7 @@ impl VirtioPci {
             queue_sel: 0,
             staged,
             isr: 0,
-            msix: Msix::new(BAR_MSIX, MSIX_VECTORS),
+            msix: Msix::new(BAR_MSIX, vectors),
             config_vector: NO_VECTOR,
             queue_vectors,
         }

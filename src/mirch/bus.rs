@@ -212,11 +212,11 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     if let Some(pci) = toml.pci() {
         let mut functions: Vec<(u8, Box<dyn PciFunction>)> = Vec::new();
         for rng in toml.virtio_rng_pci() {
-            functions.push((rng.slot, Box::new(VirtioPci::new(PCI_CLASS_OTHERS, 0, Box::new(VirtioRng)))));
+            functions.push((rng.slot, Box::new(VirtioPci::new(PCI_CLASS_OTHERS, 0, rng.vectors, Box::new(VirtioRng)))));
         }
         for blk in toml.virtio_blk_pci() {
             let device = Box::new(VirtioBlk::with_capacity(blk.capacity_sectors));
-            functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, device))));
+            functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, blk.vectors, device))));
         }
         devices.push(Some(Box::new(PciHost::new(pci, functions))));
     }

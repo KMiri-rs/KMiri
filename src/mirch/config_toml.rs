@@ -8,7 +8,7 @@ use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
 use super::pci::{PCI_ECAM_SIZE, PCI_MEM32_PER_DEVICE, PCI_MEM64_PER_DEVICE, PciConfigToml};
 use super::pflash_cfi01::PflashCfi01ConfigToml;
-use super::virtio_pci::{VirtioBlkPciConfigToml, VirtioRngPciConfigToml};
+use super::virtio_pci::{MAX_VECTORS, VirtioBlkPciConfigToml, VirtioRngPciConfigToml};
 use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
 use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
@@ -434,12 +434,14 @@ impl KMiriConfigToml {
         if config.pci.is_none() && !pci_slots.is_empty()
             || pci_slots.iter().any(|slot| !(1..32).contains(slot))
             || distinct.len() != pci_slots.len()
+            || config.virtio_rng_pci.iter().any(|rng| !(1..=MAX_VECTORS).contains(&rng.vectors))
+            || config.virtio_blk_pci.iter().any(|blk| !(1..=MAX_VECTORS).contains(&blk.vectors))
             || config.virtio_blk_pci.iter().any(|blk| {
                 blk.capacity_sectors.checked_mul(512).is_none_or(|size| size > config.total_mem_size)
             })
         {
             return Err(format!(
-                "invalid PCI devices in `{}`: they need `[pci]`, each in its own `slot` from 1 to 31, and a disk no larger than RAM",
+                "invalid PCI devices in `{}`: they need `[pci]`, each in its own `slot` from 1 to 31, 1 to {MAX_VECTORS} `vectors`, and a disk no larger than RAM",
                 path.display()
             ));
         }
