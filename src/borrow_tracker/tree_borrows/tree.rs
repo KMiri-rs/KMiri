@@ -730,6 +730,13 @@ impl<'tcx> Tree {
 /// Integration with the BorTag garbage collector
 impl Tree {
     pub fn remove_unreachable_tags(&mut self, live_tags: &FxHashSet<BorTag>) {
+        // A tree that is only its main root has nothing to remove: the main
+        // root is never removed. As no tag goes, no ranges become equal either,
+        // so the merge below is skipped too. Most allocations of a kernel are
+        // such trees, and the GC visits all allocations.
+        if self.roots.len() == 1 && self.nodes.get(self.roots[0]).unwrap().children.is_empty() {
+            return;
+        }
         for i in 0..(self.roots.len()) {
             self.remove_useless_children(self.roots[i], live_tags);
         }
