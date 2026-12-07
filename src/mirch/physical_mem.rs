@@ -515,7 +515,7 @@ fn overlapping_allocation(this: &MiriInterpCx<'_>, paddr: usize, len: usize) -> 
         let last = map.partition_point(|(base, _)| *base < end);
         // Allocations do not overlap each other, so besides those starting in
         // the range only the one just below it can reach into it.
-        map[first.saturating_sub(1)..last].to_vec()
+        map.range_to_vec(first.saturating_sub(1)..last)
     };
     candidates
         .into_iter()
