@@ -274,6 +274,12 @@ pub fn boot_pt_linear_mapping_base_vaddr() -> usize {
     config().boot_pt_linear_mapping_base_vaddr
 }
 
+/// How much of the top of memory the default memory map keeps from the program
+/// as reserved. Miri makes some objects itself, such as `argv` and the return
+/// place of `main`, and places them there, top-down (`alloc_addresses`). Like a
+/// boot loader's own data, they are in memory the kernel must not hand out.
+pub const INTERPRETER_RESERVED_SIZE: usize = 0x1_0000;
+
 /// Builds the default firmware memory map for a machine with `total_mem_size` bytes
 /// and a kernel image occupying `[0, kernel_code_size)`.
 ///
@@ -286,12 +292,19 @@ pub fn default_memory_map(total_mem_size: usize, kernel_code_size: usize) -> Vec
     let hole_len = 0x6_0000usize; // 384 KiB (96 pages), same size as native 0xa0000..0x100000
     let reserved_len = 0x2_0000usize; // 128 KiB (32 pages)
     let min_headroom = 0x20_0000usize; // 2 MiB above kernel image
-    if total_mem_size >= kernel_code_size.saturating_add(min_headroom) {
-        let avail = total_mem_size - kernel_code_size;
+    // The top `INTERPRETER_RESERVED_SIZE` bytes are reserved, see there.
+    let top = total_mem_size.saturating_sub(INTERPRETER_RESERVED_SIZE);
+    let interp_reserved = MemoryMapEntry {
+        base: top as u64,
+        len: (total_mem_size - top) as u64,
+        kind: MemoryMapKind::Reserved,
+    };
+    if top >= kernel_code_size.saturating_add(min_headroom) {
+        let avail = top - kernel_code_size;
         let hole_base = (kernel_code_size + avail * 3 / 4) & !(page - 1);
         let reserved_base = hole_base + hole_len;
         let high_ram_base = reserved_base + reserved_len;
-        if high_ram_base < total_mem_size {
+        if high_ram_base < top {
             return vec![
                 MemoryMapEntry { base: 0, len: hole_base as u64, kind: MemoryMapKind::Usable },
                 MemoryMapEntry {
@@ -301,11 +314,18 @@ pub fn default_memory_map(total_mem_size: usize, kernel_code_size: usize) -> Vec
                 },
                 MemoryMapEntry {
                     base: high_ram_base as u64,
-                    len: (total_mem_size - high_ram_base) as u64,
+                    len: (top - high_ram_base) as u64,
                     kind: MemoryMapKind::Usable,
                 },
+                interp_reserved,
             ];
         }
+    }
+    if top > kernel_code_size {
+        return vec![
+            MemoryMapEntry { base: 0, len: top as u64, kind: MemoryMapKind::Usable },
+            interp_reserved,
+        ];
     }
     vec![MemoryMapEntry { base: 0, len: total_mem_size as u64, kind: MemoryMapKind::Usable }]
 }

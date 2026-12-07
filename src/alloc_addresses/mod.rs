@@ -443,6 +443,18 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     throw_exhaust!(AddressSpaceFull);
                 }
 
+                // With page tables, the kernel manages RAM as the memory map
+                // says. These objects must then lie in memory the map keeps
+                // from it, which the default map reserves at the top.
+                if ecx.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.page_table_enabled())
+                    && mirch::try_kernel_code_vaddr_to_paddr(base_vaddr as usize)
+                        .is_some_and(mirch::is_ram_paddr)
+                {
+                    throw_unsup_format!(
+                        "KMiri: no room for an object of {size} bytes that the interpreter makes itself: it goes below the top of memory, which the memory map must reserve (the default map reserves {:#x} bytes), but {base_vaddr:#x} is in usable RAM",
+                        mirch::INTERPRETER_RESERVED_SIZE,
+                    );
+                }
                 global_state.next_dyn_vaddr = base_vaddr;
                 base_vaddr
             };
