@@ -10,6 +10,7 @@ mod acpi;
 mod cpuid;
 mod dma;
 mod ioapic;
+mod msix;
 mod page_table;
 mod pci;
 mod pflash_cfi01;

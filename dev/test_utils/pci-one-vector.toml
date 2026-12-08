@@ -1,0 +1,16 @@
+total_mem_size = 0x08000000
+
+[irq]
+enabled = true
+enabled_at_start = false
+
+[ioapic]
+
+[acpi]
+
+[pci]
+
+# QEMU's `vectors=1`: one MSI-X vector, which the configuration change takes.
+[[virtio_rng_pci]]
+slot = 1
+vectors = 1

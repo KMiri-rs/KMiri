@@ -40,6 +40,8 @@
 //!   the window of a BAR that is in the address space goes to the function.
 //!   Elsewhere the bus floats.
 //!
+//! A function's MSI-X is in `msix.rs`.
+//!
 //! Not modelled: bridges and buses other than 0, I/O BARs, the expansion
 //! ROM BAR, INTx interrupt routing, PCIe capabilities and extended
 //! configuration space, the host bridge's PCIEXBAR and other registers, the
@@ -49,6 +51,7 @@
 use serde::Deserialize;
 
 use super::bus::{Device, DeviceAccess};
+use super::msix::Msi;
 use crate::*;
 
 /// `[pci]` in the KMiri config.
@@ -107,7 +110,6 @@ const FIRST_CAPABILITY: usize = 0x40;
 
 /// The kind of a BAR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // `Mem32` is for the MSI-X BAR, which comes later.
 pub enum BarKind {
     /// 32-bit memory, not prefetchable.
     Mem32,
@@ -172,6 +174,18 @@ pub trait PciFunction {
         size: u64,
         value: Option<u64>,
     ) -> InterpResult<'tcx, u64>;
+    /// The configuration space has been written: `config` is the new content
+    /// of the 256 bytes, with the capabilities (MSI-X control) the host
+    /// keeps for the function. `bus_master` is the command register's bus
+    /// master bit.
+    fn config_written<'tcx>(&mut self, _config: &[u8], _bus_master: bool) -> InterpResult<'tcx> {
+        interp_ok(())
+    }
+    /// The messages the function has sent to the local APICs since the last
+    /// call: the destination APIC ID and the vector.
+    fn take_msis(&mut self) -> Vec<Msi> {
+        Vec::new()
+    }
     /// The time at which the function next changes by itself.
     fn next_event(&self) -> Option<u64> {
         None
@@ -459,6 +473,9 @@ impl PciHost {
             && offset + size <= CONFIG_SIZE
         {
             self.devices[index].write(offset, size, value)?;
+            let device = &mut self.devices[index];
+            let bus_master = device.bus_master();
+            device.function.config_written(&device.config, bus_master)?;
             self.update_windows();
         }
         interp_ok(())
@@ -572,6 +589,16 @@ impl Device for PciHost {
                 interp_ok(0)
             }
         }
+    }
+
+    fn take_msis(&mut self) -> Vec<(u8, u8, u8)> {
+        let mut messages = Vec::new();
+        for device in &mut self.devices {
+            for msi in device.function.take_msis() {
+                messages.push((device.slot, msi.dest, msi.vector));
+            }
+        }
+        messages
     }
 
     fn next_event(&self) -> Option<u64> {

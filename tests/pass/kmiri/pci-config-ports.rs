@@ -14,7 +14,8 @@
 //!   floats.
 //! - Only the registers QEMU makes writable change: the command register (its
 //!   bits 0x074f), the cache line size and the interrupt line.
-//! - The capabilities form QEMU's list, in reverse order of addition.
+//! - The capabilities form QEMU's list, in reverse order of addition, at the
+//!   offsets QEMU's layout gives them.
 
 #[path = "../../../dev/test_utils/pci_util.rs"]
 mod utils;
@@ -73,14 +74,19 @@ fn main() {
         assert_eq!(port_read(SLOT_RNG, 0xc, 1), 0x10, "cache line size");
         assert_eq!(port_read(SLOT_BLK, 4, 2), 2, "the other function is untouched");
 
-        // The capability list: pci_cfg, notify, device, isr, common.
+        // The capability list: MSI-X (ID 0x11), then the virtio ones (ID 9, with
+        // the type: pci_cfg, notify, device, isr, common).
         let mut at = port_read(SLOT_BLK, 0x34, 1);
-        let mut types = Vec::new();
+        let mut list = Vec::new();
         while at != 0 {
-            assert_eq!(port_read(SLOT_BLK, at, 1), 9, "vendor-specific capability");
-            types.push((at, port_read(SLOT_BLK, at + 3, 1)));
+            let id = port_read(SLOT_BLK, at, 1);
+            let cfg_type = if id == 9 { port_read(SLOT_BLK, at + 3, 1) } else { 0 };
+            list.push((at, id, cfg_type));
             at = port_read(SLOT_BLK, at + 1, 1);
         }
-        assert_eq!(types, [(0x84, 5), (0x70, 2), (0x60, 4), (0x50, 3), (0x40, 1)]);
+        assert_eq!(
+            list,
+            [(0x98, 0x11, 0), (0x84, 9, 5), (0x70, 9, 2), (0x60, 9, 4), (0x50, 9, 3), (0x40, 9, 1)]
+        );
     }
 }

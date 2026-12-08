@@ -525,6 +525,9 @@ pub(crate) enum IrqSource {
     Plic,
     /// A message of the I/O APIC (`mirch/ioapic.rs`).
     IoApic,
+    /// A message that a PCI function wrote to the local APIC: MSI-X
+    /// (`mirch/msix.rs`).
+    Msi,
 }
 
 /// A pending simulated interrupt, delivered to the entry on the current Miri thread.
@@ -857,6 +860,24 @@ impl<'tcx> MiriMachine<'tcx> {
     /// request per vector, so a request for a vector already pending merges
     /// with it; a destination that is no CPU drops the message.
     pub(crate) fn queue_ioapic_irq(&mut self, dest: u8, vector: u8, pin: u32) {
+        self.queue_apic_message(dest, vector, IrqSource::IoApic, "ioapic", format!("pin={pin}"));
+    }
+
+    /// Delivers a message that the function in PCI slot `slot` wrote to the
+    /// local APIC of CPU `dest` (every CPU if 0xff), as `queue_ioapic_irq`
+    /// does for a message of the I/O APIC.
+    pub(crate) fn queue_msi(&mut self, dest: u8, vector: u8, slot: u8) {
+        self.queue_apic_message(dest, vector, IrqSource::Msi, "msi", format!("slot={slot}"));
+    }
+
+    fn queue_apic_message(
+        &mut self,
+        dest: u8,
+        vector: u8,
+        source: IrqSource,
+        kind: &str,
+        origin: String,
+    ) {
         let cpus: Vec<usize> = if dest == 0xff {
             (0..self.irq_cpus.len()).collect()
         } else if usize::from(dest) < self.irq_cpus.len() {
@@ -866,10 +887,10 @@ impl<'tcx> MiriMachine<'tcx> {
         };
         for cpu in cpus {
             let merged = self.irq_cpus[cpu].pending.iter().any(|pending| pending.vector == vector);
-            let event_id = if merged { None } else { Some(self.queue_irq(cpu, vector, IrqSource::IoApic)) };
+            let event_id = if merged { None } else { Some(self.queue_irq(cpu, vector, source)) };
             if self.irq_config.trace() {
                 eprintln!(
-                    "KMiri IRQ: event={} cpu={cpu} action=ioapic-{} vector={vector} source=IoApic pin={pin} block={}",
+                    "KMiri IRQ: event={} cpu={cpu} action={kind}-{} vector={vector} source={source:?} {origin} block={}",
                     event_id.map_or("-".to_string(), |id| id.to_string()),
                     if merged { "merged" } else { "queued" },
                     self.basic_block_count,

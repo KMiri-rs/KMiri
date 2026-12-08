@@ -113,6 +113,13 @@ pub trait Device {
         0
     }
 
+    /// The messages the device has sent to the local APICs (MSI, MSI-X) since
+    /// the last call: for each, the device's PCI slot, the destination APIC
+    /// ID and the vector.
+    fn take_msis(&mut self) -> Vec<(u8, u8, u8)> {
+        Vec::new()
+    }
+
     /// The time (`clock.rs`) at which the device next changes by itself,
     /// without an access (input that arrives at a set time, a request it
     /// completes), if it will.
@@ -147,9 +154,15 @@ pub fn advance_devices<'tcx>(this: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx
     interp_ok(())
 }
 
-/// Sends the I/O APIC's messages for the assertions of device lines since the
-/// last call to the CPUs they name.
+/// Sends the messages that devices wrote to the local APICs (MSI, MSI-X) since
+/// the last call, then the I/O APIC's messages for the assertions of device
+/// lines since the last call, to the CPUs they name.
 pub fn route_device_lines(machine: &mut MiriMachine<'_>) {
+    let msis: Vec<(u8, u8, u8)> =
+        machine.devices.iter_mut().flatten().flat_map(|device| device.take_msis()).collect();
+    for (slot, dest, vector) in msis {
+        machine.queue_msi(dest, vector, slot);
+    }
     if machine.ioapic.is_none() {
         return;
     }
@@ -199,11 +212,11 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     if let Some(pci) = toml.pci() {
         let mut functions: Vec<(u8, Box<dyn PciFunction>)> = Vec::new();
         for rng in toml.virtio_rng_pci() {
-            functions.push((rng.slot, Box::new(VirtioPci::new(PCI_CLASS_OTHERS, 0, Box::new(VirtioRng)))));
+            functions.push((rng.slot, Box::new(VirtioPci::new(PCI_CLASS_OTHERS, 0, rng.vectors, Box::new(VirtioRng)))));
         }
         for blk in toml.virtio_blk_pci() {
             let device = Box::new(VirtioBlk::with_capacity(blk.capacity_sectors));
-            functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, device))));
+            functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, blk.vectors, device))));
         }
         devices.push(Some(Box::new(PciHost::new(pci, functions))));
     }
