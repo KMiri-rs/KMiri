@@ -50,7 +50,12 @@ pub struct VirtioBlk {
 
 impl VirtioBlk {
     pub fn new(config: &VirtioBlkConfigToml) -> Self {
-        let size = config.capacity_sectors * SECTOR_SIZE;
+        Self::with_capacity(config.capacity_sectors)
+    }
+
+    /// A disk of `capacity_sectors` sectors.
+    pub fn with_capacity(capacity_sectors: u64) -> Self {
+        let size = capacity_sectors * SECTOR_SIZE;
         Self { disk: (0..size).map(|i| (i % 251) as u8).collect() }
     }
 

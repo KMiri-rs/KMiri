@@ -1658,8 +1658,15 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             "kern_miri_port_read" => {
                 let [port, size] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let _port = ecx.read_scalar(port)?.to_u16()?;
+                let port = ecx.read_scalar(port)?.to_u16()?;
                 let size = ecx.read_target_usize(size)?;
+                if !matches!(size, 1 | 2 | 4) {
+                    throw_unsup_format!("`{link_name}`: unsupported access size {size}");
+                }
+                if let Some(value) = mirch::device_port_access(ecx, port, size, None)? {
+                    ecx.write_scalar(Scalar::from_u32(value), dest)?;
+                    return interp_ok(EmulateItemResult::NeedsReturn);
+                }
                 let value: u32 = match size {
                     1 => 0xff,
                     2 => 0xffff,
@@ -1671,12 +1678,13 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             "kern_miri_port_write" => {
                 let [port, size, value] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let _port = ecx.read_scalar(port)?.to_u16()?;
+                let port = ecx.read_scalar(port)?.to_u16()?;
                 let size = ecx.read_target_usize(size)?;
-                let _value = ecx.read_scalar(value)?.to_u32()?;
+                let value = ecx.read_scalar(value)?.to_u32()?;
                 if !matches!(size, 1 | 2 | 4) {
                     throw_unsup_format!("`{link_name}`: unsupported access size {size}");
                 }
+                mirch::device_port_access(ecx, port, size, Some(value))?;
             }
             // MMIO: one load or store of `size` bytes at a kernel virtual address.
             // Natively a single `mov` goes to whatever decodes the physical address.

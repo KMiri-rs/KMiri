@@ -1,0 +1,17 @@
+error: unsupported operation: virtio-pci: a 2-byte access at the unaligned offset 0x1 of BAR 4
+  --> tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_read(at(LINEAR + bar + offset), size) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: utils::bar_read
+               at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/virtio-pci-unaligned-access.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

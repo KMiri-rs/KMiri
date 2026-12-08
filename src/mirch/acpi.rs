@@ -16,7 +16,10 @@
 //!   with the CPU number as processor UID and APIC ID (KMiri's CPU numbers are
 //!   the APIC IDs), and the I/O APIC of `[ioapic]` with GSI base 0. Its flags
 //!   say there is no 8259 PIC, and like microvm's it has no interrupt source
-//!   overrides. It has no local APIC NMI entry: KMiri models no NMI.
+//!   overrides. It has no local APIC NMI entry: KMiri models no NMI;
+//! - with `[pci]`, an MCFG table (PCI Firmware Specification, section 4.1.2)
+//!   with the one allocation of the memory-mapped configuration space,
+//!   segment 0, buses 0 to 255, as QEMU's `q35` describes it.
 //!
 //! The tables lie in one page of firmware-reserved memory: at `base_addr`,
 //! else at the start of the first reserved region of the memory map that
@@ -27,7 +30,7 @@
 
 use serde::Deserialize;
 
-use super::IoApicConfigToml;
+use super::{IoApicConfigToml, PciConfigToml};
 
 /// `[acpi]` in the KMiri config.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -47,6 +50,7 @@ const XSDT_OFFSET: usize = 0x40;
 const FADT_OFFSET: usize = 0x80;
 const DSDT_OFFSET: usize = 0x200;
 const MADT_OFFSET: usize = 0x240;
+const MCFG_OFFSET: usize = 0x400;
 
 const SDT_HEADER_LEN: usize = 36;
 const FADT_LEN: usize = 276;
@@ -60,8 +64,14 @@ const IAPC_NO_VGA: u16 = 1 << 2;
 const IAPC_NO_CMOS_RTC: u16 = 1 << 5;
 
 /// The ACPI tables of a machine with `num_cpus` CPUs and the I/O APIC
-/// `ioapic`, to be placed at `base`. The block is `ACPI_BLOCK_SIZE` bytes.
-pub fn acpi_tables(base: u64, num_cpus: usize, ioapic: &IoApicConfigToml) -> Vec<u8> {
+/// `ioapic` (and the PCI host bridge `pci`, if it has one), to be placed at
+/// `base`. The block is `ACPI_BLOCK_SIZE` bytes.
+pub fn acpi_tables(
+    base: u64,
+    num_cpus: usize,
+    ioapic: &IoApicConfigToml,
+    pci: Option<&PciConfigToml>,
+) -> Vec<u8> {
     let mut block = vec![0u8; ACPI_BLOCK_SIZE];
     let addr = |offset: usize| base + offset as u64;
 
@@ -96,10 +106,24 @@ pub fn acpi_tables(base: u64, num_cpus: usize, ioapic: &IoApicConfigToml) -> Vec
     madt.extend_from_slice(&0u32.to_le_bytes());
     let madt = sdt(b"APIC", 3, &madt);
 
-    // XSDT: the FADT and the MADT.
+    // MCFG: 8 reserved bytes, then one allocation structure: the base
+    // address, the segment group, the first and last bus, 4 reserved bytes.
+    let mcfg = pci.map(|pci| {
+        let mut body = vec![0u8; 8];
+        body.extend_from_slice(&pci.ecam_base.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&[0, 255]);
+        body.extend_from_slice(&0u32.to_le_bytes());
+        sdt(b"MCFG", 1, &body)
+    });
+
+    // XSDT: the FADT, the MADT and the MCFG.
     let mut xsdt = Vec::new();
     xsdt.extend_from_slice(&addr(FADT_OFFSET).to_le_bytes());
     xsdt.extend_from_slice(&addr(MADT_OFFSET).to_le_bytes());
+    if mcfg.is_some() {
+        xsdt.extend_from_slice(&addr(MCFG_OFFSET).to_le_bytes());
+    }
     let xsdt = sdt(b"XSDT", 1, &xsdt);
 
     // RSDP (ACPI 6.0, Section 5.2.5.3).
@@ -112,10 +136,11 @@ pub fn acpi_tables(base: u64, num_cpus: usize, ioapic: &IoApicConfigToml) -> Vec
     rsdp[8] = checksum(&rsdp[..20]);
     rsdp[32] = checksum(&rsdp);
 
-    assert!(MADT_OFFSET + madt.len() <= ACPI_BLOCK_SIZE, "too many CPUs for the MADT");
-    for (offset, table) in
-        [(0, rsdp), (XSDT_OFFSET, xsdt), (FADT_OFFSET, fadt), (DSDT_OFFSET, dsdt), (MADT_OFFSET, madt)]
-    {
+    assert!(MADT_OFFSET + madt.len() <= MCFG_OFFSET, "too many CPUs for the MADT");
+    let tables = [(0, rsdp), (XSDT_OFFSET, xsdt), (FADT_OFFSET, fadt), (DSDT_OFFSET, dsdt), (MADT_OFFSET, madt)]
+        .into_iter()
+        .chain(mcfg.map(|mcfg| (MCFG_OFFSET, mcfg)));
+    for (offset, table) in tables {
         block[offset..offset + table.len()].copy_from_slice(&table);
     }
     block
