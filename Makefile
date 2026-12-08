@@ -323,6 +323,46 @@ else \
 fi
 endef
 
+# The same driver on QEMU q35's machine: it finds the block device through PCI
+# (the ECAM window of the ACPI MCFG table) and reads a block through the
+# device's MSI-X interrupt; with `one-vector.toml`, whose device has a single
+# MSI-X vector (QEMU's `vectors=1`), the driver cannot give the queue a vector
+# and panics while probing the device, so the read never happens.
+define RUN_VIRTIO_BLK_Q35_TEST
+log=$$(mktemp); \
+(cd $(PROJ)/tests/virtio-blk-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "virtio-blk-q35: read ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+	echo "Observed the read completing through the device's MSI-X interrupt."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "virtio-blk-q35 failed to read through the device's MSI-X interrupt"; exit 1; \
+fi
+endef
+
+# Asterinas' virtio entropy driver on the same machine: the device sends its
+# completion through MSI-X, and the driver returns random bytes.
+define RUN_VIRTIO_RNG_Q35_TEST
+log=$$(mktemp); \
+(cd $(PROJ)/tests/virtio-rng-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-rng-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "virtio-rng-q35: read ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+	echo "Observed the entropy read completing through the device's MSI-X interrupt."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "virtio-rng-q35 failed to read entropy through the device's MSI-X interrupt"; exit 1; \
+fi
+endef
+
+define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
+log=$$(mktemp); \
+(cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "transport/pci/msix.rs" "$$log" && grep -qF 'on a `None` value' "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "virtio-blk-q35: read ok" "$$log"; then \
+	echo "Observed the driver rejecting a device with a single MSI-X vector."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "virtio-blk-q35 with one MSI-X vector did not fail as expected"; exit 1; \
+fi
+endef
+
 # The same kernel with the device's interrupt routed to the wrong line. A separate
 # test so that it runs in parallel with the one above; each takes about 30 minutes.
 # It builds in a target directory of its own: osdk regenerates its base crate in
@@ -356,6 +396,9 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    dma-immutable-static-irq \
                    virtio-blk-microvm \
                    virtio-blk-microvm-misrouted \
+                   virtio-blk-q35 \
+                   virtio-blk-q35-one-vector \
+                   virtio-rng-q35 \
                    iomem-podonce-size \
                    task-stack-reuse \
                    kernel-task-entry-private \
@@ -402,6 +445,12 @@ asterinas-test-all: install install-osdk
 			$(RUN_VIRTIO_BLK_MICROVM_TEST); \
 		elif [ "$${test}" = virtio-blk-microvm-misrouted ]; then \
 			$(RUN_VIRTIO_BLK_MICROVM_MISROUTED_TEST); \
+		elif [ "$${test}" = virtio-blk-q35 ]; then \
+			$(RUN_VIRTIO_BLK_Q35_TEST); \
+		elif [ "$${test}" = virtio-blk-q35-one-vector ]; then \
+			$(RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST); \
+		elif [ "$${test}" = virtio-rng-q35 ]; then \
+			$(RUN_VIRTIO_RNG_Q35_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \
