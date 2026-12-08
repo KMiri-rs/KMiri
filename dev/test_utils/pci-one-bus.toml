@@ -1,0 +1,16 @@
+page_table = true
+total_mem_size = 0x08000000
+
+[irq]
+enabled = true
+enabled_at_start = false
+
+[ioapic]
+
+[acpi]
+
+# KMiri's default of one bus: the configuration space at 0xb0000000 is 1 MiB.
+[pci]
+
+[[virtio_rng_pci]]
+slot = 1

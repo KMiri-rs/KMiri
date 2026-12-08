@@ -19,7 +19,7 @@
 //!   overrides. It has no local APIC NMI entry: KMiri models no NMI;
 //! - with `[pci]`, an MCFG table (PCI Firmware Specification, section 4.1.2)
 //!   with the one allocation of the memory-mapped configuration space,
-//!   segment 0, buses 0 to 255, as QEMU's `q35` describes it.
+//!   segment 0, buses 0 to `buses` - 1 of `[pci]` (QEMU's `q35`: 0 to 255).
 //!
 //! The tables lie in one page of firmware-reserved memory: at `base_addr`,
 //! else at the start of the first reserved region of the memory map that
@@ -112,7 +112,7 @@ pub fn acpi_tables(
         let mut body = vec![0u8; 8];
         body.extend_from_slice(&pci.ecam_base.to_le_bytes());
         body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&[0, 255]);
+        body.extend_from_slice(&[0, (pci.buses - 1) as u8]);
         body.extend_from_slice(&0u32.to_le_bytes());
         sdt(b"MCFG", 1, &body)
     });

@@ -8,9 +8,10 @@
 //! PC:
 //!
 //! - through the memory-mapped window (ECAM, "MMCFG"): 4 KiB for each function
-//!   from `ecam_base` (QEMU's default 0xb0000000), 256 MiB for the 256 buses.
-//!   The ACPI tables (`acpi.rs`) describe it in an MCFG table. Accesses are 1,
-//!   2 or 4 bytes.
+//!   from `ecam_base` (QEMU's default 0xb0000000), 1 MiB for each of the
+//!   `buses` buses (QEMU's q35 has 256, 256 MiB; KMiri's default is 1, see
+//!   `PciConfigToml::buses`). The ACPI tables (`acpi.rs`) describe it in an
+//!   MCFG table. Accesses are 1, 2 or 4 bytes; past the window the bus floats.
 //! - through I/O ports 0xcf8 (the address register, accessed whole or in
 //!   parts) and 0xcfc to 0xcff (the data port, 1, 2 or 4 bytes), with the enable bit 31 of the
 //!   address set; with it clear, the data port reads as all ones.
@@ -62,6 +63,15 @@ pub struct PciConfigToml {
     /// `MCH_HOST_BRIDGE_PCIEXBAR_DEFAULT`).
     #[serde(default = "default_ecam_base")]
     pub ecam_base: u64,
+    /// How many buses, from bus 0, the memory-mapped configuration space and
+    /// the MCFG table cover: 1 to 256, 1 MiB each. QEMU's q35 has 256
+    /// (`buses = 256` gives its layout); the default is 1. The modelled
+    /// devices are all on bus 0 and there are no bridges, so a kernel finds the
+    /// same devices either way: what changes is the size of the window, which a
+    /// kernel such as Asterinas maps whole, taking tens of minutes for 256 MiB
+    /// under the interpreter.
+    #[serde(default = "default_buses")]
+    pub buses: u16,
     /// Where the BARs of 32-bit memory are assigned from.
     #[serde(default = "default_mem32_base")]
     pub mem32_base: u64,
@@ -73,6 +83,9 @@ pub struct PciConfigToml {
 fn default_ecam_base() -> u64 {
     0xb000_0000
 }
+fn default_buses() -> u16 {
+    1
+}
 fn default_mem32_base() -> u64 {
     0xfebd_0000
 }
@@ -80,8 +93,17 @@ fn default_mem64_base() -> u64 {
     0xfe00_0000
 }
 
-/// The size of the memory-mapped configuration space of 256 buses.
-pub const PCI_ECAM_SIZE: u64 = 0x1000_0000;
+/// The memory-mapped configuration space of one bus.
+pub const PCI_ECAM_BUS_SIZE: u64 = 0x10_0000;
+/// The most buses `[pci]` can have.
+pub const PCI_MAX_BUSES: u16 = 256;
+
+impl PciConfigToml {
+    /// The size of the memory-mapped configuration space.
+    pub fn ecam_size(&self) -> u64 {
+        u64::from(self.buses) * PCI_ECAM_BUS_SIZE
+    }
+}
 const CONFIG_SIZE: usize = 256;
 /// What the BARs of one device take from the 32-bit and from the 64-bit pool
 /// at most; `[pci]` is checked against the other windows with these.
@@ -397,6 +419,7 @@ impl PciDevice {
 /// A PCI host bridge with the devices on bus 0.
 pub struct PciHost {
     ecam_base: u64,
+    ecam_size: u64,
     devices: Vec<PciDevice>,
     /// The windows of the BARs in the address space: (address, size, index in
     /// `devices`, BAR register).
@@ -429,7 +452,7 @@ impl PciHost {
             }
             devices.push(device);
         }
-        let mut host = PciHost { ecam_base: config.ecam_base, devices, windows: Vec::new(), config_address: 0 };
+        let mut host = PciHost { ecam_base: config.ecam_base, ecam_size: config.ecam_size(), devices, windows: Vec::new(), config_address: 0 };
         host.update_windows();
         host
     }
@@ -484,11 +507,11 @@ impl PciHost {
 
 impl Device for PciHost {
     fn window(&self) -> (u64, u64) {
-        (self.ecam_base, PCI_ECAM_SIZE)
+        (self.ecam_base, self.ecam_size)
     }
 
     fn claims(&self, paddr: u64, end: u64) -> bool {
-        (end > self.ecam_base && paddr < self.ecam_base + PCI_ECAM_SIZE)
+        (end > self.ecam_base && paddr < self.ecam_base + self.ecam_size)
             || self.windows.iter().any(|&(addr, size, ..)| end > addr && paddr < addr + size)
     }
 
@@ -512,9 +535,9 @@ impl Device for PciHost {
                 "PCI: a volatile access of type `{ty}` at {addr:#x}; only integer accesses are modelled"
             );
         }
-        if addr >= self.ecam_base && addr < self.ecam_base + PCI_ECAM_SIZE {
+        if addr >= self.ecam_base && addr < self.ecam_base + self.ecam_size {
             let offset = addr - self.ecam_base;
-            if access.end() > self.ecam_base + PCI_ECAM_SIZE || !matches!(size, 1 | 2 | 4) {
+            if access.end() > self.ecam_base + self.ecam_size || !matches!(size, 1 | 2 | 4) {
                 throw_unsup_format!(
                     "PCI: a {size}-byte access at {addr:#x} to the configuration space; only 1, 2 and 4 bytes within it are modelled"
                 );
