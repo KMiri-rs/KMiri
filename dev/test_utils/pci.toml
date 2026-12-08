@@ -8,9 +8,10 @@ enabled_at_start = false
 
 [acpi]
 
-# QEMU q35's defaults: the configuration space at 0xb0000000, 64-bit BARs from
-# 0xfe000000.
+# QEMU q35's layout: the configuration space at 0xb0000000 for 256 buses
+# (KMiri's default is 1 bus), 64-bit BARs from 0xfe000000.
 [pci]
+buses = 256
 
 [[virtio_rng_pci]]
 slot = 1

@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
-use super::pci::{PCI_ECAM_SIZE, PCI_MEM32_PER_DEVICE, PCI_MEM64_PER_DEVICE, PciConfigToml};
+use super::pci::{PCI_MAX_BUSES, PCI_MEM32_PER_DEVICE, PCI_MEM64_PER_DEVICE, PciConfigToml};
 use super::pflash_cfi01::PflashCfi01ConfigToml;
 use super::virtio_pci::{MAX_VECTORS, VirtioBlkPciConfigToml, VirtioRngPciConfigToml};
 use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
@@ -447,9 +447,10 @@ impl KMiriConfigToml {
         }
         if let Some(pci) = &config.pci
             && (!config.page_table
-                || !pci.ecam_base.is_multiple_of(PCI_ECAM_SIZE)
+                || !(1..=PCI_MAX_BUSES).contains(&pci.buses)
+                || !pci.ecam_base.is_multiple_of(pci.ecam_size().next_power_of_two())
                 || pci.ecam_base < config.total_mem_size
-                || pci.ecam_base.checked_add(PCI_ECAM_SIZE).is_none()
+                || pci.ecam_base.checked_add(pci.ecam_size()).is_none()
                 || pci.mem32_base < config.total_mem_size
                 || pci.mem64_base < config.total_mem_size
                 || !pci.mem32_base.is_multiple_of(PCI_MEM32_PER_DEVICE)
@@ -458,7 +459,7 @@ impl KMiriConfigToml {
                 || pci_devices(&config) as u64 * PCI_MEM64_PER_DEVICE > u64::MAX - pci.mem64_base)
         {
             return Err(format!(
-                "invalid `[pci]` in `{}`: it needs `page_table = true`, `ecam_base` aligned to {PCI_ECAM_SIZE:#x}, `mem32_base` to {PCI_MEM32_PER_DEVICE:#x} and `mem64_base` to {PCI_MEM64_PER_DEVICE:#x}, and every address outside RAM and below the end of the address space",
+                "invalid `[pci]` in `{}`: it needs `page_table = true`, 1 to {PCI_MAX_BUSES} `buses`, `ecam_base` aligned to the window of the buses (1 MiB each, rounded up to a power of two), `mem32_base` to {PCI_MEM32_PER_DEVICE:#x} and `mem64_base` to {PCI_MEM64_PER_DEVICE:#x}, and every address outside RAM and below the end of the address space",
                 path.display()
             ));
         }
@@ -493,7 +494,7 @@ impl KMiriConfigToml {
             windows.push((flash.base_addr, flash.size, "[[pflash_cfi01]]"));
         }
         if let Some(pci) = &config.pci {
-            windows.push((pci.ecam_base, PCI_ECAM_SIZE, "[pci]"));
+            windows.push((pci.ecam_base, pci.ecam_size(), "[pci]"));
             // The BARs the machine assigns to the devices.
             let n = pci_devices(&config) as u64;
             windows.push((pci.mem32_base, n * PCI_MEM32_PER_DEVICE, "[pci] mem32_base"));
