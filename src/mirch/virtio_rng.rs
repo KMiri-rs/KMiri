@@ -17,7 +17,7 @@ use rand::Rng;
 use serde::Deserialize;
 
 use super::dma::device_write;
-use super::virtio_mmio::{
+use super::virtio::{
     F_EVENT_IDX, F_INDIRECT_DESC, F_RING_RESET, F_VERSION_1, Queue, VirtioDevice,
 };
 use crate::*;

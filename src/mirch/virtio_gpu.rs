@@ -43,7 +43,7 @@ use super::dma::{device_read, device_write};
 use super::bus::overlaps_device;
 use super::dma::overlaps_allocation;
 use super::physical_mem::pages_unused;
-use super::virtio_mmio::{
+use super::virtio::{
     Desc, F_EVENT_IDX, F_INDIRECT_DESC, F_RING_RESET, F_VERSION_1, Queue, VirtioDevice,
 };
 use crate::*;
