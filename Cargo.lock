@@ -1509,6 +1509,7 @@ dependencies = [
  "libc",
  "libffi",
  "libloading",
+ "log",
  "measureme",
  "mio",
  "nix 0.31.3",
@@ -1524,8 +1525,11 @@ dependencies = [
  "tempfile",
  "tui-overlay",
  "ui_test",
+ "virtio-blk",
+ "virtio-device",
  "virtio-queue",
  "vm-memory",
+ "vmm-sys-util",
  "windows-sys",
 ]
 
@@ -2858,14 +2862,36 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "virtio-bindings"
 version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
+source = "git+https://github.com/rust-vmm/vm-virtio?rev=87bf424736548126983c278b0d49a7b061e38b12#87bf424736548126983c278b0d49a7b061e38b12"
+
+[[package]]
+name = "virtio-blk"
+version = "0.1.0"
+source = "git+https://github.com/rust-vmm/vm-virtio?rev=87bf424736548126983c278b0d49a7b061e38b12#87bf424736548126983c278b0d49a7b061e38b12"
+dependencies = [
+ "log",
+ "virtio-bindings",
+ "virtio-device",
+ "virtio-queue",
+ "vm-memory",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "virtio-device"
+version = "0.1.0"
+source = "git+https://github.com/rust-vmm/vm-virtio?rev=87bf424736548126983c278b0d49a7b061e38b12#87bf424736548126983c278b0d49a7b061e38b12"
+dependencies = [
+ "log",
+ "virtio-bindings",
+ "virtio-queue",
+ "vm-memory",
+]
 
 [[package]]
 name = "virtio-queue"
 version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f631bfd09362a9b17f0cfd5ca3b0a1b179d153fa276f9ce86919d560891e61d6"
+source = "git+https://github.com/rust-vmm/vm-virtio?rev=87bf424736548126983c278b0d49a7b061e38b12#87bf424736548126983c278b0d49a7b061e38b12"
 dependencies = [
  "libc",
  "log",

@@ -1,32 +1,37 @@
 //! A virtio block device (VIRTIO 1.3, section 5.2 "Block Device") on the
 //! virtio MMIO transport (`virtio_mmio.rs`), at the physical address that
-//! `[virtio_blk]` in the KMiri config gives.
+//! `[virtio_blk]` in the KMiri config gives, or on PCI (`virtio_pci.rs`).
 //!
-//! It has what a driver needs to read and write sectors: the feature
-//! `VIRTIO_F_VERSION_1` and no device-specific feature, one virtqueue of at
-//! most 256 entries, and the requests `VIRTIO_BLK_T_IN` and
-//! `VIRTIO_BLK_T_OUT` (any other completes with `VIRTIO_BLK_S_UNSUPP`). Its
-//! interrupt line is `irq` if the config gives one; otherwise a driver must
-//! poll for completion, as the used ring or the used-buffer bit of
-//! `InterruptStatus` shows it. Requests complete `delay` ticks after the
-//! driver notifies the queue (`virtio_mmio.rs`). A request's data must be
-//! whole sectors, or it fails with `VIRTIO_BLK_S_IOERR`.
+//! The requests are parsed and carried out by rust-vmm's `virtio-blk`
+//! (`Request::parse`, `StdIoBackend`), on a disk in memory, with its DMA
+//! through `guest.rs`. The device offers `VIRTIO_F_VERSION_1` and no
+//! device-specific feature, so a driver may use `VIRTIO_BLK_T_IN` and
+//! `VIRTIO_BLK_T_OUT` (others complete with `VIRTIO_BLK_S_UNSUPP`); a
+//! request whose data is not whole sectors, or lies beyond the disk, completes
+//! with `VIRTIO_BLK_S_IOERR`. A chain that is not a block request (no header,
+//! no status descriptor) is reported. One virtqueue of at most 256 entries.
+//! Its interrupt line is `irq` if the config gives one; requests complete
+//! `delay` ticks after the driver notifies the queue.
 //!
 //! The disk holds `capacity_sectors` sectors of 512 bytes. Byte `i` of the
 //! disk is initially `i % 251`, so a read can be told from zeroed memory.
 
 use serde::Deserialize;
 
-use super::guest::{guest_read, guest_write};
-use super::virtio::{Chain, F_VERSION_1, Queue, VirtioDevice};
+use std::io::{self, Cursor, Seek, SeekFrom};
+
+use virtio_blk::request::Request;
+use virtio_blk::stdio_executor::StdIoBackend;
+use virtio_queue::QueueT;
+use vm_memory::bitmap::BitmapSlice;
+use vm_memory::{ReadVolatile, VolatileMemoryError, VolatileSlice, WriteVolatile};
+use vmm_sys_util::file_traits::FileSync;
+use vmm_sys_util::write_zeroes::{PunchHole, WriteZeroesAt};
+
+use super::virtio::{F_VERSION_1, NOT_ACCEPTED_INDIRECT, Queue, VirtioDevice, uses_indirect};
 use crate::*;
 
 const DEVICE_ID_BLOCK: u32 = 2;
-const T_IN: u32 = 0;
-const T_OUT: u32 = 1;
-const S_OK: u8 = 0;
-const S_IOERR: u8 = 1;
-const S_UNSUPP: u8 = 2;
 const SECTOR_SIZE: u64 = 512;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -44,8 +49,63 @@ pub struct VirtioBlkConfigToml {
     pub delay: u64,
 }
 
+/// The disk, as the file `StdIoBackend` expects.
+#[derive(Debug)]
+pub struct Disk(Cursor<Vec<u8>>);
+
+impl ReadVolatile for Disk {
+    fn read_volatile<B: BitmapSlice>(
+        &mut self,
+        buf: &mut VolatileSlice<'_, B>,
+    ) -> Result<usize, VolatileMemoryError> {
+        self.0.read_volatile(buf)
+    }
+}
+
+impl WriteVolatile for Disk {
+    fn write_volatile<B: BitmapSlice>(
+        &mut self,
+        buf: &VolatileSlice<'_, B>,
+    ) -> Result<usize, VolatileMemoryError> {
+        let pos = self.0.position();
+        let mut cursor = Cursor::new(self.0.get_mut().as_mut_slice());
+        cursor.set_position(pos);
+        let n = cursor.write_volatile(buf)?;
+        self.0.set_position(pos + n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for Disk {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl FileSync for Disk {
+    fn fsync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl PunchHole for Disk {
+    fn punch_hole(&mut self, offset: u64, length: u64) -> io::Result<()> {
+        self.write_zeroes_at(offset, length as usize).map(drop)
+    }
+}
+
+impl WriteZeroesAt for Disk {
+    fn write_zeroes_at(&mut self, offset: u64, length: usize) -> io::Result<usize> {
+        let disk = self.0.get_mut();
+        let start = (offset as usize).min(disk.len());
+        let end = start.saturating_add(length).min(disk.len());
+        disk[start..end].fill(0);
+        Ok(end - start)
+    }
+}
+
 pub struct VirtioBlk {
-    disk: Vec<u8>,
+    disk: StdIoBackend<Disk>,
 }
 
 impl VirtioBlk {
@@ -56,66 +116,16 @@ impl VirtioBlk {
     /// A disk of `capacity_sectors` sectors.
     pub fn with_capacity(capacity_sectors: u64) -> Self {
         let size = capacity_sectors * SECTOR_SIZE;
-        Self { disk: (0..size).map(|i| (i % 251) as u8).collect() }
+        let bytes = (0..size).map(|i| (i % 251) as u8).collect();
+        // No device-specific feature: flush, discard and write zeroes stay
+        // unsupported, as before.
+        let disk = StdIoBackend::new(Disk(Cursor::new(bytes)), 0)
+            .expect("seeking to the end of a disk in memory works");
+        Self { disk }
     }
 
-    /// Performs the request of `chain`, and returns the number of bytes
-    /// written to its device-writable buffers.
-    fn handle_request<'tcx>(
-        &mut self,
-        this: &mut MiriInterpCx<'tcx>,
-        chain: &Chain,
-    ) -> InterpResult<'tcx, u32> {
-        let (readable, writable) = (&chain.readable, &chain.writable);
-        let mut out = Vec::new();
-        for desc in readable {
-            out.extend(guest_read(this, desc.addr, desc.len as usize)?);
-        }
-        let writable_len: u64 = writable.iter().map(|d| u64::from(d.len)).sum();
-        if out.len() < 16 || writable_len == 0 {
-            throw_unsup_format!("virtio-mmio: a block request without a header or status byte");
-        }
-        let typ = u32::from_le_bytes(out[0..4].try_into().unwrap());
-        let sector = u64::from_le_bytes(out[8..16].try_into().unwrap());
-        let data_len = writable_len - 1;
-        let start = sector.checked_mul(SECTOR_SIZE);
-        let in_disk = |len: u64| {
-            len.is_multiple_of(SECTOR_SIZE)
-                && start
-                    .and_then(|s| s.checked_add(len))
-                    .is_some_and(|end| end <= self.disk.len() as u64)
-        };
-        let mut reply = Vec::new();
-        let status = match typ {
-            T_IN if in_disk(data_len) => {
-                let s = start.unwrap() as usize;
-                reply.extend_from_slice(&self.disk[s..s + data_len as usize]);
-                S_OK
-            }
-            T_OUT if in_disk(out.len() as u64 - 16) => {
-                let s = start.unwrap() as usize;
-                self.disk[s..s + out.len() - 16].copy_from_slice(&out[16..]);
-                S_OK
-            }
-            T_IN | T_OUT => S_IOERR,
-            _ => S_UNSUPP,
-        };
-        // The data goes to the device-writable buffers before the status byte,
-        // which is the last of them; on an error only the status is written.
-        let status_at = writable_len - 1;
-        let mut pos = 0u64;
-        for desc in writable {
-            let len = u64::from(desc.len);
-            let data_end = (reply.len() as u64).min(pos + len);
-            if data_end > pos {
-                guest_write(this, desc.addr, &reply[pos as usize..data_end as usize])?;
-            }
-            if (pos..pos + len).contains(&status_at) {
-                guest_write(this, desc.addr + (status_at - pos), &[status])?;
-            }
-            pos += len;
-        }
-        interp_ok(if status == S_OK && typ == T_IN { writable_len as u32 } else { 1 })
+    fn capacity_sectors(&self) -> u64 {
+        self.disk.inner().0.get_ref().len() as u64 / SECTOR_SIZE
     }
 }
 
@@ -135,7 +145,7 @@ impl VirtioDevice for VirtioBlk {
     fn read_config(&self, offset: u64, size: u64) -> u64 {
         // `struct virtio_blk_config` starts with `le64 capacity`; the fields
         // after it belong to features this device does not offer.
-        let config = (self.disk.len() as u64 / SECTOR_SIZE).to_le_bytes();
+        let config = self.capacity_sectors().to_le_bytes();
         let mut value = 0u64;
         for i in (0..size as usize).rev() {
             value = value << 8 | u64::from(config.get(offset as usize + i).copied().unwrap_or(0));
@@ -150,10 +160,28 @@ impl VirtioDevice for VirtioBlk {
         _index: usize,
         queue: &mut Queue,
     ) -> InterpResult<'tcx> {
-        while let Some(chain) = queue.pop(this)? {
-            let written = self.handle_request(this, &chain)?;
-            queue.push(this, chain.head, written)?;
-        }
-        interp_ok(())
+        let disk = &mut self.disk;
+        let indirect = queue.indirect;
+        queue.with_ring(this, "virtio-blk", |ring, guest| {
+            let mut used = false;
+            while let Some(mut chain) = ring.pop_descriptor_chain(guest) {
+                let head = chain.head_index();
+                if !indirect && uses_indirect(ring, guest, head) {
+                    return Err(format!("{NOT_ACCEPTED_INDIRECT}, at {head}"));
+                }
+                // A chain `virtio-queue` cut short (a descriptor index past the
+                // table, a loop) ends in a descriptor that has a next one, which
+                // `Request::parse` refuses (`DescriptorChainTooShort`).
+                let request = Request::parse(&mut chain)
+                    .map_err(|error| format!("the chain at {head} is not a block request: {error}"))?;
+                let written = disk
+                    .process_request(guest, &request)
+                    .map_err(|error| format!("the request at {head}: {error:?}"))?;
+                ring.add_used(guest, head, written)
+                    .map_err(|error| format!("returning the chain at {head}: {error}"))?;
+                used = true;
+            }
+            Ok(used)
+        })
     }
 }

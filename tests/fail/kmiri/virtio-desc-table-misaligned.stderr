@@ -1,0 +1,17 @@
+error: unsupported operation: virtio-mmio at $HEX: the driver did something the device library ignores: virtio queue descriptor table breaks alignment constraints (virtio_queue::queue)
+  --> tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), 4, value.into()) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: utils::reg_write
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/virtio-desc-table-misaligned.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
