@@ -85,10 +85,10 @@ impl<'a, 'tcx> Guest<'a, 'tcx> {
             }
         }
         let sink = Rc::into_inner(sink).expect("a slice of guest memory outlived its use");
-        match sink.error.into_inner() {
-            Some(error) => Err(error).into(),
-            None => interp_ok(()),
+        if let Some(error) = sink.error.into_inner() {
+            return Err(error).into();
         }
+        super::rvmm_log::check("a device library")
     }
 }
 
@@ -105,22 +105,6 @@ pub fn guest_write<'tcx>(
         throw_unsup_format!("a device write of {} bytes at {paddr:#x}: {error}", bytes.len());
     }
     interp_ok(())
-}
-
-/// Reads `len` bytes at `paddr` through `vm-memory`, as a device library does.
-pub fn guest_read<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    paddr: u64,
-    len: usize,
-) -> InterpResult<'tcx, Vec<u8>> {
-    let guest = Guest::new(this);
-    let mut bytes = vec![0; len];
-    let result = guest.read_slice(&mut bytes, GuestAddress(paddr));
-    guest.finish()?;
-    if let Err(error) = result {
-        throw_unsup_format!("a device read of {len} bytes at {paddr:#x}: {error}");
-    }
-    interp_ok(bytes)
 }
 
 /// The "dirty bitmap" of a bounce buffer: what the library writes to it is

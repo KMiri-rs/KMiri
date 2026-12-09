@@ -16,7 +16,7 @@
 //! unless the driver set `VIRTQ_AVAIL_F_NO_INTERRUPT` (section 2.7.10).
 
 use virtio_queue::QueueT;
-use vm_memory::GuestAddress;
+use vm_memory::{Bytes, GuestAddress};
 
 use super::dma::device_read;
 use super::guest::Guest;
@@ -43,6 +43,10 @@ pub trait VirtioDevice {
     fn queue_sizes(&self) -> &'static [u32];
     /// A read of `size` bytes at `offset` in the configuration space.
     fn read_config(&self, offset: u64, size: u64) -> u64;
+    /// The configuration space as bytes, up to the end of the MMIO window.
+    fn config_space(&self) -> Vec<u8> {
+        (0..0x100).map(|offset| self.read_config(offset, 1) as u8).collect()
+    }
     /// Called when the driver resets the device.
     fn reset(&mut self) {}
     /// Uses the buffers the driver has made available in queue `index`.
@@ -71,6 +75,9 @@ pub struct Queue {
     /// The time at which the device acts on the queue, after a notification
     /// with a delay.
     pub(super) due: Option<u64>,
+    /// The driver accepted `VIRTIO_F_INDIRECT_DESC`; the transport sets it
+    /// before the device acts.
+    pub indirect: bool,
 }
 
 pub struct Desc {
@@ -99,7 +106,53 @@ impl Queue {
                 .expect("the maximum size of a virtqueue is a power of 2 up to 32768"),
             used_some: false,
             due: None,
+            indirect: false,
         }
+    }
+
+    /// A queue whose setup `virtio-device` keeps in `ring` (`virtio_mmio.rs`).
+    pub(super) fn from_ring(ring: virtio_queue::Queue) -> Self {
+        Queue {
+            max: ring.max_size().into(),
+            num: ring.size().into(),
+            ready: ring.ready(),
+            desc: ring.desc_table(),
+            driver: ring.avail_ring(),
+            device: ring.used_ring(),
+            ring,
+            used_some: false,
+            due: None,
+            indirect: false,
+        }
+    }
+
+    pub(super) fn into_ring(self) -> virtio_queue::Queue {
+        self.ring
+    }
+
+    /// Whether buffers were used since the last call.
+    pub(super) fn take_used(&mut self) -> bool {
+        std::mem::take(&mut self.used_some)
+    }
+
+    /// Lets a device library use the ring itself, through guest memory
+    /// (`guest.rs`): `f` returns whether it used buffers, or what it found
+    /// wrong. A DMA error comes first.
+    pub fn with_ring<'tcx>(
+        &mut self,
+        this: &mut MiriInterpCx<'tcx>,
+        label: &str,
+        f: impl FnOnce(&mut virtio_queue::Queue, &Guest<'_, 'tcx>) -> Result<bool, String>,
+    ) -> InterpResult<'tcx> {
+        self.sync()?;
+        let guest = Guest::new(this);
+        let result = f(&mut self.ring, &guest);
+        guest.finish()?;
+        match result {
+            Ok(used) => self.used_some |= used,
+            Err(error) => throw_unsup_format!("{label}: {error}"),
+        }
+        interp_ok(())
     }
 
     /// Hands what the transport set to `ring`.
@@ -127,6 +180,9 @@ impl Queue {
         let mut malformed = None;
         let chain = self.ring.pop_descriptor_chain(&guest).map(|descs| {
             let head = descs.head_index();
+            if !self.indirect && uses_indirect(&self.ring, &guest, head) {
+                malformed = Some(NOT_ACCEPTED_INDIRECT);
+            }
             let mut chain = Chain { head, readable: Vec::new(), writable: Vec::new() };
             // `virtio-queue` ends a chain early, without saying so, where it
             // is malformed: an empty chain, or one whose last descriptor has
@@ -140,13 +196,13 @@ impl Queue {
                 } else if chain.writable.is_empty() {
                     chain.readable.push(desc);
                 } else {
-                    malformed = Some("a device-readable descriptor follows a writable one");
+                    malformed.get_or_insert("a device-readable descriptor follows a writable one");
                     cut = false;
                     break;
                 }
             }
             if cut {
-                malformed = Some("malformed descriptor chain");
+                malformed.get_or_insert("malformed descriptor chain");
             }
             chain
         });
@@ -261,6 +317,7 @@ impl VirtioCore {
         if !driver_ok || !queue.ready {
             return interp_ok(false);
         }
+        queue.indirect = self.driver_features & F_INDIRECT_DESC != 0;
         self.device.notify(this, index, queue)?;
         interp_ok(
             std::mem::take(&mut queue.used_some)
@@ -291,6 +348,32 @@ impl VirtioCore {
         }
         interp_ok(raised)
     }
+}
+
+pub const NOT_ACCEPTED_INDIRECT: &str =
+    "an indirect descriptor, but the driver did not accept VIRTIO_F_INDIRECT_DESC";
+
+/// Whether the chain at `head` goes on in an indirect table. `virtio-queue`
+/// follows one whether or not the driver accepted `VIRTIO_F_INDIRECT_DESC`,
+/// so a device asks this when the driver did not (VIRTIO 1.3, 2.7.5.3.1: the
+/// driver must not then set `VIRTQ_DESC_F_INDIRECT`).
+pub fn uses_indirect(ring: &virtio_queue::Queue, guest: &Guest<'_, '_>, head: u16) -> bool {
+    let mut index = head;
+    for _ in 0..ring.size() {
+        let at = ring.desc_table() + 16 * u64::from(index);
+        let Ok(desc) = guest.read_obj::<virtio_queue::desc::split::Descriptor>(GuestAddress(at))
+        else {
+            return false;
+        };
+        if desc.refers_to_indirect_table() {
+            return true;
+        }
+        if !desc.has_next() || desc.next() >= ring.size() {
+            return false;
+        }
+        index = desc.next();
+    }
+    false
 }
 
 pub(super) fn read_u16<'tcx>(this: &mut MiriInterpCx<'tcx>, paddr: u64) -> InterpResult<'tcx, u16> {

@@ -15,6 +15,7 @@ mod msix;
 mod page_table;
 mod pci;
 mod pflash_cfi01;
+mod rvmm_log;
 mod physical_mem;
 mod plic;
 mod uart16550;
