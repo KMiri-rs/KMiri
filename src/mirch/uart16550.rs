@@ -7,52 +7,32 @@
 //! register block stay valid; the volatile accesses inside the window go to
 //! this model instead of that memory.
 //!
-//! The model follows the 16550 of QEMU (`hw/char/serial.c`), which the QEMU
-//! `virt` machines that kernels run on natively have, with its reset values:
+//! The registers are rust-vmm's `vm-superio` `Serial` (the 16550A of
+//! Firecracker), with two fixes that make it follow the 16550 datasheet
+//! (PC16550D): IIR identifies only the highest priority interrupt pending and
+//! reading it clears only "transmit holding register empty"; and FCR enables
+//! the FIFOs (off at reset), clears them and sets the receive trigger level,
+//! below which received data raises the character timeout interrupt. A byte
+//! written to THR goes to standard output at once. KMiri adds:
 //!
-//! - Transmit: a byte written to THR goes to standard output at once, so the
-//!   transmit holding register and the transmitter are always empty.
-//! - Receive: the input is the `[[uart16550.input]]` entries of the config, in
-//!   order. The bytes of an entry arrive `delay` ticks of the machine's time (`clock.rs`)
-//!   (`clint.rs`) after the UART has sent its `after` text since the previous
-//!   entry arrived (`after` empty: from then on), as a test script types into
-//!   QEMU's console a while after it sees a prompt. Arrived bytes
-//!   enter the receiver as fast as it takes them, as QEMU lets its character
-//!   backend deliver them: with the FIFO (FCR bit 0) while it holds fewer
-//!   bytes than its trigger level, one more once it holds more, and none while
-//!   it is full; without it, one byte into RBR while it is empty. So no byte
-//!   is lost to an overrun.
-//! - Interrupts are levels, and IIR reports one of them, in QEMU's order:
-//!   character timeout, received data available, transmit holding register
-//!   empty. Each is enabled by its IER bit, and while one is raised the UART
-//!   drives its interrupt line, which goes to source `irq` of the PLIC
-//!   (`plic.rs`) if the config names one; otherwise no interrupt reaches a
-//!   CPU.
-//!   - Received data available: data is ready, with the FIFO at least its
-//!     trigger level.
-//!   - Character timeout: the FIFO holds fewer bytes than its trigger level.
-//!     QEMU raises it once no byte has come or gone for four character times;
-//!     here no more bytes come in that state, and the four character times are
-//!     taken to have passed by the next access, as on a slow enough CPU.
-//!   - Transmit holding register empty: raised by a sent byte, by turning it
-//!     on in IER, and by a transmit FIFO reset; reading IIR while it reports
-//!     this interrupt ends it.
-//!
-//!   Receive errors and modem status changes never occur, so neither do their
-//!   interrupts.
-//! - LSR reads "data ready" while received bytes wait, and "transmit holding
-//!   register empty" and "transmitter empty" always. MSR reads "carrier
-//!   detect", "data set ready" and "clear to send". The divisor latch, LCR,
-//!   MCR and the scratch register read back what was written. Loopback mode
-//!   (MCR bit 4) is not modelled: sending a byte in it is reported.
-//!
-//! Register `n` is at offset `n << reg_shift`; an access may be up to
-//! `1 << reg_shift` bytes wide and uses its low 8 bits.
+//! - the bus: register `n` is at offset `n << reg_shift`; an access may be up
+//!   to `1 << reg_shift` bytes wide, of an integer type, and uses its low 8
+//!   bits;
+//! - the input: the `[[uart16550.input]]` entries of the config, in order. The
+//!   bytes of an entry arrive `delay` ticks of the machine's time (`clock.rs`)
+//!   after the UART has sent its `after` text since the previous entry arrived
+//!   (`after` empty: from then on), and enter the receive FIFO while it has
+//!   room;
+//! - the interrupt line: high while `Serial` has an enabled interrupt pending,
+//!   to source `irq` of the PLIC (`plic.rs`) if the config names one.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::Write;
+use std::rc::Rc;
 
 use serde::Deserialize;
+use vm_superio::{Serial, Trigger};
 
 use super::bus::{Device, DeviceAccess};
 use crate::*;
@@ -84,58 +64,48 @@ pub struct Uart16550InputToml {
     pub bytes: String,
 }
 
-const LCR_DLAB: u8 = 0x80;
-const FCR_FIFO_ENABLE: u8 = 0x01;
-const FCR_RECEIVE_RESET: u8 = 0x02;
-const FCR_TRANSMIT_RESET: u8 = 0x04;
-/// The FCR bits that stick: FIFO enable, DMA mode, trigger level.
-const FCR_STICKY: u8 = 0xc9;
-const IER_RDI: u8 = 0x01;
-const IER_THRI: u8 = 0x02;
-/// IER has four bits.
-const IER_MASK: u8 = 0x0f;
-const IIR_NO_INTERRUPT: u8 = 0x01;
-const IIR_THRI: u8 = 0x02;
-const IIR_RDI: u8 = 0x04;
-const IIR_TIMEOUT: u8 = 0x0c;
-const IIR_FIFOS_ENABLED: u8 = 0xc0;
-const LSR_DATA_READY: u8 = 0x01;
-/// Transmit holding register empty and transmitter empty.
-const LSR_TRANSMIT_EMPTY: u8 = 0x60;
-const MCR_OUT2: u8 = 0x08;
-const MCR_LOOP: u8 = 0x10;
-/// MCR has five bits.
-const MCR_MASK: u8 = 0x1f;
-/// Carrier detect, data set ready, clear to send.
-const MSR_LINES: u8 = 0xb0;
-/// QEMU's reset divisor: 9600 baud.
-const RESET_DIVISOR: u8 = 0x0c;
-const FIFO_SIZE: usize = 16;
+/// The interrupts that `Serial` keeps pending: received data (available or
+/// character timeout) and transmit holding register empty. It keeps only
+/// enabled ones.
+const IIR_PENDING: u8 = 0x06;
+
+/// The interrupt line is read from IIR, so the trigger does nothing.
+pub struct Line;
+
+impl Trigger for Line {
+    type E = ();
+    fn trigger(&self) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+/// Standard output, keeping what was sent since the last input entry arrived.
+pub struct Out {
+    sent: Rc<RefCell<Vec<u8>>>,
+}
+
+impl Write for Out {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.sent.borrow_mut().extend_from_slice(buf);
+        let mut stdout = std::io::stdout();
+        let _ignore = stdout.write_all(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()
+    }
+}
 
 pub struct Uart16550 {
     base_addr: u64,
     reg_shift: u32,
     irq: Option<u32>,
-    /// "Transmit holding register empty" has happened and has not been
-    /// acknowledged since.
-    thr_ipending: bool,
-    ier: u8,
-    fcr: u8,
-    lcr: u8,
-    mcr: u8,
-    scr: u8,
-    dll: u8,
-    dlm: u8,
-    /// Received bytes not read yet: the FIFO, or RBR (at most one byte)
-    /// without it.
-    received: VecDeque<u8>,
-    /// What reading RBR without the FIFO returns: the last byte received.
-    rbr: u8,
+    serial: Serial<Line, vm_superio::serial::NoEvents, Out>,
     /// The input entries whose bytes have not arrived.
     input: VecDeque<Uart16550InputToml>,
-    /// The last bytes sent since the previous entry arrived, as many as the
-    /// `after` of the next one.
-    sent: Vec<u8>,
+    /// The bytes sent since the previous entry arrived.
+    sent: Rc<RefCell<Vec<u8>>>,
     /// The entry whose `after` has been sent, with the time at which its
     /// bytes arrive.
     scheduled: Option<(u64, Vec<u8>)>,
@@ -143,29 +113,24 @@ pub struct Uart16550 {
     now: u64,
     /// Arrived bytes that the receiver has not taken yet.
     arrived: VecDeque<u8>,
+    /// The interrupt line, as of the last access or delivery.
+    line: bool,
 }
 
 impl Uart16550 {
     pub fn new(config: &Uart16550ConfigToml) -> Self {
+        let sent = Rc::new(RefCell::new(Vec::new()));
         let mut uart = Self {
             base_addr: config.base_addr,
             reg_shift: config.reg_shift,
             irq: config.irq,
-            thr_ipending: false,
-            ier: 0,
-            fcr: 0,
-            lcr: 0,
-            mcr: MCR_OUT2,
-            scr: 0,
-            dll: RESET_DIVISOR,
-            dlm: 0,
-            received: VecDeque::new(),
-            rbr: 0,
+            serial: Serial::new(Line, Out { sent: sent.clone() }),
             input: config.input.iter().cloned().collect(),
-            sent: Vec::new(),
+            sent,
             scheduled: None,
             now: 0,
             arrived: VecDeque::new(),
+            line: false,
         };
         uart.deliver();
         uart
@@ -190,32 +155,9 @@ impl Uart16550 {
         interp_ok(Some(offset >> self.reg_shift))
     }
 
-    fn fifo_enabled(&self) -> bool {
-        self.fcr & FCR_FIFO_ENABLE != 0
-    }
-
-    fn trigger_level(&self) -> usize {
-        [1, 4, 8, 14][usize::from(self.fcr >> 6)]
-    }
-
-    /// How many more bytes the receiver takes now (QEMU's
-    /// `serial_can_receive`).
-    fn room(&self) -> usize {
-        let held = self.received.len();
-        if !self.fifo_enabled() {
-            usize::from(held == 0)
-        } else if held == FIFO_SIZE {
-            0
-        } else if held <= self.trigger_level() {
-            self.trigger_level() - held
-        } else {
-            1
-        }
-    }
-
     /// Schedules the entries whose `after` has been sent, lets those due by
-    /// `now` arrive, and moves arrived bytes into the receiver while it takes
-    /// them.
+    /// `now` arrive, and moves arrived bytes into the receive FIFO while it
+    /// has room.
     fn deliver(&mut self) {
         let now = self.now;
         loop {
@@ -225,132 +167,22 @@ impl Uart16550 {
                 }
                 let (_, bytes) = self.scheduled.take().unwrap();
                 self.arrived.extend(bytes);
-                self.sent.clear();
+                self.sent.borrow_mut().clear();
                 continue;
             }
             let Some(entry) = self.input.front() else { break };
-            if !self.sent.ends_with(entry.after.as_bytes()) {
+            if !self.sent.borrow().ends_with(entry.after.as_bytes()) {
                 break;
             }
             let entry = self.input.pop_front().unwrap();
             self.scheduled = Some((now.saturating_add(entry.delay), entry.bytes.into_bytes()));
         }
-        loop {
-            if self.room() == 0 {
-                break;
-            }
-            let Some(byte) = self.arrived.pop_front() else { break };
-            self.received.push_back(byte);
+        let room = self.serial.fifo_capacity().min(self.arrived.len());
+        if room > 0 {
+            let bytes: Vec<u8> = self.arrived.drain(..room).collect();
+            let _taken = self.serial.enqueue_raw_bytes(&bytes);
         }
-    }
-
-    /// The raised interrupt that IIR reports.
-    fn interrupt(&self) -> Option<u8> {
-        let data = !self.received.is_empty();
-        let below_level = self.received.len() < self.trigger_level();
-        if self.ier & IER_RDI != 0 && data && self.fifo_enabled() && below_level {
-            Some(IIR_TIMEOUT)
-        } else if self.ier & IER_RDI != 0 && data {
-            Some(IIR_RDI)
-        } else if self.ier & IER_THRI != 0 && self.thr_ipending {
-            Some(IIR_THRI)
-        } else {
-            None
-        }
-    }
-
-    fn read(&mut self, reg: u64) -> u8 {
-        let dlab = self.lcr & LCR_DLAB != 0;
-        match reg {
-            0 if dlab => self.dll,
-            0 => {
-                let byte = if self.fifo_enabled() {
-                    self.received.pop_front().unwrap_or(0)
-                } else {
-                    if let Some(byte) = self.received.pop_front() {
-                        self.rbr = byte;
-                    }
-                    self.rbr
-                };
-                self.deliver();
-                byte
-            }
-            1 if dlab => self.dlm,
-            1 => self.ier,
-            2 => {
-                let id = self.interrupt();
-                if id == Some(IIR_THRI) {
-                    // Reading IIR while it reports this interrupt acknowledges it.
-                    self.thr_ipending = false;
-                }
-                id.unwrap_or(IIR_NO_INTERRUPT)
-                    | if self.fifo_enabled() { IIR_FIFOS_ENABLED } else { 0 }
-            }
-            3 => self.lcr,
-            4 => self.mcr,
-            5 => LSR_TRANSMIT_EMPTY | if self.received.is_empty() { 0 } else { LSR_DATA_READY },
-            6 => MSR_LINES,
-            7 => self.scr,
-            _ => unreachable!(),
-        }
-    }
-
-    fn write<'tcx>(&mut self, reg: u64, value: u8) -> InterpResult<'tcx> {
-        let dlab = self.lcr & LCR_DLAB != 0;
-        match reg {
-            0 if dlab => self.dll = value,
-            0 => {
-                if self.mcr & MCR_LOOP != 0 {
-                    throw_unsup_format!(
-                        "16550 UART at {:#x}: sending a byte in loopback mode (MCR bit 4), which is not modelled",
-                        self.base_addr
-                    );
-                }
-                let mut stdout = std::io::stdout();
-                let _ignore = stdout.write_all(&[value]);
-                let _ignore = stdout.flush();
-                // The byte is gone at once: the register is empty again.
-                self.thr_ipending = true;
-                if let Some(entry) = self.input.front() {
-                    self.sent.push(value);
-                    let excess = self.sent.len().saturating_sub(entry.after.len());
-                    self.sent.drain(..excess);
-                }
-                self.deliver();
-            }
-            1 if dlab => self.dlm = value,
-            1 => {
-                let value = value & IER_MASK;
-                // Turning the transmit interrupt on while the register is empty
-                // raises it, even if an IIR read had acknowledged it before;
-                // turning it off drops it (what QEMU's 16550 does).
-                if (self.ier ^ value) & IER_THRI != 0 {
-                    self.thr_ipending = value & IER_THRI != 0;
-                }
-                self.ier = value;
-            }
-            2 => {
-                let mut value = value;
-                // Turning the FIFOs on or off resets them.
-                if (value ^ self.fcr) & FCR_FIFO_ENABLE != 0 {
-                    value |= FCR_RECEIVE_RESET | FCR_TRANSMIT_RESET;
-                }
-                if value & FCR_RECEIVE_RESET != 0 {
-                    self.received.clear();
-                }
-                if value & FCR_TRANSMIT_RESET != 0 {
-                    self.thr_ipending = true;
-                }
-                self.fcr = value & FCR_STICKY;
-                self.deliver();
-            }
-            3 => self.lcr = value,
-            4 => self.mcr = value & MCR_MASK,
-            5 | 6 => {} // read-only
-            7 => self.scr = value,
-            _ => unreachable!(),
-        }
-        interp_ok(())
+        self.line = self.serial.state().interrupt_identification & IIR_PENDING != 0;
     }
 }
 
@@ -366,7 +198,7 @@ impl Device for Uart16550 {
         value: Option<u64>,
     ) -> InterpResult<'tcx, u64> {
         let addr = access.paddr;
-        let reg = self.register(addr, access.size)?.unwrap();
+        let reg = self.register(addr, access.size)?.unwrap() as u8;
         if let Some(ty) = access.ty
             && !ty.is_integral()
         {
@@ -375,18 +207,26 @@ impl Device for Uart16550 {
                 self.base_addr
             );
         }
-        match value {
-            None => interp_ok(u64::from(self.read(reg))),
+        let read = match value {
+            None => u64::from(self.serial.read(reg)),
             Some(value) => {
-                self.write(reg, value as u8)?;
-                interp_ok(0)
+                if let Err(error) = self.serial.write(reg, value as u8) {
+                    throw_unsup_format!("16550 UART at {:#x}: {error:?}", self.base_addr);
+                }
+                let keep = self.input.front().map_or(0, |entry| entry.after.len());
+                let mut sent = self.sent.borrow_mut();
+                let excess = sent.len().saturating_sub(keep);
+                sent.drain(..excess);
+                0
             }
-        }
+        };
+        self.deliver();
+        interp_ok(read)
     }
 
     /// The PLIC source of the interrupt line, if it is connected and high.
     fn raised_irq(&self) -> Option<u32> {
-        self.irq.filter(|_| self.interrupt().is_some())
+        self.irq.filter(|_| self.line)
     }
 
     fn next_event(&self) -> Option<u64> {
