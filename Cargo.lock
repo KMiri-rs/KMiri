@@ -1529,6 +1529,7 @@ dependencies = [
  "virtio-device",
  "virtio-queue",
  "vm-memory",
+ "vm-superio",
  "vmm-sys-util",
  "windows-sys",
 ]
@@ -2910,6 +2911,11 @@ dependencies = [
  "thiserror 2.0.21",
  "winapi",
 ]
+
+[[package]]
+name = "vm-superio"
+version = "0.8.2"
+source = "git+https://github.com/KMiri-rs/vm-superio?rev=d91125b6f499a640b8841e7d70d35c359056d61c#d91125b6f499a640b8841e7d70d35c359056d61c"
 
 [[package]]
 name = "vmm-sys-util"
