@@ -15,7 +15,11 @@
 //! After using buffers the core reports that the device should interrupt,
 //! unless the driver set `VIRTQ_AVAIL_F_NO_INTERRUPT` (section 2.7.10).
 
-use super::dma::{device_read, device_write};
+use virtio_queue::QueueT;
+use vm_memory::GuestAddress;
+
+use super::dma::device_read;
+use super::guest::Guest;
 use crate::*;
 
 pub const F_INDIRECT_DESC: u64 = 1 << 28;
@@ -24,9 +28,6 @@ pub const F_VERSION_1: u64 = 1 << 32;
 pub const F_RING_RESET: u64 = 1 << 40;
 const STATUS_DRIVER_OK: u32 = 4;
 const STATUS_FEATURES_OK: u32 = 8;
-const DESC_F_NEXT: u16 = 1;
-const DESC_F_WRITE: u16 = 2;
-const DESC_F_INDIRECT: u16 = 4;
 const AVAIL_F_NO_INTERRUPT: u16 = 1;
 
 /// A virtio device, behind a transport.
@@ -53,7 +54,10 @@ pub trait VirtioDevice {
     ) -> InterpResult<'tcx>;
 }
 
-/// A split virtqueue.
+/// A split virtqueue. Its rings are read and filled by rust-vmm's
+/// `virtio-queue` (`ring`) through guest memory that `guest.rs` gives it; the
+/// transport sets the size, addresses and readiness in the other fields, which
+/// are handed to `ring` before each use.
 pub struct Queue {
     pub(super) max: u32,
     pub(super) num: u32,
@@ -61,10 +65,7 @@ pub struct Queue {
     pub(super) desc: u64,
     pub(super) driver: u64,
     pub(super) device: u64,
-    /// The next entry of the available ring to use.
-    last_avail: u16,
-    /// The index of the next entry of the used ring to fill.
-    used_idx: u16,
+    ring: virtio_queue::Queue,
     /// Buffers have been used since the transport last looked.
     used_some: bool,
     /// The time at which the device acts on the queue, after a notification
@@ -94,11 +95,26 @@ impl Queue {
             desc: 0,
             driver: 0,
             device: 0,
-            last_avail: 0,
-            used_idx: 0,
+            ring: virtio_queue::Queue::new(max.max(1) as u16)
+                .expect("the maximum size of a virtqueue is a power of 2 up to 32768"),
             used_some: false,
             due: None,
         }
+    }
+
+    /// Hands what the transport set to `ring`.
+    fn sync<'tcx>(&mut self) -> InterpResult<'tcx> {
+        let ring = &mut self.ring;
+        ring.set_ready(self.ready);
+        let set = ring
+            .try_set_size(self.num as u16)
+            .and_then(|()| ring.try_set_desc_table_address(GuestAddress(self.desc)))
+            .and_then(|()| ring.try_set_avail_ring_address(GuestAddress(self.driver)))
+            .and_then(|()| ring.try_set_used_ring_address(GuestAddress(self.device)));
+        if let Err(error) = set {
+            throw_unsup_format!("virtio: a queue the driver set up so: {error}");
+        }
+        interp_ok(())
     }
 
     /// The next available descriptor chain, if any.
@@ -106,45 +122,39 @@ impl Queue {
         &mut self,
         this: &mut MiriInterpCx<'tcx>,
     ) -> InterpResult<'tcx, Option<Chain>> {
-        if read_u16(this, self.driver.wrapping_add(2))? == self.last_avail {
-            return interp_ok(None);
+        self.sync()?;
+        let guest = Guest::new(this);
+        let mut malformed = None;
+        let chain = self.ring.pop_descriptor_chain(&guest).map(|descs| {
+            let head = descs.head_index();
+            let mut chain = Chain { head, readable: Vec::new(), writable: Vec::new() };
+            // `virtio-queue` ends a chain early, without saying so, where it
+            // is malformed: an empty chain, or one whose last descriptor has
+            // a next one, was cut short.
+            let mut cut = true;
+            for d in descs {
+                cut = d.has_next();
+                let desc = Desc { addr: d.addr().0, len: d.len() };
+                if d.is_write_only() {
+                    chain.writable.push(desc);
+                } else if chain.writable.is_empty() {
+                    chain.readable.push(desc);
+                } else {
+                    malformed = Some("a device-readable descriptor follows a writable one");
+                    cut = false;
+                    break;
+                }
+            }
+            if cut {
+                malformed = Some("malformed descriptor chain");
+            }
+            chain
+        });
+        guest.finish()?;
+        if let (Some(what), Some(chain)) = (malformed, &chain) {
+            throw_unsup_format!("virtio: {what} at {}", chain.head);
         }
-        let num = self.num;
-        let slot = u64::from(u32::from(self.last_avail) % num);
-        let head = read_u16(this, self.driver.wrapping_add(4 + 2 * slot))?;
-        self.last_avail = self.last_avail.wrapping_add(1);
-        let mut chain = Chain { head, readable: Vec::new(), writable: Vec::new() };
-        let mut index = head;
-        loop {
-            if u32::from(index) >= num
-                || (chain.readable.len() + chain.writable.len()) as u32 == num
-            {
-                throw_unsup_format!("virtio: malformed descriptor chain at {head}");
-            }
-            let raw = device_read(this, self.desc.wrapping_add(16 * u64::from(index)), 16)?;
-            let desc = Desc {
-                addr: u64::from_le_bytes(raw[0..8].try_into().unwrap()),
-                len: u32::from_le_bytes(raw[8..12].try_into().unwrap()),
-            };
-            let flags = u16::from_le_bytes(raw[12..14].try_into().unwrap());
-            if flags & DESC_F_INDIRECT != 0 {
-                throw_unsup_format!("virtio: indirect descriptors are not modelled");
-            }
-            if flags & DESC_F_WRITE != 0 {
-                chain.writable.push(desc);
-            } else if chain.writable.is_empty() {
-                chain.readable.push(desc);
-            } else {
-                throw_unsup_format!(
-                    "virtio: a device-readable descriptor follows a writable one"
-                );
-            }
-            if flags & DESC_F_NEXT == 0 {
-                break;
-            }
-            index = u16::from_le_bytes(raw[14..16].try_into().unwrap());
-        }
-        interp_ok(Some(chain))
+        interp_ok(chain)
     }
 
     /// Returns the chain starting at `head` to the driver, with `written`
@@ -155,12 +165,13 @@ impl Queue {
         head: u16,
         written: u32,
     ) -> InterpResult<'tcx> {
-        let slot = u64::from(u32::from(self.used_idx) % self.num);
-        let mut elem = u32::from(head).to_le_bytes().to_vec();
-        elem.extend(written.to_le_bytes());
-        device_write(this, self.device.wrapping_add(4 + 8 * slot), &elem)?;
-        self.used_idx = self.used_idx.wrapping_add(1);
-        device_write(this, self.device.wrapping_add(2), &self.used_idx.to_le_bytes())?;
+        self.sync()?;
+        let guest = Guest::new(this);
+        let result = self.ring.add_used(&guest, head, written);
+        guest.finish()?;
+        if let Err(error) = result {
+            throw_unsup_format!("virtio: returning the chain at {head}: {error}");
+        }
         self.used_some = true;
         interp_ok(())
     }

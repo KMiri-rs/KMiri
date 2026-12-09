@@ -40,6 +40,9 @@ owo-colors = "4.3.0"
 kmiri-helper = { path = "../kmiri-helper/", default-features = false }
 basic-toml = "0.1.10"
 socket2 = "0.6.5"
+# rust-vmm
+virtio-queue = "=0.18.0"
+vm-memory = { version = "=0.18.0", default-features = false }
 
 # Only used by priroda binary.
 emmy_dap_types = { version = "0.2.0", optional = true }
