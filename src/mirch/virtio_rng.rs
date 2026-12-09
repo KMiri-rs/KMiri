@@ -18,7 +18,7 @@
 use rand::Rng;
 use serde::Deserialize;
 
-use super::dma::device_write;
+use super::guest::guest_write;
 use super::virtio::{
     F_EVENT_IDX, F_INDIRECT_DESC, F_RING_RESET, F_VERSION_1, Queue, VirtioDevice,
 };
@@ -73,7 +73,7 @@ impl VirtioDevice for VirtioRng {
             for desc in &chain.writable {
                 let mut bytes = vec![0; desc.len as usize];
                 this.machine.rng.get_mut().fill_bytes(&mut bytes);
-                device_write(this, desc.addr, &bytes)?;
+                guest_write(this, desc.addr, &bytes)?;
                 written += desc.len;
             }
             queue.push(this, chain.head, written)?;

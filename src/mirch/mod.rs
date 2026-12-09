@@ -9,6 +9,7 @@ mod config_toml;
 mod acpi;
 mod cpuid;
 mod dma;
+mod guest;
 mod ioapic;
 mod msix;
 mod page_table;

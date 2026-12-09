@@ -17,7 +17,7 @@
 
 use serde::Deserialize;
 
-use super::dma::{device_read, device_write};
+use super::guest::{guest_read, guest_write};
 use super::virtio::{Chain, F_VERSION_1, Queue, VirtioDevice};
 use crate::*;
 
@@ -69,7 +69,7 @@ impl VirtioBlk {
         let (readable, writable) = (&chain.readable, &chain.writable);
         let mut out = Vec::new();
         for desc in readable {
-            out.extend(device_read(this, desc.addr, desc.len as usize)?);
+            out.extend(guest_read(this, desc.addr, desc.len as usize)?);
         }
         let writable_len: u64 = writable.iter().map(|d| u64::from(d.len)).sum();
         if out.len() < 16 || writable_len == 0 {
@@ -108,10 +108,10 @@ impl VirtioBlk {
             let len = u64::from(desc.len);
             let data_end = (reply.len() as u64).min(pos + len);
             if data_end > pos {
-                device_write(this, desc.addr, &reply[pos as usize..data_end as usize])?;
+                guest_write(this, desc.addr, &reply[pos as usize..data_end as usize])?;
             }
             if (pos..pos + len).contains(&status_at) {
-                device_write(this, desc.addr + (status_at - pos), &[status])?;
+                guest_write(this, desc.addr + (status_at - pos), &[status])?;
             }
             pos += len;
         }
