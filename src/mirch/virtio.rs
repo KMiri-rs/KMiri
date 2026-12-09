@@ -4,6 +4,14 @@
 //! buffers the driver makes available. A transport puts them behind its
 //! registers: the MMIO one in `virtio_mmio.rs`, the PCI one in `virtio_pci.rs`.
 //!
+//! The handshake state, the queue setup and the queues are rust-vmm's
+//! `virtio-device` (`VirtioConfig` and the `VirtioDevice` state machine) and
+//! `virtio-queue`, the same for both transports. What a driver does that they
+//! ignore they only log; KMiri reports it (`rvmm_log.rs`). KMiri adds the
+//! status as QEMU takes it (`VirtioCore::write_status`), when the device acts,
+//! and what it does with the buffers (`VirtioDevice::notify`, with its DMA
+//! through `guest.rs`).
+//!
 //! The device acts on buffers when the driver notifies their queue. With a
 //! `delay` of 0 the notification returns once the device has used every
 //! buffer it can, as a device as fast as can be would. With a `delay` of `d`
@@ -13,22 +21,34 @@
 //! active then. Further notifications before then change nothing. Every
 //! access it makes to the rings and the buffers is a DMA access (`dma.rs`).
 //! After using buffers the core reports that the device should interrupt,
-//! unless the driver set `VIRTQ_AVAIL_F_NO_INTERRUPT` (section 2.7.10).
+//! unless the driver asked for no interrupt: `VIRTQ_AVAIL_F_NO_INTERRUPT`
+//! (section 2.7.10), which `virtio-queue` does not model, or the event index,
+//! which it does.
 
+use std::borrow::{Borrow, BorrowMut};
+use std::sync::atomic::Ordering;
+
+use virtio_device::{VirtioConfig, VirtioDeviceActions, VirtioDeviceType, VirtioMmioDevice};
 use virtio_queue::QueueT;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::dma::device_read;
 use super::guest::Guest;
+use super::rvmm_log;
 use crate::*;
 
 pub const F_INDIRECT_DESC: u64 = 1 << 28;
 pub const F_EVENT_IDX: u64 = 1 << 29;
 pub const F_VERSION_1: u64 = 1 << 32;
 pub const F_RING_RESET: u64 = 1 << 40;
-const STATUS_DRIVER_OK: u32 = 4;
-const STATUS_FEATURES_OK: u32 = 8;
+pub const STATUS_ACKNOWLEDGE: u8 = 1;
+pub const STATUS_DRIVER: u8 = 2;
+pub const STATUS_DRIVER_OK: u8 = 4;
+pub const STATUS_FEATURES_OK: u8 = 8;
+pub const STATUS_FAILED: u8 = 0x80;
 const AVAIL_F_NO_INTERRUPT: u16 = 1;
+/// The used-buffer bit of the interrupt status (the ISR status on PCI).
+pub const INTERRUPT_USED_BUFFER: u8 = 1;
 
 /// A virtio device, behind a transport.
 pub trait VirtioDevice {
@@ -58,25 +78,14 @@ pub trait VirtioDevice {
     ) -> InterpResult<'tcx>;
 }
 
-/// A split virtqueue. Its rings are read and filled by rust-vmm's
-/// `virtio-queue` (`ring`) through guest memory that `guest.rs` gives it; the
-/// transport sets the size, addresses and readiness in the other fields, which
-/// are handed to `ring` before each use.
+/// A split virtqueue, as the device sees it while it acts: rust-vmm's
+/// `virtio-queue` (`ring`), with the setup `virtio-device` keeps, read and
+/// filled through guest memory that `guest.rs` gives it.
 pub struct Queue {
-    pub(super) max: u32,
-    pub(super) num: u32,
-    pub(super) ready: bool,
-    pub(super) desc: u64,
-    pub(super) driver: u64,
-    pub(super) device: u64,
     ring: virtio_queue::Queue,
     /// Buffers have been used since the transport last looked.
     used_some: bool,
-    /// The time at which the device acts on the queue, after a notification
-    /// with a delay.
-    pub(super) due: Option<u64>,
-    /// The driver accepted `VIRTIO_F_INDIRECT_DESC`; the transport sets it
-    /// before the device acts.
+    /// The driver accepted `VIRTIO_F_INDIRECT_DESC`.
     pub indirect: bool,
 }
 
@@ -94,45 +103,8 @@ pub struct Chain {
 }
 
 impl Queue {
-    pub(super) fn new(max: u32) -> Self {
-        Queue {
-            max,
-            num: max,
-            ready: false,
-            desc: 0,
-            driver: 0,
-            device: 0,
-            ring: virtio_queue::Queue::new(max.max(1) as u16)
-                .expect("the maximum size of a virtqueue is a power of 2 up to 32768"),
-            used_some: false,
-            due: None,
-            indirect: false,
-        }
-    }
-
-    /// A queue whose setup `virtio-device` keeps in `ring` (`virtio_mmio.rs`).
-    pub(super) fn from_ring(ring: virtio_queue::Queue) -> Self {
-        Queue {
-            max: ring.max_size().into(),
-            num: ring.size().into(),
-            ready: ring.ready(),
-            desc: ring.desc_table(),
-            driver: ring.avail_ring(),
-            device: ring.used_ring(),
-            ring,
-            used_some: false,
-            due: None,
-            indirect: false,
-        }
-    }
-
-    pub(super) fn into_ring(self) -> virtio_queue::Queue {
-        self.ring
-    }
-
-    /// Whether buffers were used since the last call.
-    pub(super) fn take_used(&mut self) -> bool {
-        std::mem::take(&mut self.used_some)
+    fn new(ring: virtio_queue::Queue, indirect: bool) -> Self {
+        Queue { ring, used_some: false, indirect }
     }
 
     /// Lets a device library use the ring itself, through guest memory
@@ -144,7 +116,6 @@ impl Queue {
         label: &str,
         f: impl FnOnce(&mut virtio_queue::Queue, &Guest<'_, 'tcx>) -> Result<bool, String>,
     ) -> InterpResult<'tcx> {
-        self.sync()?;
         let guest = Guest::new(this);
         let result = f(&mut self.ring, &guest);
         guest.finish()?;
@@ -155,27 +126,11 @@ impl Queue {
         interp_ok(())
     }
 
-    /// Hands what the transport set to `ring`.
-    fn sync<'tcx>(&mut self) -> InterpResult<'tcx> {
-        let ring = &mut self.ring;
-        ring.set_ready(self.ready);
-        let set = ring
-            .try_set_size(self.num as u16)
-            .and_then(|()| ring.try_set_desc_table_address(GuestAddress(self.desc)))
-            .and_then(|()| ring.try_set_avail_ring_address(GuestAddress(self.driver)))
-            .and_then(|()| ring.try_set_used_ring_address(GuestAddress(self.device)));
-        if let Err(error) = set {
-            throw_unsup_format!("virtio: a queue the driver set up so: {error}");
-        }
-        interp_ok(())
-    }
-
     /// The next available descriptor chain, if any.
     pub fn pop<'tcx>(
         &mut self,
         this: &mut MiriInterpCx<'tcx>,
     ) -> InterpResult<'tcx, Option<Chain>> {
-        self.sync()?;
         let guest = Guest::new(this);
         let mut malformed = None;
         let chain = self.ring.pop_descriptor_chain(&guest).map(|descs| {
@@ -221,7 +176,6 @@ impl Queue {
         head: u16,
         written: u32,
     ) -> InterpResult<'tcx> {
-        self.sync()?;
         let guest = Guest::new(this);
         let result = self.ring.add_used(&guest, head, written);
         guest.finish()?;
@@ -233,46 +187,137 @@ impl Queue {
     }
 }
 
-/// The device-side state that every transport has: the device, the handshake
-/// state the driver builds up, and the queues.
+/// What `virtio-device` keeps of a device (`VirtioConfig`), which gives it
+/// the `VirtioDevice` state machine and the MMIO register layout, and the
+/// notifications the MMIO layout passed on.
+pub struct Registers {
+    pub config: VirtioConfig<virtio_queue::Queue>,
+    device_id: u32,
+    /// The queues the driver notified during the last MMIO register write.
+    pub notified: Vec<u16>,
+    /// The fresh state a reset returns to.
+    initial: (u64, Vec<u32>, Vec<u8>),
+}
+
+impl Registers {
+    fn new(device: &dyn VirtioDevice) -> Self {
+        let initial = (device.features(), device.queue_sizes().to_vec(), device.config_space());
+        Registers { config: Self::fresh(&initial), device_id: device.device_id(), notified: Vec::new(), initial }
+    }
+
+    fn fresh((features, sizes, space): &(u64, Vec<u32>, Vec<u8>)) -> VirtioConfig<virtio_queue::Queue> {
+        let queues = sizes
+            .iter()
+            .map(|&max| {
+                virtio_queue::Queue::new(max as u16)
+                    .expect("the maximum size of a virtqueue is a power of 2 up to 32768")
+            })
+            .collect();
+        VirtioConfig::new(*features, queues, space.clone())
+    }
+}
+
+impl Borrow<VirtioConfig<virtio_queue::Queue>> for Registers {
+    fn borrow(&self) -> &VirtioConfig<virtio_queue::Queue> {
+        &self.config
+    }
+}
+
+impl BorrowMut<VirtioConfig<virtio_queue::Queue>> for Registers {
+    fn borrow_mut(&mut self) -> &mut VirtioConfig<virtio_queue::Queue> {
+        &mut self.config
+    }
+}
+
+impl VirtioDeviceType for Registers {
+    fn device_type(&self) -> u32 {
+        self.device_id
+    }
+}
+
+impl VirtioDeviceActions for Registers {
+    type E = ();
+
+    fn activate(&mut self) -> Result<(), ()> {
+        Ok(())
+    }
+
+    /// The driver wrote 0 to the status: everything starts over.
+    fn reset(&mut self) -> Result<(), ()> {
+        self.config = Self::fresh(&self.initial);
+        Ok(())
+    }
+}
+
+impl VirtioMmioDevice for Registers {
+    fn queue_notify(&mut self, val: u32) {
+        self.notified.push(val as u16);
+    }
+}
+
+/// The device-side state that every transport has: the registers
+/// `virtio-device` keeps, the device, and when it acts.
 pub struct VirtioCore {
     /// Names the device in reports, as the transport does: `virtio-mmio at 0x..`.
-    label: String,
+    pub label: String,
     /// Ticks from a notification to the device acting on the queue.
     delay: u64,
-    pub(super) status: u32,
-    pub(super) driver_features: u64,
-    pub(super) queues: Vec<Queue>,
+    pub registers: Registers,
     device: Box<dyn VirtioDevice>,
+    /// For each queue, when the device acts on it after a notification.
+    due: Vec<Option<u64>>,
 }
 
 impl VirtioCore {
     pub fn new(label: String, delay: u64, device: Box<dyn VirtioDevice>) -> Self {
-        let queues = device.queue_sizes().iter().map(|&max| Queue::new(max)).collect();
-        VirtioCore { label, delay, status: 0, driver_features: 0, queues, device }
+        rvmm_log::install();
+        let registers = Registers::new(&*device);
+        let due = vec![None; registers.config.queues.len()];
+        VirtioCore { label, delay, registers, device, due }
     }
 
     pub fn device(&self) -> &dyn VirtioDevice {
         &*self.device
     }
 
-    /// The driver wrote 0 to the status: the device forgets everything.
-    pub fn reset(&mut self) {
-        self.status = 0;
-        self.driver_features = 0;
-        for queue in &mut self.queues {
-            *queue = Queue::new(queue.max);
-        }
-        self.device.reset();
+    pub fn status(&self) -> u8 {
+        self.registers.config.device_status
     }
 
-    /// The driver wrote `value`, not 0, to the status. The driver must accept
-    /// `VIRTIO_F_VERSION_1` and only offered features, or `FEATURES_OK` stays
-    /// clear (section 3.1.1); a feature the device offers but KMiri does not
-    /// model is reported when the driver accepts it.
-    pub fn set_status<'tcx>(&mut self, mut value: u32) -> InterpResult<'tcx> {
-        if value & STATUS_FEATURES_OK != 0 && self.status & STATUS_FEATURES_OK == 0 {
-            let accepted = self.driver_features;
+    pub fn interrupt_status(&self) -> u8 {
+        self.registers.config.interrupt_status.load(Ordering::SeqCst)
+    }
+
+    /// The device used buffers and the driver wants to hear of it.
+    pub fn set_used_buffer(&self) {
+        self.registers.config.interrupt_status.fetch_or(INTERRUPT_USED_BUFFER, Ordering::SeqCst);
+    }
+
+    /// Reports what the libraries ignored since the last check.
+    pub fn check<'tcx>(&self) -> InterpResult<'tcx> {
+        rvmm_log::check(&self.label)
+    }
+
+    /// The driver wrote `value`, not 0, to the status; `apply` hands one
+    /// status to `virtio-device` through the transport's register.
+    ///
+    /// - The driver must accept `VIRTIO_F_VERSION_1` and only offered
+    ///   features, or `FEATURES_OK` stays clear, as on QEMU (section 3.1.1);
+    ///   `virtio-device` would take a legacy driver, and would only log
+    ///   unoffered features. A feature the device offers as on QEMU but KMiri
+    ///   does not model is reported when the driver accepts it.
+    /// - QEMU takes a status that sets several bits at once (Asterinas's test
+    ///   drivers write `ACKNOWLEDGE | DRIVER`); `virtio-device` takes one step
+    ///   at a time. The bits the driver adds are handed to it one by one, in
+    ///   the order of section 3.1.1.
+    pub fn write_status<'tcx>(
+        &mut self,
+        mut value: u8,
+        mut apply: impl FnMut(&mut Registers, u8),
+    ) -> InterpResult<'tcx> {
+        let old = self.status();
+        if value & STATUS_FEATURES_OK != 0 && old & STATUS_FEATURES_OK == 0 {
+            let accepted = self.registers.config.driver_features;
             let unmodelled = accepted & !self.device.modelled_features();
             if accepted & !self.device.features() != 0 || accepted & F_VERSION_1 == 0 {
                 value &= !STATUS_FEATURES_OK;
@@ -283,11 +328,33 @@ impl VirtioCore {
                 );
             }
         }
-        if value & STATUS_DRIVER_OK != 0 && value & STATUS_FEATURES_OK == 0 {
-            throw_unsup_format!("{}: DRIVER_OK set without FEATURES_OK", self.label);
+        let mut steps = Vec::new();
+        if value & old == old {
+            let mut now = old;
+            for bit in [STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_FEATURES_OK, STATUS_DRIVER_OK] {
+                if value & bit != 0 && now & bit == 0 {
+                    now |= bit;
+                    steps.push(now);
+                }
+            }
+            if now != value {
+                steps.push(value);
+            }
+        } else {
+            steps.push(value);
         }
-        self.status = value;
+        for step in steps {
+            apply(&mut self.registers, step);
+            self.check()?;
+        }
         interp_ok(())
+    }
+
+    /// The driver reset the device through `virtio-device`: the device and
+    /// its pending work go too.
+    pub fn reset(&mut self) {
+        self.device.reset();
+        self.due.fill(None);
     }
 
     /// The driver notified queue `index`. Returns whether the device used
@@ -300,9 +367,8 @@ impl VirtioCore {
         if self.delay == 0 {
             return self.act(this, index);
         }
-        if let Some(queue) = self.queues.get_mut(index) {
-            let due = this.machine.time_now().saturating_add(self.delay);
-            queue.due.get_or_insert(due);
+        if let Some(due) = self.due.get_mut(index) {
+            due.get_or_insert(this.machine.time_now().saturating_add(self.delay));
         }
         interp_ok(false)
     }
@@ -310,24 +376,46 @@ impl VirtioCore {
     /// The device uses the buffers available in queue `index`. Returns
     /// whether it used some and the driver wants to hear of it.
     fn act<'tcx>(&mut self, this: &mut MiriInterpCx<'tcx>, index: usize) -> InterpResult<'tcx, bool> {
-        let driver_ok = self.status & STATUS_DRIVER_OK != 0;
-        let Some(queue) = self.queues.get_mut(index) else {
+        let config = &mut self.registers.config;
+        let driver_ok = config.device_status & STATUS_DRIVER_OK != 0;
+        let event_idx = config.driver_features & F_EVENT_IDX != 0;
+        let indirect = config.driver_features & F_INDIRECT_DESC != 0;
+        let Some(slot) = config.queues.get_mut(index) else {
             return interp_ok(false);
         };
-        if !driver_ok || !queue.ready {
+        if !driver_ok || !slot.ready() {
             return interp_ok(false);
         }
-        queue.indirect = self.driver_features & F_INDIRECT_DESC != 0;
-        self.device.notify(this, index, queue)?;
-        interp_ok(
-            std::mem::take(&mut queue.used_some)
-                && read_u16(this, queue.driver)? & AVAIL_F_NO_INTERRUPT == 0,
-        )
+        let max = slot.max_size();
+        let ring = std::mem::replace(slot, virtio_queue::Queue::new(max).unwrap());
+        let mut queue = Queue::new(ring, indirect);
+        let result = self.device.notify(this, index, &mut queue).report_err();
+        let used = queue.used_some;
+        let mut ring = queue.ring;
+        if let Err(error) = result {
+            self.registers.config.queues[index] = ring;
+            return Err(error).into();
+        }
+        let wants = if !used {
+            false
+        } else if event_idx {
+            let guest = Guest::new(this);
+            let wants = ring.needs_notification(&guest);
+            guest.finish()?;
+            match wants {
+                Ok(wants) => wants,
+                Err(error) => throw_unsup_format!("{}: the used event: {error}", self.label),
+            }
+        } else {
+            read_u16(this, ring.avail_ring())? & AVAIL_F_NO_INTERRUPT == 0
+        };
+        self.registers.config.queues[index] = ring;
+        interp_ok(wants)
     }
 
     /// The time at which the device next acts by itself.
     pub fn next_event(&self) -> Option<u64> {
-        self.queues.iter().filter_map(|queue| queue.due).min()
+        self.due.iter().flatten().copied().min()
     }
 
     /// Lets the device act on the queues whose time has come, and returns
@@ -338,9 +426,9 @@ impl VirtioCore {
         now: u64,
     ) -> InterpResult<'tcx, Vec<usize>> {
         let mut raised = Vec::new();
-        for index in 0..self.queues.len() {
-            if self.queues[index].due.is_some_and(|due| due <= now) {
-                self.queues[index].due = None;
+        for index in 0..self.due.len() {
+            if self.due[index].is_some_and(|due| due <= now) {
+                self.due[index] = None;
                 if self.act(this, index)? {
                     raised.push(index);
                 }
