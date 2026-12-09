@@ -1,0 +1,17 @@
+error: unsupported operation: virtio-pci: the driver wrote its features with the status 0xf; the device library takes them only after DRIVER and before FEATURES_OK
+  --> tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + bar + offset), size, value) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: utils::bar_write
+               at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/virtio-pci-features-after-features-ok.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

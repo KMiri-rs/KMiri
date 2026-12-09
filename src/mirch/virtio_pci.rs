@@ -2,7 +2,10 @@
 //! QEMU's `virtio-*-pci` devices with `disable-legacy=on` have it
 //! (`hw/virtio/virtio-pci.c`), for the devices in `virtio_blk.rs` and
 //! `virtio_rng.rs`. The queues, the handshake and what the device does with
-//! the buffers are in `virtio.rs`.
+//! the buffers are in `virtio.rs`: the state behind the common configuration
+//! registers is rust-vmm's `virtio-device` (`VirtioConfig` and its
+//! `VirtioDevice` state machine), as for the MMIO transport, and only the
+//! register layout is here. `virtio-device` has no PCI layout.
 //!
 //! The function has the IDs QEMU gives it (vendor 0x1af4, device 0x1040 plus
 //! the virtio device ID, subsystem vendor 0x1af4 and subsystem 0x1100,
@@ -18,18 +21,23 @@
 //!
 //! The common configuration registers are decoded by their offset, as QEMU
 //! does: the size of the access is not looked at, and a register that does
-//! not exist reads 0. The registers behave as in QEMU's `virtio_pci_common_read`
-//! and `virtio_pci_common_write`:
+//! not exist reads 0. Each register is the field of the same name that
+//! `virtio-device` keeps, and a write goes through the same checks as the
+//! MMIO register of the same field (`VirtioMmioDevice::write`): what they
+//! ignore is reported (`rvmm_log.rs`). So:
 //!
-//! - `num_queues` is the number of the highest queue with a size, plus one.
-//! - The size, the three addresses and the MSI-X vector of the selected queue
-//!   are kept apart from the queue until the driver writes 1 to `queue_enable`;
-//!   any other value is an error that QEMU reports with `virtio_error`, which
-//!   KMiri reports as unsupported.
-//! - A queue size must be a power of two and at most the device's maximum; QEMU
-//!   takes any size up to 1024, and KMiri reports the others as unsupported.
-//! - A write of 0 to the status resets the device.
-//! - Reading the ISR status returns it and clears it.
+//! - The driver features are taken only while `DRIVER` is set and
+//!   `FEATURES_OK` is not; QEMU ignores them after `FEATURES_OK`.
+//! - The size and the three addresses of the selected queue are taken only
+//!   after `FEATURES_OK` and before `DRIVER_OK`, and a queue size must be a
+//!   power of two and at most the device's maximum (QEMU takes any size up to
+//!   1024). The driver writes 1 to `queue_enable` to enable the queue; any
+//!   other value is an error that QEMU reports with `virtio_error`, which KMiri
+//!   reports as unsupported. Selecting a queue that does not exist and setting
+//!   it up is reported.
+//! - The status goes as on the MMIO transport (`VirtioCore::write_status`); a
+//!   write of 0 resets the device.
+//! - Reading the ISR status returns the interrupt status and clears it.
 //!
 //! After the device uses buffers the transport sets the queue interrupt bit
 //! of the ISR status, and with MSI-X enabled raises the vector the driver set
@@ -52,7 +60,15 @@ use super::msix::{Msi, Msix};
 use super::pci::{BarKind, BarSpec, PciCapability, PciFunction, PciIds};
 use serde::Deserialize;
 
-use super::virtio::{Queue, VirtioCore, VirtioDevice};
+use std::sync::atomic::Ordering;
+
+use virtio_device::{VirtioDevice as _, WithDriverSelect};
+use virtio_queue::QueueT;
+
+use super::virtio::{
+    STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FAILED, STATUS_FEATURES_OK,
+    VirtioCore, VirtioDevice,
+};
 use crate::*;
 
 const BAR_MSIX: u8 = 1;
@@ -73,7 +89,6 @@ const CAP_ISR: u8 = 3;
 const CAP_DEVICE: u8 = 4;
 const CAP_PCI: u8 = 5;
 
-const ISR_QUEUE: u8 = 1;
 /// The value of a vector register that means no vector.
 const NO_VECTOR: u16 = 0xffff;
 
@@ -118,23 +133,9 @@ fn default_vectors() -> usize {
 /// The most vectors the table fits: it must end before the pending bit array.
 pub const MAX_VECTORS: usize = 128;
 
-/// What the driver has written for a queue and has not yet enabled.
-#[derive(Clone, Default)]
-struct Staged {
-    size: u32,
-    desc: u64,
-    driver: u64,
-    device: u64,
-}
-
 pub struct VirtioPci {
     class: u32,
     core: VirtioCore,
-    device_features_sel: u32,
-    driver_features_sel: u32,
-    queue_sel: u16,
-    staged: Vec<Staged>,
-    isr: u8,
     msix: Msix,
     config_vector: u16,
     queue_vectors: Vec<u16>,
@@ -143,33 +144,20 @@ pub struct VirtioPci {
 impl VirtioPci {
     pub fn new(class: u32, delay: u64, vectors: usize, device: Box<dyn VirtioDevice>) -> Self {
         let core = VirtioCore::new("virtio-pci".to_string(), delay, device);
-        let staged = Self::fresh(&core);
-        let queue_vectors = vec![NO_VECTOR; staged.len()];
+        let queue_vectors = vec![NO_VECTOR; core.registers.config.queues.len()];
         VirtioPci {
             class,
             core,
-            device_features_sel: 0,
-            driver_features_sel: 0,
-            queue_sel: 0,
-            staged,
-            isr: 0,
             msix: Msix::new(BAR_MSIX, vectors),
             config_vector: NO_VECTOR,
             queue_vectors,
         }
     }
 
-    fn fresh(core: &VirtioCore) -> Vec<Staged> {
-        core.queues.iter().map(|queue| Staged { size: queue.max, ..Staged::default() }).collect()
-    }
-
+    /// The driver wrote 0 to the status.
     fn reset(&mut self) {
+        self.core.registers.ack_device_status(0);
         self.core.reset();
-        self.staged = Self::fresh(&self.core);
-        self.device_features_sel = 0;
-        self.driver_features_sel = 0;
-        self.queue_sel = 0;
-        self.isr = 0;
         self.config_vector = NO_VECTOR;
         self.queue_vectors.fill(NO_VECTOR);
         self.msix.reset();
@@ -179,7 +167,7 @@ impl VirtioPci {
     /// ISR status gets its bit, and with MSI-X enabled the queue's vector,
     /// if it has one, is raised.
     fn interrupt<'tcx>(&mut self, queue: usize, bus_master: bool) -> InterpResult<'tcx> {
-        self.isr |= ISR_QUEUE;
+        self.core.set_used_buffer();
         let vector = self.queue_vectors[queue];
         if self.msix.enabled() && vector != NO_VECTOR {
             self.msix.notify(usize::from(vector), bus_master)?;
@@ -187,60 +175,82 @@ impl VirtioPci {
         interp_ok(())
     }
 
-    fn selected(&self) -> Option<(&Queue, &Staged)> {
-        let index = usize::from(self.queue_sel);
-        self.core.queues.get(index).zip(self.staged.get(index))
-    }
-
     fn common_read(&self, offset: u64) -> u64 {
-        let features = self.core.device().features();
-        let sized = self.core.queues.iter().rposition(|queue| queue.max != 0);
+        let registers = &self.core.registers;
+        let page = |features: u64, select: u32| match select {
+            0 => features & 0xffff_ffff,
+            1 => features >> 32,
+            _ => 0,
+        };
+        let queue = registers.selected_queue();
         match offset {
-            0x00 => u64::from(self.device_features_sel),
-            0x04 => match self.device_features_sel {
-                0 => features & 0xffff_ffff,
-                1 => features >> 32,
-                _ => 0,
-            },
-            0x08 => u64::from(self.driver_features_sel),
-            0x0c => match self.driver_features_sel {
-                0 => self.core.driver_features & 0xffff_ffff,
-                1 => self.core.driver_features >> 32,
-                _ => 0,
-            },
+            0x00 => u64::from(registers.device_features_select()),
+            0x04 => page(registers.device_features(), registers.device_features_select()),
+            0x08 => u64::from(registers.driver_features_select()),
+            0x0c => page(registers.driver_features(), registers.driver_features_select()),
             0x10 => u64::from(self.config_vector),
-            0x12 => sized.map_or(0, |last| last as u64 + 1),
-            0x14 => u64::from(self.core.status),
-            // The configuration never changes.
-            0x15 => 0,
-            0x16 => u64::from(self.queue_sel),
-            0x18 => self.selected().map_or(0, |(_, staged)| u64::from(staged.size)),
-            0x1a => self.queue_vectors.get(usize::from(self.queue_sel)).map_or(u64::from(NO_VECTOR), |&vector| u64::from(vector)),
-            0x1c => self.selected().map_or(0, |(queue, _)| u64::from(queue.ready)),
-            0x1e => u64::from(self.queue_sel),
-            0x20 => self.selected().map_or(0, |(_, s)| s.desc & 0xffff_ffff),
-            0x24 => self.selected().map_or(0, |(_, s)| s.desc >> 32),
-            0x28 => self.selected().map_or(0, |(_, s)| s.driver & 0xffff_ffff),
-            0x2c => self.selected().map_or(0, |(_, s)| s.driver >> 32),
-            0x30 => self.selected().map_or(0, |(_, s)| s.device & 0xffff_ffff),
-            0x34 => self.selected().map_or(0, |(_, s)| s.device >> 32),
+            0x12 => u64::from(registers.num_queues()),
+            0x14 => u64::from(registers.device_status()),
+            0x15 => u64::from(registers.config_generation()),
+            0x16 => u64::from(registers.queue_select()),
+            0x18 => queue.map_or(0, |q| u64::from(q.size())),
+            0x1a => self
+                .queue_vectors
+                .get(usize::from(registers.queue_select()))
+                .map_or(u64::from(NO_VECTOR), |&vector| u64::from(vector)),
+            0x1c => queue.map_or(0, |q| u64::from(q.ready())),
+            0x1e => u64::from(registers.queue_select()),
+            0x20 => queue.map_or(0, |q| q.desc_table() & 0xffff_ffff),
+            0x24 => queue.map_or(0, |q| q.desc_table() >> 32),
+            0x28 => queue.map_or(0, |q| q.avail_ring() & 0xffff_ffff),
+            0x2c => queue.map_or(0, |q| q.avail_ring() >> 32),
+            0x30 => queue.map_or(0, |q| q.used_ring() & 0xffff_ffff),
+            0x34 => queue.map_or(0, |q| q.used_ring() >> 32),
             _ => 0,
         }
     }
 
+    /// Sets up the selected queue with `f`, under the conditions the MMIO
+    /// layout of `virtio-device` checks (`update_queue_field`): after
+    /// `FEATURES_OK`, before `DRIVER_OK`, for a queue that exists.
+    fn update_queue<'tcx>(
+        &mut self,
+        what: &str,
+        f: impl FnOnce(&mut virtio_queue::Queue),
+    ) -> InterpResult<'tcx> {
+        let registers = &mut self.core.registers;
+        if !registers.check_device_status(STATUS_FEATURES_OK, STATUS_DRIVER_OK | STATUS_FAILED) {
+            throw_unsup_format!(
+                "virtio-pci: the driver set {what} of a queue with the status {:#x}; the device library takes it only after FEATURES_OK and before DRIVER_OK",
+                registers.device_status()
+            );
+        }
+        let select = registers.queue_select();
+        let Some(queue) = registers.selected_queue_mut() else {
+            throw_unsup_format!("virtio-pci: the driver set {what} of queue {select}, which does not exist");
+        };
+        f(queue);
+        self.core.check()
+    }
+
     fn common_write<'tcx>(&mut self, offset: u64, value: u64) -> InterpResult<'tcx> {
-        let low = |field: &mut u64| *field = *field & !0xffff_ffff | (value & 0xffff_ffff);
-        let high = |field: &mut u64| *field = *field & 0xffff_ffff | (value & 0xffff_ffff) << 32;
-        let index = usize::from(self.queue_sel);
+        let low = Some(value as u32);
+        let high = low;
+        let index = usize::from(self.core.registers.queue_select());
         match offset {
-            0x00 => self.device_features_sel = value as u32,
-            0x08 => self.driver_features_sel = value as u32,
-            // As QEMU's `virtio_set_features`, ignore a write after FEATURES_OK.
-            0x0c if self.core.status & 8 == 0 => match self.driver_features_sel {
-                0 => self.core.driver_features = self.core.driver_features & !0xffff_ffff | (value & 0xffff_ffff),
-                1 => self.core.driver_features = self.core.driver_features & 0xffff_ffff | (value & 0xffff_ffff) << 32,
-                _ => {}
-            },
+            0x00 => self.core.registers.set_device_features_select(value as u32),
+            0x08 => self.core.registers.set_driver_features_select(value as u32),
+            0x0c => {
+                let registers = &mut self.core.registers;
+                if !registers.check_device_status(STATUS_DRIVER, STATUS_FEATURES_OK | STATUS_FAILED) {
+                    throw_unsup_format!(
+                        "virtio-pci: the driver wrote its features with the status {:#x}; the device library takes them only after DRIVER and before FEATURES_OK",
+                        registers.device_status()
+                    );
+                }
+                let select = registers.driver_features_select();
+                registers.set_driver_features(select, value as u32);
+            }
             // A vector that the function does not have becomes `NO_VECTOR`.
             0x10 | 0x1a => {
                 let vector = match value as u16 {
@@ -257,47 +267,29 @@ impl VirtioPci {
                 if value & 0xff == 0 {
                     self.reset();
                 } else {
-                    self.core.set_status(value as u32 & 0xff)?;
+                    self.core.write_status(value as u8, |registers, step| {
+                        registers.ack_device_status(step)
+                    })?;
                 },
-            0x16 => self.queue_sel = value as u16,
-            0x18 =>
-                if let Some((queue, _)) = self.selected() {
-                    let value = value as u32 & 0xffff;
-                    if value == 0 || value > queue.max || !value.is_power_of_two() {
-                        throw_unsup_format!(
-                            "virtio-pci: queue size {value} (at most {})",
-                            queue.max
-                        );
-                    }
-                    self.staged[index].size = value;
-                },
-            0x1c =>
-                if index < self.core.queues.len() {
-                    if value as u16 != 1 {
-                        throw_unsup_format!(
-                            "virtio-pci: a write of {:#x} to queue_enable; QEMU reports it as a device error",
-                            value as u16
-                        );
-                    }
-                    let staged = self.staged[index].clone();
-                    let queue = &mut self.core.queues[index];
-                    queue.num = staged.size;
-                    queue.desc = staged.desc;
-                    queue.driver = staged.driver;
-                    queue.device = staged.device;
-                    queue.ready = true;
-                },
-            0x20 | 0x24 | 0x28 | 0x2c | 0x30 | 0x34 =>
-                if let Some(staged) = self.staged.get_mut(index) {
-                    let field = match offset & !4 {
-                        0x20 => &mut staged.desc,
-                        0x28 => &mut staged.driver,
-                        _ => &mut staged.device,
-                    };
-                    if offset & 4 == 0 { low(field) } else { high(field) }
-                },
+            0x16 => self.core.registers.set_queue_select(value as u16),
+            0x18 => self.update_queue("the size", |queue| queue.set_size(value as u16))?,
+            0x1c => {
+                if value as u16 != 1 {
+                    throw_unsup_format!(
+                        "virtio-pci: a write of {:#x} to queue_enable; QEMU reports it as a device error",
+                        value as u16
+                    );
+                }
+                self.update_queue("the readiness", |queue| queue.set_ready(true))?;
+            }
+            0x20 => self.update_queue("the descriptor table", |q| q.set_desc_table_address(low, None))?,
+            0x24 => self.update_queue("the descriptor table", |q| q.set_desc_table_address(None, high))?,
+            0x28 => self.update_queue("the driver area", |q| q.set_avail_ring_address(low, None))?,
+            0x2c => self.update_queue("the driver area", |q| q.set_avail_ring_address(None, high))?,
+            0x30 => self.update_queue("the device area", |q| q.set_used_ring_address(low, None))?,
+            0x34 => self.update_queue("the device area", |q| q.set_used_ring_address(None, high))?,
             0x3a =>
-                if value as u16 == 1 && index < self.core.queues.len() {
+                if value as u16 == 1 && index < self.queue_vectors.len() {
                     throw_unsup_format!("virtio-pci: a queue reset, which KMiri does not model");
                 },
             // The read-only registers, and the ones QEMU ignores.
@@ -330,12 +322,21 @@ impl VirtioPci {
                 self.common_write(within, value)?;
                 interp_ok(0)
             }
-            (ISR_OFFSET, None) => interp_ok(u64::from(std::mem::take(&mut self.isr))),
-            (DEVICE_OFFSET, None) => interp_ok(self.core.device().read_config(within, size)),
+            (ISR_OFFSET, None) => interp_ok(u64::from(
+                self.core.registers.config.interrupt_status.swap(0, Ordering::SeqCst),
+            )),
+            (DEVICE_OFFSET, None) => {
+                let mut data = vec![0u8; size as usize];
+                self.core.registers.read_config(within as usize, &mut data);
+                self.core.check()?;
+                let mut bytes = [0u8; 8];
+                bytes[..data.len()].copy_from_slice(&data);
+                interp_ok(u64::from_le_bytes(bytes))
+            }
             (NOTIFY_OFFSET, None) => interp_ok(0),
             (NOTIFY_OFFSET, Some(_)) => {
                 let queue = (within / u64::from(NOTIFY_MULTIPLIER)) as usize;
-                if queue < self.core.queues.len() && self.core.status & 4 != 0 && !bus_master {
+                if queue < self.queue_vectors.len() && self.core.status() & STATUS_DRIVER_OK != 0 && !bus_master {
                     throw_unsup_format!(
                         "virtio-pci: the device would use DMA with the bus master bit of its command register clear, which KMiri does not model"
                     );
