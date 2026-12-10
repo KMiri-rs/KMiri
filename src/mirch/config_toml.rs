@@ -193,6 +193,53 @@ pub enum IrqUnit {
     Statement,
 }
 
+/// How a `[[irq.inject]]` entry acts at its program point.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IrqInjectMode {
+    /// Raise the vector at the point.
+    #[default]
+    Raise,
+    /// Hold back the interrupts of the vector that the machine raises (an
+    /// IPI, a device interrupt) until the point is reached, then deliver them
+    /// there; after `max_hold_steps` steps of holding, deliver them anyway.
+    Hold,
+}
+
+/// One program point at which an interrupt is delivered: before statement
+/// `statement` (the terminator if it equals the statement count) of basic
+/// block `block` of a function whose name contains `function`, the
+/// `occurrence`-th time a CPU reaches that point with interrupts enabled and
+/// outside any handler, and only while a function whose name contains
+/// `within`, if given, is on the stack.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IrqInjectToml {
+    /// The vector. Defaults to the timer vector (`kern_miri_set_timer_vector`).
+    #[serde(default)]
+    pub vector: Option<u8>,
+    pub function: String,
+    #[serde(default)]
+    pub within: Option<String>,
+    pub block: u32,
+    #[serde(default)]
+    pub statement: usize,
+    #[serde(default = "default_occurrence")]
+    pub occurrence: u64,
+    #[serde(default)]
+    pub mode: IrqInjectMode,
+    #[serde(default = "default_max_hold_steps")]
+    pub max_hold_steps: u64,
+}
+
+fn default_occurrence() -> u64 {
+    1
+}
+
+fn default_max_hold_steps() -> u64 {
+    1_000_000
+}
+
 /// Configuration for deterministic and randomized interrupt injection.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -211,6 +258,12 @@ pub struct IrqConfigToml {
     /// timer vector.
     random_vectors: Vec<u8>,
     random_seed: u64,
+    /// Interrupts delivered at program points.
+    inject: Vec<IrqInjectToml>,
+    /// Print every program point reached in a function whose name contains
+    /// one of these strings, once per point and interrupt state, for choosing
+    /// `[[irq.inject]]` points.
+    list_points: Vec<String>,
     trace: bool,
 }
 
@@ -225,6 +278,8 @@ impl Default for IrqConfigToml {
             random_injection_rate: 0.0,
             random_vectors: Vec::new(),
             random_seed: 0,
+            inject: Vec::new(),
+            list_points: Vec::new(),
             trace: false,
         }
     }
@@ -261,6 +316,14 @@ impl IrqConfigToml {
 
     pub fn random_vectors(&self) -> &[u8] {
         &self.random_vectors
+    }
+
+    pub fn inject(&self) -> &[IrqInjectToml] {
+        &self.inject
+    }
+
+    pub fn list_points(&self) -> &[String] {
+        &self.list_points
     }
 
     pub fn trace(&self) -> bool {
@@ -302,9 +365,23 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
-        if !config.irq.enabled && !config.irq.random_vectors.is_empty() {
+        for (i, inject) in config.irq.inject.iter().enumerate() {
+            if inject.function.is_empty()
+                || inject.within.as_ref().is_some_and(|w| w.is_empty())
+                || inject.occurrence == 0
+                || (inject.mode == IrqInjectMode::Hold && inject.vector.is_none())
+            {
+                return Err(format!(
+                    "invalid `[[irq.inject]]` #{i} in `{}`: `function` and `within` must not be empty, `occurrence` counts from 1, and `mode = \"hold\"` needs a `vector`",
+                    path.display()
+                ));
+            }
+        }
+        if !config.irq.enabled
+            && (!config.irq.inject.is_empty() || !config.irq.random_vectors.is_empty())
+        {
             return Err(format!(
-                "invalid `[irq]` in `{}`: `random_vectors` needs `enabled = true`",
+                "invalid `[irq]` in `{}`: `inject` and `random_vectors` need `enabled = true`",
                 path.display()
             ));
         }

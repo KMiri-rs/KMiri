@@ -1,0 +1,4 @@
+KMiri IRQ: action=hold-started inject=0 vector=50 global_block_count=550
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=hold vector=50 source=Test fn=hold_point block=0 statement=0 occurrence=1 global_block_count=565
+KMiri IRQ: action=hold-started inject=1 vector=51 global_block_count=606
+KMiri IRQ: action=hold-expired inject=1 vector=51 steps=50 global_block_count=613

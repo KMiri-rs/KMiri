@@ -1,0 +1,1 @@
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise vector=40 source=Injected fn=eligible_probe block=0 statement=0 occurrence=2 global_block_count=588

@@ -1,0 +1,12 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[irq]
+enabled = true
+
+# The second time `eligible_probe` is entered with interrupts enabled.
+[[irq.inject]]
+function = "eligible_probe"
+within = "main"
+block = 0
+occurrence = 2

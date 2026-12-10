@@ -409,21 +409,26 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         // `unit = "statement"`, both happen after every step, except that the
         // step that returns from a handler is not one of the interrupted code
         // and queues nothing: otherwise an interrupt every step would come back
-        // before the interrupted code takes a step. The interrupted frame stays
-        // where it is, so the handler returns to the step that was next.
+        // before the interrupted code takes a step. An interrupt that an
+        // `[[irq.inject]]` entry delivers at a program point is delivered there
+        // whatever the unit. The interrupted frame stays where it is, so the
+        // handler returns to the step that was next.
         let statement_unit = ecx.machine.irq_config.unit() == crate::mirch::IrqUnit::Statement;
         if statement_unit && ecx.machine.irq_config.enabled() && returned.is_none() {
             ecx.machine.tick_irq_timers();
         }
+        let at_point = crate::mirch::irq_point_reached(ecx, cpu, returned.is_some());
         let top_loc = ecx.active_thread_stack().last().and_then(|frame| frame.current_loc().left());
-        let pending = if (blocks_executed != 0 || statement_unit)
+        let pending = if at_point.is_some() {
+            at_point
+        } else if (blocks_executed != 0 || statement_unit)
             && ecx.machine.irq_config.enabled()
             && !ecx.machine.cpu_in_irq(cpu)
             && ecx.machine.irq_cpus[cpu].enabled
-            && ecx.machine.irq_pending(cpu)
+            && ecx.machine.irq_deliverable(cpu)
             && top_loc.is_some()
         {
-            ecx.machine.take_irq(cpu)
+            ecx.machine.take_deliverable_irq(cpu)
         } else {
             None
         };
