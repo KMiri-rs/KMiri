@@ -179,6 +179,20 @@ impl SmpConfigToml {
     }
 }
 
+/// What the injection counters of `[irq]` (`tick_interval_basic_blocks`,
+/// `inject_at_basic_blocks`, `random_injection_rate`) count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IrqUnit {
+    /// Executed basic blocks: an injected interrupt arrives at the start of a
+    /// basic block.
+    #[default]
+    BasicBlock,
+    /// Executed MIR statements and terminators: an injected interrupt arrives
+    /// before any statement or terminator, also in the middle of a basic block.
+    Statement,
+}
+
 /// Configuration for deterministic and randomized interrupt injection.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -188,9 +202,14 @@ pub struct IrqConfigToml {
     /// reset with them masked, as CPUs started by `kern_miri_start_cpu`
     /// already do; `true` keeps the earlier behaviour.
     enabled_at_start: bool,
+    /// What the three injection counters below count.
+    unit: IrqUnit,
     tick_interval_basic_blocks: u64,
     inject_at_basic_blocks: Vec<u64>,
     random_injection_rate: f64,
+    /// The vectors a random injection picks from, uniformly. Empty means the
+    /// timer vector.
+    random_vectors: Vec<u8>,
     random_seed: u64,
     trace: bool,
 }
@@ -200,9 +219,11 @@ impl Default for IrqConfigToml {
         Self {
             enabled: false,
             enabled_at_start: true,
+            unit: IrqUnit::BasicBlock,
             tick_interval_basic_blocks: 0,
             inject_at_basic_blocks: Vec::new(),
             random_injection_rate: 0.0,
+            random_vectors: Vec::new(),
             random_seed: 0,
             trace: false,
         }
@@ -232,6 +253,14 @@ impl IrqConfigToml {
 
     pub fn random_seed(&self) -> u64 {
         self.random_seed
+    }
+
+    pub fn unit(&self) -> IrqUnit {
+        self.unit
+    }
+
+    pub fn random_vectors(&self) -> &[u8] {
+        &self.random_vectors
     }
 
     pub fn trace(&self) -> bool {
@@ -270,6 +299,12 @@ impl KMiriConfigToml {
         if !rate.is_finite() || !(0.0..=1.0).contains(&rate) {
             return Err(format!(
                 "invalid `[irq].random_injection_rate` in `{}`: expected a value in 0.0..=1.0",
+                path.display()
+            ));
+        }
+        if !config.irq.enabled && !config.irq.random_vectors.is_empty() {
+            return Err(format!(
+                "invalid `[irq]` in `{}`: `random_vectors` needs `enabled = true`",
                 path.display()
             ));
         }

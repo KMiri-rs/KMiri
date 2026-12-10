@@ -207,7 +207,7 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                         .irq_config
                         .inject_at_basic_blocks()
                         .iter()
-                        .any(|&b| b > ecx.machine.basic_block_count));
+                        .any(|&b| b > ecx.machine.irq_count()));
             if timer_can_fire {
                 let idx = ecx.machine.irq_rng.random_range(0..halted.len());
                 let cpu = halted[idx];
@@ -388,7 +388,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
 
         let blocks_executed = ecx.machine.basic_block_count - basic_blocks_before;
-        if let Some(active) = ecx.machine.finish_irq_if_returned(thread, cpu)
+        ecx.machine.step_count += 1;
+        let returned = ecx.machine.finish_irq_if_returned(thread, cpu);
+        if let Some(active) = &returned
             && ecx.machine.irq_config.trace()
         {
             eprintln!(
@@ -401,19 +403,33 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             );
         }
 
-        // `before_terminator` queues timer events before the terminator executes.
-        // Dispatch only after `step` completed, so the interrupted MIR frame is at
-        // a stable block boundary and the handler returns to its successor block.
-        let top_frame = ecx.active_thread_stack().last();
-        if blocks_executed != 0
+        // With `unit = "basic_block"`, `before_terminator` queues timer events
+        // before the terminator executes, and pending interrupts are delivered
+        // after a step that executed a terminator, at the start of a block. With
+        // `unit = "statement"`, both happen after every step, except that the
+        // step that returns from a handler is not one of the interrupted code
+        // and queues nothing: otherwise an interrupt every step would come back
+        // before the interrupted code takes a step. The interrupted frame stays
+        // where it is, so the handler returns to the step that was next.
+        let statement_unit = ecx.machine.irq_config.unit() == crate::mirch::IrqUnit::Statement;
+        if statement_unit && ecx.machine.irq_config.enabled() && returned.is_none() {
+            ecx.machine.tick_irq_timers();
+        }
+        let top_loc = ecx.active_thread_stack().last().and_then(|frame| frame.current_loc().left());
+        let pending = if (blocks_executed != 0 || statement_unit)
             && ecx.machine.irq_config.enabled()
             && !ecx.machine.cpu_in_irq(cpu)
             && ecx.machine.irq_cpus[cpu].enabled
             && ecx.machine.irq_pending(cpu)
-            && let Some(frame) = top_frame
-            && let Some(loc) = frame.current_loc().left()
+            && top_loc.is_some()
         {
-            let pending = ecx.machine.take_irq(cpu).unwrap();
+            ecx.machine.take_irq(cpu)
+        } else {
+            None
+        };
+        if let Some(pending) = pending
+            && let Some(loc) = top_loc
+        {
             if let Some(clock) = pending.clock {
                 ecx.acquire_clock(&clock)?;
             }
@@ -436,10 +452,15 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             ecx.machine.irq_cpus[cpu].enabled = false;
             if ecx.machine.irq_config.trace() {
                 eprintln!(
-                    "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=delivered vector={vector} source={source:?} global_block_count={} return_block={} pending={} IF=0",
+                    "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=delivered vector={vector} source={source:?} global_block_count={} return_block={}{} pending={} IF=0",
                     ecx.machine.threads.active_thread(),
                     ecx.machine.basic_block_count,
                     return_block.index(),
+                    if loc.statement_index != 0 {
+                        format!(" statement={}", loc.statement_index)
+                    } else {
+                        String::new()
+                    },
                     ecx.machine.irq_cpus[cpu].pending.len(),
                 );
             }
@@ -448,11 +469,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ExternAbi::Rust,
                 &[ImmTy::from_uint(vector, ecx.machine.layouts.u8)],
                 None,
+                // Unused: `irq_resume` makes the return resume the interrupted
+                // frame where it stopped (`after_stack_pop`).
                 ReturnContinuation::Goto {
                     ret: Some(return_block),
                     unwind: mir::UnwindAction::Continue,
                 },
             )?;
+            ecx.frame_mut().extra.irq_resume = true;
         }
 
         interp_ok(())
