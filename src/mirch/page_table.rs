@@ -63,6 +63,15 @@ pub unsafe fn init_boot_pt() -> PageTable {
     page_table
 }
 
+/// Why an access through the page table faults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageFaultCause {
+    /// An entry on the way is not present.
+    NotPresent,
+    /// The access writes, and an entry on the way is read-only.
+    ReadOnly,
+}
+
 /// Page table abstraction supported by Mirch.
 ///
 /// Mirch implements a classic 4-level page table structure with the following characteristics:
@@ -159,6 +168,40 @@ impl PageTable {
             log!("    page_offset=0x{page_offset:x} paddr=0x{paddr:x}");
         }
         Some(paddr)
+    }
+
+    /// Translates `vaddr` for an access by the kernel, as the CPU does: every
+    /// level's entry must be present, and for a write also writable (x86-64
+    /// with `CR0.WP` set, which makes the kernel obey read-only mappings too).
+    /// A present level-3 or level-2 entry with the page-size bit maps a huge
+    /// page; at level 1 that bit is the PAT bit. Returns the physical address,
+    /// or why the access faults.
+    ///
+    /// Unlike [`Self::page_walk`], which keeps its looser rules for the
+    /// accesses that have always used it, this is the translation of the
+    /// accesses that may fault (see `mirch::first_page_fault`).
+    pub fn translate(&self, vaddr: usize, write: bool) -> Result<usize, PageFaultCause> {
+        const WRITABLE_BIT_MASK: usize = 1 << 1;
+        const PTE_MASK: usize = 0xF_FFFF_FFFF_F000;
+        let mut table = self.root_paddr;
+        let mut level = NR_LEVELS;
+        loop {
+            let pte_paddr = table + Self::pte_index(vaddr, level) * PTE_SIZE;
+            let pte = unsafe { *(super::paddr_to_mem(pte_paddr) as *const usize) };
+            if pte & Self::PRESENT_BIT_MASK == 0 {
+                return Err(PageFaultCause::NotPresent);
+            }
+            if write && pte & WRITABLE_BIT_MASK == 0 {
+                return Err(PageFaultCause::ReadOnly);
+            }
+            let leaf = level == 1 || (level <= 3 && pte & Self::HUGE_BIT_MASK != 0);
+            if leaf {
+                let page_mask = (super::page_size() << ((level - 1) * Self::PTE_INDEX_BITS)) - 1;
+                return Ok((pte & PTE_MASK & !page_mask) + (vaddr & page_mask));
+            }
+            table = pte & PTE_MASK;
+            level -= 1;
+        }
     }
 
     /// Converts a physical address to a virtual address.

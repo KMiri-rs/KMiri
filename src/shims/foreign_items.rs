@@ -1776,6 +1776,55 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let len = ecx.read_target_usize(len)? as usize;
                 mirch::kernel_copy(ecx, dst, src, len)?;
             }
+            // Accesses that may fault, as a CPU instruction may (the kernel's
+            // fallible accesses to memory it may not have mapped yet, such as user
+            // memory): they stop at the first byte that the current page table does
+            // not let them access, and describe that page fault in the two `usize`s
+            // at `fault`: the faulting address, then flags (0 for no fault; else
+            // bit 0, plus bit 1 if the page was present, bit 2 if the access wrote).
+            // They are otherwise `kern_miri_copy`, a byte fill done like it, and the
+            // two atomics above. The kernel handles the fault as it handles the
+            // CPU's and decides whether to try again.
+            "kern_miri_copy_fallible" => {
+                let [dst, src, len, fault] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let dst = ecx.read_pointer(dst)?;
+                let src = ecx.read_pointer(src)?;
+                let len = ecx.read_target_usize(len)? as usize;
+                let fault = ecx.read_pointer(fault)?;
+                let (done, page_fault) = mirch::kernel_copy_fallible(ecx, dst, src, len)?;
+                mirch::write_page_fault(ecx, fault, page_fault)?;
+                ecx.write_scalar(Scalar::from_target_usize(done as u64, ecx), dest)?;
+            }
+            "kern_miri_fill_fallible" => {
+                let [dst, value, len, fault] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let dst = ecx.read_pointer(dst)?;
+                let value = ecx.read_scalar(value)?.to_u8()?;
+                let len = ecx.read_target_usize(len)? as usize;
+                let fault = ecx.read_pointer(fault)?;
+                let (done, page_fault) = mirch::kernel_fill_fallible(ecx, dst, value, len)?;
+                mirch::write_page_fault(ecx, fault, page_fault)?;
+                ecx.write_scalar(Scalar::from_target_usize(done as u64, ecx), dest)?;
+            }
+            "kern_miri_atomic_load_u32_fallible" | "kern_miri_atomic_cmpxchg_u32_fallible" => {
+                let (ptr, cmpxchg, fault) = if link_name.as_str() == "kern_miri_atomic_load_u32_fallible" {
+                    let [ptr, fault] =
+                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                    (ptr, None, fault)
+                } else {
+                    let [ptr, expected, new, fault] =
+                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                    let expected = ecx.read_scalar(expected)?.to_u32()?;
+                    let new = ecx.read_scalar(new)?.to_u32()?;
+                    (ptr, Some((expected, new)), fault)
+                };
+                let ptr = ecx.read_pointer(ptr)?;
+                let fault = ecx.read_pointer(fault)?;
+                let result = mirch::kernel_atomic_u32_fallible(ecx, ptr, cmpxchg)?;
+                mirch::write_page_fault(ecx, fault, result.err())?;
+                ecx.write_scalar(Scalar::from_u32(result.unwrap_or(0)), dest)?;
+            }
 
             // Rust for Linux symbols
             "rust_helper_krealloc_node_align" | "krealloc_node_align" => {
