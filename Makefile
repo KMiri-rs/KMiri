@@ -380,7 +380,7 @@ endef
 
 ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-map-hole-unbacked page-table-realloc segment-zeroed \
                    task-switch-back task-exit-last task-exit-with-runnable \
-                   irq-simulation irq-trap-path irq-rcu-uaf \
+                   irq-simulation irq-trap-path irq-nested-bottom-half irq-rcu-uaf \
                    irq-rcu-uaf-lifo heap-box-drop \
                    heap-vec-raw-uaf heap-vec-raw-uaf-reused heap-vec-double-free \
                    vmspace-activate-irq vmspace-activate-irq-control \
@@ -417,7 +417,7 @@ asterinas-test-all: install install-osdk
 			$(RUN_VMSPACE_ACTIVATE_IRQ_TEST); \
 		elif [ "$${test}" = vmspace-activate-irq-control ]; then \
 			($(RUN_VMSPACE_ACTIVATE_IRQ_CONTROL_TEST)); \
-		elif [ "$${test}" = irq-trap-path ] || [ "$${test}" = irq-simulation ] || [ "$${test}" = task-double-run ]; then \
+		elif [ "$${test}" = irq-trap-path ] || [ "$${test}" = irq-nested-bottom-half ] || [ "$${test}" = irq-simulation ] || [ "$${test}" = task-double-run ]; then \
 			(cd $(PROJ)/tests/$${test} && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/$${test}/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test); \
 		elif [ "$${test}" = smp-ap-tasks ]; then \
 			($(RUN_SMP_AP_TASKS_TEST)); \

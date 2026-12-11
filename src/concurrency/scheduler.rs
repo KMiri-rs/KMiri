@@ -423,7 +423,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             at_point
         } else if (blocks_executed != 0 || statement_unit)
             && ecx.machine.irq_config.enabled()
-            && !ecx.machine.cpu_in_irq(cpu)
             && ecx.machine.irq_cpus[cpu].enabled
             && ecx.machine.irq_deliverable(cpu)
             && top_loc.is_some()
@@ -444,8 +443,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let source = pending.source;
             let entry = ecx.machine.irq_entry.unwrap();
             let return_block = loc.block;
-            ecx.machine.irq_active.insert(
-                ecx.machine.threads.active_thread(),
+            // In a handler that turned interrupts on, the interrupt nests.
+            let depth = ecx.machine.cpu_irq_depth(cpu);
+            ecx.machine.irq_active.entry(ecx.machine.threads.active_thread()).or_default().push(
                 crate::machine::ActiveIrq {
                     event_id,
                     vector,
@@ -457,7 +457,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             ecx.machine.irq_cpus[cpu].enabled = false;
             if ecx.machine.irq_config.trace() {
                 eprintln!(
-                    "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=delivered vector={vector} source={source:?} global_block_count={} return_block={}{} pending={} IF=0",
+                    "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=delivered vector={vector} source={source:?} global_block_count={} return_block={}{} pending={} IF=0{}",
                     ecx.machine.threads.active_thread(),
                     ecx.machine.basic_block_count,
                     return_block.index(),
@@ -467,6 +467,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         String::new()
                     },
                     ecx.machine.irq_cpus[cpu].pending.len(),
+                    if depth != 0 { format!(" nested={depth}") } else { String::new() },
                 );
             }
             ecx.call_function(

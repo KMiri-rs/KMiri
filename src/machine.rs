@@ -559,10 +559,12 @@ pub(crate) struct PendingIrq {
     pub(crate) clock: Option<crate::concurrency::VClock>,
 }
 
-/// The interrupt a context is handling. It belongs to the context, not to the
+/// An interrupt a context is handling. It belongs to the context, not to the
 /// CPU: a kernel may switch to another context inside the handler, and the
 /// interrupted context finishes the handler when it is switched back to,
-/// possibly on another CPU.
+/// possibly on another CPU. A handler that sets the interrupt flag can be
+/// interrupted in turn, as on the hardware, so a context handles a stack of
+/// them (`MiriMachine::irq_active`).
 pub(crate) struct ActiveIrq {
     pub(crate) event_id: u64,
     pub(crate) vector: u8,
@@ -758,9 +760,9 @@ pub struct MiriMachine<'tcx> {
     /// KMiri's optional IRQ model, configured only through `-Zkmiri-toml`.
     pub(crate) irq_config: IrqConfigToml,
     pub(crate) irq_cpus: Vec<CpuIrqState>,
-    /// The interrupt each context is inside the handler of. A CPU is handling
-    /// an interrupt while the context it runs is in this map.
-    pub(crate) irq_active: FxHashMap<ThreadId, ActiveIrq>,
+    /// The interrupts each context is inside the handlers of, outermost first.
+    /// A CPU is handling an interrupt while the context it runs is in this map.
+    pub(crate) irq_active: FxHashMap<ThreadId, Vec<ActiveIrq>>,
     pub(crate) irq_rng: StdRng,
     /// The state of the interrupts at program points (`mirch/irq_points.rs`).
     pub(crate) irq_points: mirch::IrqPoints<'tcx>,
@@ -960,12 +962,18 @@ impl<'tcx> MiriMachine<'tcx> {
     /// Whether CPU `cpu` is inside an interrupt handler: whether the context it
     /// runs is.
     pub(crate) fn cpu_in_irq(&self, cpu: usize) -> bool {
+        self.cpu_irq_depth(cpu) != 0
+    }
+
+    /// How many interrupts the context that CPU `cpu` runs is handling: 0
+    /// outside a handler, 2 or more in a handler that an interrupt arrived in.
+    pub(crate) fn cpu_irq_depth(&self, cpu: usize) -> usize {
         let context = if cpu == self.threads.active_cpu {
             Some(self.threads.active_thread())
         } else {
             self.threads.cpu_thread(cpu)
         };
-        context.is_some_and(|thread| self.irq_active.contains_key(&thread))
+        context.and_then(|thread| self.irq_active.get(&thread)).map_or(0, Vec::len)
     }
 
     /// The machine's virtual time now (`mirch/clock.rs`).
@@ -1093,7 +1101,10 @@ impl<'tcx> MiriMachine<'tcx> {
     /// `cpu` now, if any, and returns its event, vector, and source: the timer
     /// vector, or for a random injection one of `random_vectors` if given.
     pub(crate) fn maybe_queue_timer_irq(&mut self, cpu: usize) -> Option<(u64, u8, IrqSource)> {
-        if !self.irq_config.enabled() || self.cpu_in_irq(cpu) {
+        // A tick while a handler runs with interrupts off is dropped, not kept
+        // pending until the handler returns. A handler that turns interrupts
+        // on can take the tick there (a nested interrupt).
+        if !self.irq_config.enabled() || (self.cpu_in_irq(cpu) && !self.irq_cpus[cpu].enabled) {
             return None;
         }
 
@@ -1157,9 +1168,9 @@ impl<'tcx> MiriMachine<'tcx> {
         }
     }
 
-    /// Ends the interrupt that `thread`, which has just taken a step on CPU
-    /// `cpu`, is handling if its handler has returned (the stack is back at the
-    /// interrupted depth), and returns it.
+    /// Ends the innermost interrupt that `thread`, which has just taken a step
+    /// on CPU `cpu`, is handling if its handler has returned (the stack is back
+    /// at the interrupted depth), and returns it.
     ///
     /// What the return does to the CPU's interrupt flag depends on the
     /// architecture. x86 `iret` restores the flags saved on entry. Elsewhere
@@ -1171,14 +1182,27 @@ impl<'tcx> MiriMachine<'tcx> {
         thread: ThreadId,
         cpu: usize,
     ) -> Option<ActiveIrq> {
-        let active = self.irq_active.get(&thread)?;
+        let stack = self.irq_active.get_mut(&thread)?;
         let thread_ref = self.threads.thread_ref(thread);
         // A context that ended inside the handler never returns from it, but
-        // its CPU leaves the handler all the same.
-        if !thread_ref.is_terminated() && thread_ref.stack_len() > active.stack_depth {
+        // its CPU leaves the handler all the same, and every handler the
+        // context was in.
+        if thread_ref.is_terminated() {
+            let mut stack = self.irq_active.remove(&thread).unwrap();
+            let innermost = stack.pop();
+            let outermost = stack.first().or(innermost.as_ref()).unwrap();
+            if matches!(self.tcx.sess.target.arch, Arch::X86 | Arch::X86_64) {
+                self.irq_cpus[cpu].enabled = outermost.was_enabled;
+            }
+            return innermost;
+        }
+        if thread_ref.stack_len() > stack.last().unwrap().stack_depth {
             return None;
         }
-        let active = self.irq_active.remove(&thread).unwrap();
+        let active = stack.pop().unwrap();
+        if stack.is_empty() {
+            self.irq_active.remove(&thread);
+        }
         if matches!(self.tcx.sess.target.arch, Arch::X86 | Arch::X86_64) {
             self.irq_cpus[cpu].enabled = active.was_enabled;
         }
