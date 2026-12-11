@@ -6,7 +6,8 @@
 //! terminator when `statement` equals the number of statements in the block.
 //! A CPU reaches a point when, after a step, the top frame of the context it
 //! runs is there. The point is *eligible* when the CPU could take an interrupt
-//! there: its interrupt flag is set and it is not inside a handler. The step
+//! there: its interrupt flag is set, which inside a handler means that the
+//! handler turned interrupts on, so that an interrupt there nests. The step
 //! that returns from a handler leaves the interrupted frame where the interrupt
 //! arrived, which is not reaching that point again.
 //!
@@ -193,7 +194,6 @@ pub(crate) fn irq_point_reached<'tcx>(
     let machine = &mut ecx.machine;
     let eligible = machine.irq_config.enabled()
         && machine.irq_entry.is_some()
-        && !machine.cpu_in_irq(cpu)
         && machine.irq_cpus[cpu].enabled;
     let list = machine.irq_points.instance(&machine.irq_config, instance).list;
     if list && machine.irq_points.listed.insert((instance, loc.block, loc.statement_index, eligible)) {

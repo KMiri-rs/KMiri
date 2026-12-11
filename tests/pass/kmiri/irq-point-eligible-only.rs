@@ -1,6 +1,6 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-eligible.toml
 // An `[[irq.inject]]` entry counts only the times its point is reached with
-// interrupts enabled outside a handler.
+// interrupts enabled.
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
