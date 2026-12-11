@@ -114,6 +114,52 @@ pub struct KMiriConfigToml {
     /// region above the kernel image when `total_mem_size` is large enough.
     #[serde(default)]
     memory_map: Vec<MemoryMapEntry>,
+    /// The values the CPU registers have at kernel entry (`mirch/cpu_regs.rs`).
+    #[serde(default)]
+    cpu_reg: Vec<CpuRegToml>,
+}
+
+/// A class of the CPU registers of `mirch/cpu_regs.rs`; its number is the
+/// `kind` argument of `kern_miri_cpu_reg_read`/`kern_miri_cpu_reg_write`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CpuRegKind {
+    /// 0: a model-specific register; the index is its number.
+    Msr,
+    /// 1: control register CR`index` (not CR3).
+    Cr,
+    /// 2: extended control register XCR`index`.
+    Xcr,
+    /// 3: the descriptor table registers: 0/1 the GDTR base/limit, 2/3 the
+    /// IDTR base/limit.
+    Dtr,
+    /// 4: the selectors: 0 ES, 1 CS, 2 SS, 3 DS, 4 FS, 5 GS, 6 TR, 7 LDTR.
+    Sel,
+    /// 5: debug register DR`index`.
+    Dr,
+}
+
+impl CpuRegKind {
+    pub fn from_number(n: u32) -> Option<Self> {
+        Some(match n {
+            0 => Self::Msr,
+            1 => Self::Cr,
+            2 => Self::Xcr,
+            3 => Self::Dtr,
+            4 => Self::Sel,
+            5 => Self::Dr,
+            _ => return None,
+        })
+    }
+}
+
+/// `[[cpu_reg]]`: the value of a CPU register at kernel entry, on every CPU.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuRegToml {
+    pub kind: CpuRegKind,
+    pub index: u32,
+    pub value: u64,
 }
 
 /// Kind of a firmware memory map entry in `kmiri.toml`.
@@ -790,6 +836,10 @@ impl KMiriConfigToml {
 
     pub fn acpi(&self) -> Option<&AcpiConfigToml> {
         self.acpi.as_ref()
+    }
+
+    pub fn cpu_regs(&self) -> &[CpuRegToml] {
+        &self.cpu_reg
     }
 
     pub fn virtio_mmio_empty(&self) -> &[VirtioMmioEmptyConfigToml] {

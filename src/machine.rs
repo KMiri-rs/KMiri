@@ -866,6 +866,9 @@ pub struct MiriMachine<'tcx> {
     pub(crate) ioapic: Option<mirch::IoApic>,
     /// Where the ACPI tables (`mirch/acpi.rs`) lie, once the kernel asked for them.
     pub(crate) acpi_base: std::cell::Cell<Option<u64>>,
+    /// The CPU registers that have been written (`mirch/cpu_regs.rs`), by
+    /// CPU, kind and index.
+    pub(crate) cpu_regs: RefCell<FxHashMap<(usize, mirch::CpuRegKind, u32), u64>>,
 
     /// Whether `exit` has been called (or, equivalently, `main` has returned).
     /// It is UB to call `exit` again.
@@ -1374,6 +1377,7 @@ impl<'tcx> MiriMachine<'tcx> {
             plic: config.kmiri_toml.as_ref().and_then(|toml| toml.plic()).map(mirch::Plic::new),
             ioapic: config.kmiri_toml.as_ref().and_then(|toml| toml.ioapic()).map(mirch::IoApic::new),
             acpi_base: std::cell::Cell::new(None),
+            cpu_regs: Default::default(),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,
             user_relevant_crates,

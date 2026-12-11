@@ -1,0 +1,18 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[smp]
+num_cpus = 2
+switch_rate = 0.01
+seed = 0
+
+# What a boot loader leaves: protected mode with paging, and long mode.
+[[cpu_reg]]
+kind = "cr"
+index = 0
+value = 0x8005_0033
+
+[[cpu_reg]]
+kind = "msr"
+index = 0xc000_0080
+value = 0xd01

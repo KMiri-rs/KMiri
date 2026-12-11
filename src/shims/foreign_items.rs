@@ -1279,6 +1279,52 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     ecx.write_scalar(Scalar::from_u32(value), &reg)?;
                 }
             }
+            "kern_miri_cpu_reg_read" | "kern_miri_cpu_reg_write" => {
+                // A register of the current CPU (`mirch/cpu_regs.rs`).
+                let (kind, index, value) = if link_name.as_str() == "kern_miri_cpu_reg_read" {
+                    let [kind, index] =
+                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                    (kind, index, None)
+                } else {
+                    let [kind, index, value] =
+                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                    (kind, index, Some(value))
+                };
+                let kind_n = ecx.read_scalar(kind)?.to_u32()?;
+                let index = ecx.read_scalar(index)?.to_u32()?;
+                let Some(kind) = mirch::CpuRegKind::from_number(kind_n) else {
+                    throw_unsup_format!("`{link_name}`: there is no register kind {kind_n}");
+                };
+                if kind == mirch::CpuRegKind::Cr && index == 3 {
+                    throw_unsup_format!(
+                        "`{link_name}`: CR3 is the page table root (`kern_miri_set_root_page_table`)"
+                    );
+                }
+                let cpu = ecx.machine.threads.active_cpu;
+                match value {
+                    None => {
+                        let value = ecx
+                            .machine
+                            .cpu_regs
+                            .borrow()
+                            .get(&(cpu, kind, index))
+                            .copied()
+                            .unwrap_or_else(|| {
+                                mirch::cpu_reg_reset(
+                                    ecx.machine.kmiri_toml.as_deref(),
+                                    kind,
+                                    index,
+                                    cpu,
+                                )
+                            });
+                        ecx.write_scalar(Scalar::from_u64(value), dest)?;
+                    }
+                    Some(value) => {
+                        let value = ecx.read_scalar(value)?.to_u64()?;
+                        ecx.machine.cpu_regs.borrow_mut().insert((cpu, kind, index), value);
+                    }
+                }
+            }
             "kern_miri_cpu_count" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let num_cpus = ecx.machine.threads.num_cpus();

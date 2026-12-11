@@ -1,0 +1,12 @@
+error: unsupported operation: `kern_miri_cpu_reg_write`: CR3 is the page table root (`kern_miri_set_root_page_table`)
+  --> tests/fail/kmiri/cpu-reg-cr3.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_cpu_reg_write(1, 3, $HEX) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

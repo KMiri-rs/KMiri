@@ -10,8 +10,9 @@
 //!   asking (KMiri's CPU numbers are the APIC IDs, as in the MADT); and the
 //!   features of the x86-64 baseline that KMiri's interpretation provides:
 //!   FPU, PSE, PAE, CX8, APIC, PGE, CMOV, MMX, FXSR, SSE and SSE2; with TSC
-//!   (`rdtsc`, which reads the machine clock) and RDRAND (`rdrand`, from
-//!   Miri's random number generator). It has no MSRs, XSAVE or x2APIC, which
+//!   (`rdtsc`, which reads the machine clock), RDRAND (`rdrand`, from
+//!   Miri's random number generator) and MSR (`rdmsr`/`wrmsr`, a register file,
+//!   `mirch/cpu_regs.rs`). It has no XSAVE or x2APIC, which
 //!   KMiri does not model, and the hypervisor bit is clear: no hypervisor
 //!   runs the CPU;
 //! - leaf 0x15: the TSC frequency, [`TSC_HZ`], as a crystal clock of that
@@ -45,6 +46,7 @@ const LEAF1_ECX: u32 = 1 << 30; // RDRAND
 const LEAF1_EDX: u32 = 1 << 0 // FPU
     | 1 << 3 // PSE
     | 1 << 4 // TSC
+    | 1 << 5 // MSR
     | 1 << 6 // PAE
     | 1 << 8 // CX8
     | 1 << 9 // APIC
