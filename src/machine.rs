@@ -547,7 +547,7 @@ pub(crate) enum IrqSource {
     /// (`mirch/msix.rs`).
     Msi,
     /// An interrupt that the config injects: a random one of
-    /// `random_vectors`.
+    /// `random_vectors`, or one at a program point (`[[irq.inject]]`).
     Injected,
 }
 
@@ -762,6 +762,8 @@ pub struct MiriMachine<'tcx> {
     /// an interrupt while the context it runs is in this map.
     pub(crate) irq_active: FxHashMap<ThreadId, ActiveIrq>,
     pub(crate) irq_rng: StdRng,
+    /// The state of the interrupts at program points (`mirch/irq_points.rs`).
+    pub(crate) irq_points: mirch::IrqPoints<'tcx>,
     /// Configuration of the simulated CPUs.
     pub(crate) smp_config: SmpConfigToml,
     /// Random choices about which CPU runs next.
@@ -1040,13 +1042,40 @@ impl<'tcx> MiriMachine<'tcx> {
         !self.irq_cpus[cpu].pending.is_empty() || self.pending_level(cpu).is_some()
     }
 
-    /// Takes the next interrupt to deliver to CPU `cpu`: a queued one first,
-    /// then a pending level.
-    pub(crate) fn take_irq(&mut self, cpu: usize) -> Option<PendingIrq> {
-        if let Some(pending) = self.irq_cpus[cpu].pending.pop_front() {
-            return Some(pending);
+    /// Whether an interrupt for CPU `cpu` can be delivered now: one that
+    /// `irq_pending` sees and no `[[irq.inject]]` entry holds back.
+    pub(crate) fn irq_deliverable(&self, cpu: usize) -> bool {
+        self.irq_cpus[cpu].pending.iter().any(|pending| !self.irq_points.holds(pending.vector))
+            || self.deliverable_level(cpu).is_some()
+    }
+
+    /// The level interrupt that `pending_level` gives, or one after it if a
+    /// `[[irq.inject]]` entry holds that one back.
+    fn deliverable_level(&self, cpu: usize) -> Option<(u8, IrqSource)> {
+        if self.irq_points.holds_none() {
+            return self.pending_level(cpu);
         }
-        let (vector, source) = self.pending_level(cpu)?;
+        [
+            (mirch::PLIC_EXTERNAL_VECTOR, IrqSource::Plic),
+            (mirch::CLINT_SOFTWARE_VECTOR, IrqSource::Clint),
+            (mirch::CLINT_TIMER_VECTOR, IrqSource::Clint),
+        ]
+        .into_iter()
+        .find(|&(vector, _)| {
+            !self.irq_points.holds(vector)
+                && self.irq_source_enabled(cpu, vector)
+                && self.irq_level_raised(cpu, vector)
+        })
+    }
+
+    /// Takes the next interrupt to deliver to CPU `cpu` (`irq_deliverable`): a
+    /// queued one first, then a pending level.
+    pub(crate) fn take_deliverable_irq(&mut self, cpu: usize) -> Option<PendingIrq> {
+        let queue = &self.irq_cpus[cpu].pending;
+        if let Some(i) = queue.iter().position(|pending| !self.irq_points.holds(pending.vector)) {
+            return self.irq_cpus[cpu].pending.remove(i);
+        }
+        let (vector, source) = self.deliverable_level(cpu)?;
         let event_id = self.next_irq_event_id;
         self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
         Some(PendingIrq { vector, event_id, source, clock: None })
@@ -1183,6 +1212,7 @@ impl<'tcx> MiriMachine<'tcx> {
         let irq_config =
             config.kmiri_toml.as_ref().map(|toml| toml.irq().clone()).unwrap_or_default();
         let irq_rng = StdRng::seed_from_u64(irq_config.random_seed());
+        let irq_points = mirch::IrqPoints::new(&irq_config);
         let irq_enabled_at_start = irq_config.enabled_at_start();
         let smp_config =
             config.kmiri_toml.as_ref().map(|toml| toml.smp().clone()).unwrap_or_default();
@@ -1344,6 +1374,7 @@ impl<'tcx> MiriMachine<'tcx> {
                 .collect(),
             irq_active: FxHashMap::default(),
             irq_rng,
+            irq_points,
             smp_config,
             smp_rng,
             next_irq_event_id: 0,

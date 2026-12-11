@@ -1,0 +1,20 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[irq]
+enabled = true
+
+# The raised vector 50 waits for the entry of `hold_point`.
+[[irq.inject]]
+function = "hold_point"
+block = 0
+mode = "hold"
+vector = 50
+
+# `never_called` is never reached: vector 51 is let through after 50 steps.
+[[irq.inject]]
+function = "never_called"
+block = 0
+mode = "hold"
+vector = 51
+max_hold_steps = 50

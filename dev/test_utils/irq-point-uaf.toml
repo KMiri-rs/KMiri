@@ -1,0 +1,11 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[irq]
+enabled = true
+
+# Before `*p` (statement 5) in `read_slot`, after `p` was loaded: in the middle of bb0.
+[[irq.inject]]
+function = "read_slot"
+block = 0
+statement = 5

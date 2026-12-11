@@ -1,0 +1,22 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[irq]
+enabled = true
+list_points = ["resume_probe"]
+
+[[irq.inject]]
+function = "resume_probe"
+block = 0
+statement = 3
+
+[[irq.inject]]
+function = "resume_probe"
+block = 0
+statement = 4
+vector = 77
+
+[[irq.inject]]
+function = "resume_probe"
+block = 0
+statement = 6

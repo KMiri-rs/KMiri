@@ -1,0 +1,280 @@
+//! Interrupts at program points (`[[irq.inject]]` in the KMiri config) and the
+//! listing of program points (`[irq] list_points`).
+//!
+//! A program point is a place between two steps of a function: before
+//! statement `statement` of basic block `block`, or before the block's
+//! terminator when `statement` equals the number of statements in the block.
+//! A CPU reaches a point when, after a step, the top frame of the context it
+//! runs is there. The point is *eligible* when the CPU could take an interrupt
+//! there: its interrupt flag is set and it is not inside a handler. The step
+//! that returns from a handler leaves the interrupted frame where the interrupt
+//! arrived, which is not reaching that point again.
+//!
+//! An entry in `raise` mode delivers its vector at the `occurrence`-th eligible
+//! reach of its point. An entry in `hold` mode keeps back the interrupts of its
+//! vector that the machine raises (an IPI, a device interrupt, a timer level)
+//! until a CPU reaches the point eligibly while one of them is pending for it,
+//! the `occurrence`-th time that happens, and delivers it there; after
+//! `max_hold_steps` steps of holding, the interrupts are let through. Either
+//! mode acts once.
+
+use rustc_data_structures::fx::{FxHashMap, FxHashSet};
+use rustc_middle::mir;
+use rustc_middle::ty::Instance;
+use rustc_middle::ty::print::with_no_trimmed_paths;
+
+use crate::machine::{IrqSource, PendingIrq};
+use crate::mirch::{IrqConfigToml, IrqInjectMode};
+use crate::*;
+
+#[derive(Default)]
+struct InjectState {
+    /// The counted reaches of the point so far.
+    reached: u64,
+    done: bool,
+    /// The steps during which an interrupt of a `hold` entry was held back.
+    held_steps: u64,
+}
+
+/// What the config asks about one function instance.
+struct InstancePoints {
+    name: String,
+    /// The `[[irq.inject]]` entries whose `function` the name contains.
+    inject: Vec<usize>,
+    /// Whether the name contains one of `list_points`.
+    list: bool,
+}
+
+pub struct IrqPoints<'tcx> {
+    states: Vec<InjectState>,
+    instances: FxHashMap<Instance<'tcx>, InstancePoints>,
+    /// The points printed so far for `list_points`, with their eligibility.
+    listed: FxHashSet<(Instance<'tcx>, mir::BasicBlock, usize, bool)>,
+    /// The vectors that `hold` entries hold back now, one bit per vector.
+    held: [u64; 4],
+    /// Whether there is anything to do after a step.
+    active: bool,
+}
+
+impl<'tcx> IrqPoints<'tcx> {
+    pub fn new(config: &IrqConfigToml) -> Self {
+        let mut points = Self {
+            states: config.inject().iter().map(|_| InjectState::default()).collect(),
+            instances: FxHashMap::default(),
+            listed: FxHashSet::default(),
+            held: [0; 4],
+            active: false,
+        };
+        points.update(config);
+        points
+    }
+
+    /// Whether the interrupts of `vector` are held back now.
+    pub fn holds(&self, vector: u8) -> bool {
+        self.held[usize::from(vector / 64)] & (1 << (vector % 64)) != 0
+    }
+
+    /// Whether no interrupts are held back now.
+    pub fn holds_none(&self) -> bool {
+        self.held == [0; 4]
+    }
+
+    /// Recomputes `held` and `active` after an entry is done.
+    fn update(&mut self, config: &IrqConfigToml) {
+        self.held = [0; 4];
+        for (inject, state) in config.inject().iter().zip(&self.states) {
+            if inject.mode == IrqInjectMode::Hold && !state.done {
+                let vector = inject.vector.unwrap();
+                self.held[usize::from(vector / 64)] |= 1 << (vector % 64);
+            }
+        }
+        self.active = !config.list_points().is_empty() || self.states.iter().any(|s| !s.done);
+    }
+
+    fn instance(&mut self, config: &IrqConfigToml, instance: Instance<'tcx>) -> &InstancePoints {
+        self.instances.entry(instance).or_insert_with(|| {
+            let name = with_no_trimmed_paths!(instance.to_string());
+            let inject = config
+                .inject()
+                .iter()
+                .enumerate()
+                .filter(|(_, inject)| name.contains(inject.function.as_str()))
+                .map(|(i, _)| i)
+                .collect();
+            let list = config.list_points().iter().any(|s| name.contains(s.as_str()));
+            InstancePoints { name, inject, list }
+        })
+    }
+}
+
+impl<'tcx> MiriMachine<'tcx> {
+    /// Whether vector `vector` is pending for CPU `cpu`: queued, or a level
+    /// that is raised and not masked.
+    fn vector_pending(&self, cpu: usize, vector: u8) -> bool {
+        self.irq_cpus[cpu].pending.iter().any(|pending| pending.vector == vector)
+            || (self.irq_source_enabled(cpu, vector) && self.irq_level_raised(cpu, vector))
+    }
+
+    /// Counts a step for the `hold` entries holding back an interrupt, and
+    /// lets the interrupts of those that held for `max_hold_steps` through.
+    fn count_held_steps(&mut self) {
+        if self.irq_points.holds_none() {
+            return;
+        }
+        let mut expired = false;
+        for (i, inject) in self.irq_config.inject().iter().enumerate() {
+            if inject.mode != IrqInjectMode::Hold || self.irq_points.states[i].done {
+                continue;
+            }
+            let vector = inject.vector.unwrap();
+            if !(0..self.irq_cpus.len()).any(|cpu| self.vector_pending(cpu, vector)) {
+                continue;
+            }
+            let state = &mut self.irq_points.states[i];
+            state.held_steps += 1;
+            if state.held_steps == 1 {
+                eprintln!(
+                    "KMiri IRQ: action=hold-started inject={i} vector={vector} global_block_count={}",
+                    self.basic_block_count,
+                );
+            }
+            if state.held_steps > inject.max_hold_steps {
+                state.done = true;
+                expired = true;
+                eprintln!(
+                    "KMiri IRQ: action=hold-expired inject={i} vector={vector} steps={} global_block_count={}",
+                    inject.max_hold_steps, self.basic_block_count,
+                );
+            }
+        }
+        if expired {
+            self.irq_points.update(&self.irq_config);
+        }
+    }
+
+    /// Takes the pending interrupt of vector `vector` for CPU `cpu`, queued or
+    /// a level.
+    fn take_vector(&mut self, cpu: usize, vector: u8) -> PendingIrq {
+        let queue = &mut self.irq_cpus[cpu].pending;
+        if let Some(i) = queue.iter().position(|pending| pending.vector == vector) {
+            return queue.remove(i).unwrap();
+        }
+        let source =
+            if vector == mirch::PLIC_EXTERNAL_VECTOR { IrqSource::Plic } else { IrqSource::Clint };
+        let event_id = self.next_irq_event_id;
+        self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
+        PendingIrq { vector, event_id, source, clock: None }
+    }
+}
+
+/// Runs after each step of the context on CPU `cpu`: prints the point it is
+/// at for `list_points`, counts the steps of held interrupts, and returns the
+/// interrupt that an `[[irq.inject]]` entry delivers at this point, if any.
+/// `after_return` says that the step returned from a handler, so the point is
+/// not reached anew.
+pub(crate) fn irq_point_reached<'tcx>(
+    ecx: &mut MiriInterpCx<'tcx>,
+    cpu: usize,
+    after_return: bool,
+) -> Option<PendingIrq> {
+    if !ecx.machine.irq_points.active {
+        return None;
+    }
+    ecx.machine.count_held_steps();
+    if after_return {
+        return None;
+    }
+    let frame = ecx.active_thread_stack().last()?;
+    let loc = frame.current_loc().left()?;
+    let instance = frame.instance();
+    let statement_count = frame.body().basic_blocks[loc.block].statements.len();
+    let span = frame.current_span();
+
+    let machine = &mut ecx.machine;
+    let eligible = machine.irq_config.enabled()
+        && machine.irq_entry.is_some()
+        && !machine.cpu_in_irq(cpu)
+        && machine.irq_cpus[cpu].enabled;
+    let list = machine.irq_points.instance(&machine.irq_config, instance).list;
+    if list && machine.irq_points.listed.insert((instance, loc.block, loc.statement_index, eligible)) {
+        let name = &machine.irq_points.instances[&instance].name;
+        eprintln!(
+            "KMiri IRQ point: fn={name} block={} statement={} kind={} eligible={eligible} span={}",
+            loc.block.index(),
+            loc.statement_index,
+            if loc.statement_index == statement_count { "terminator" } else { "statement" },
+            ecx.tcx.sess.source_map().span_to_diagnostic_string(span),
+        );
+    }
+
+    let machine = &mut ecx.machine;
+    let candidates: Vec<usize> = machine.irq_points.instances[&instance]
+        .inject
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let inject = &machine.irq_config.inject()[i];
+            inject.block == loc.block.as_u32()
+                && inject.statement == loc.statement_index
+                && !machine.irq_points.states[i].done
+        })
+        .collect();
+    if !eligible || candidates.is_empty() {
+        return None;
+    }
+    for i in candidates {
+        let inject = ecx.machine.irq_config.inject()[i].clone();
+        if let Some(within) = &inject.within {
+            let stack: Vec<Instance<'tcx>> =
+                ecx.active_thread_stack().iter().map(|frame| frame.instance()).collect();
+            let machine = &mut ecx.machine;
+            if !stack.into_iter().any(|instance| {
+                machine.irq_points.instance(&machine.irq_config, instance).name.contains(within.as_str())
+            }) {
+                continue;
+            }
+        }
+        let machine = &mut ecx.machine;
+        let vector = match inject.mode {
+            IrqInjectMode::Raise => {
+                let Some(vector) = inject.vector.or(machine.timer_vector) else { continue };
+                vector
+            }
+            IrqInjectMode::Hold => {
+                let vector = inject.vector.unwrap();
+                if !machine.vector_pending(cpu, vector) {
+                    continue;
+                }
+                vector
+            }
+        };
+        let state = &mut machine.irq_points.states[i];
+        state.reached += 1;
+        if state.reached != inject.occurrence {
+            continue;
+        }
+        state.done = true;
+        let pending = match inject.mode {
+            IrqInjectMode::Raise => {
+                let event_id = machine.next_irq_event_id;
+                machine.next_irq_event_id = machine.next_irq_event_id.wrapping_add(1);
+                PendingIrq { vector, event_id, source: IrqSource::Injected, clock: None }
+            }
+            IrqInjectMode::Hold => machine.take_vector(cpu, vector),
+        };
+        machine.irq_points.update(&machine.irq_config);
+        eprintln!(
+            "KMiri IRQ: event={} cpu={cpu} action=injected inject={i} mode={} vector={vector} source={:?} fn={} block={} statement={} occurrence={} global_block_count={}",
+            pending.event_id,
+            if inject.mode == IrqInjectMode::Raise { "raise" } else { "hold" },
+            pending.source,
+            machine.irq_points.instances[&instance].name,
+            loc.block.index(),
+            loc.statement_index,
+            inject.occurrence,
+            machine.basic_block_count,
+        );
+        return Some(pending);
+    }
+    None
+}
