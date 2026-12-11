@@ -1,0 +1,3 @@
+total_mem_size = 0x08000000
+# The kernel image lies in the linear mapping of physical memory.
+kernel_code_in_linear_map = true
