@@ -1,0 +1,10 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[irq]
+enabled = true
+unit = "statement"
+tick_interval_basic_blocks = 37
+random_injection_rate = 0.005
+random_vectors = [60, 61]
+random_seed = 1

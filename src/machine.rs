@@ -155,26 +155,44 @@ pub struct FrameExtra<'tcx> {
 
     /// Data race detector per-frame data.
     pub data_race: Option<data_race::FrameState>,
+
+    /// Whether this is the frame of an interrupt entry that KMiri called between
+    /// two steps of the frame below it. Returning from it resumes that frame
+    /// where it stopped, which may be in the middle of a basic block.
+    pub irq_resume: bool,
 }
 
 impl<'tcx> std::fmt::Debug for FrameExtra<'tcx> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Omitting `timing`, it does not support `Debug`.
-        let FrameExtra { borrow_tracker, catch_unwind, timing: _, user_relevance, data_race } =
-            self;
+        let FrameExtra {
+            borrow_tracker,
+            catch_unwind,
+            timing: _,
+            user_relevance,
+            data_race,
+            irq_resume,
+        } = self;
         f.debug_struct("FrameData")
             .field("borrow_tracker", borrow_tracker)
             .field("catch_unwind", catch_unwind)
             .field("user_relevance", user_relevance)
             .field("data_race", data_race)
+            .field("irq_resume", irq_resume)
             .finish()
     }
 }
 
 impl VisitProvenance for FrameExtra<'_> {
     fn visit_provenance(&self, visit: &mut VisitWith<'_>) {
-        let FrameExtra { catch_unwind, borrow_tracker, timing: _, user_relevance: _, data_race: _ } =
-            self;
+        let FrameExtra {
+            catch_unwind,
+            borrow_tracker,
+            timing: _,
+            user_relevance: _,
+            data_race: _,
+            irq_resume: _,
+        } = self;
 
         catch_unwind.visit_provenance(visit);
         borrow_tracker.visit_provenance(visit);
@@ -528,6 +546,9 @@ pub(crate) enum IrqSource {
     /// A message that a PCI function wrote to the local APIC: MSI-X
     /// (`mirch/msix.rs`).
     Msi,
+    /// An interrupt that the config injects: a random one of
+    /// `random_vectors`.
+    Injected,
 }
 
 /// A pending simulated interrupt, delivered to the entry on the current Miri thread.
@@ -730,6 +751,9 @@ pub struct MiriMachine<'tcx> {
     pub(crate) report_progress: Option<u32>,
     // The total number of blocks that have been executed.
     pub(crate) basic_block_count: u64,
+    /// The total number of steps (MIR statements and terminators) that have
+    /// been executed.
+    pub(crate) step_count: u64,
 
     /// KMiri's optional IRQ model, configured only through `-Zkmiri-toml`.
     pub(crate) irq_config: IrqConfigToml,
@@ -1028,15 +1052,26 @@ impl<'tcx> MiriMachine<'tcx> {
         Some(PendingIrq { vector, event_id, source, clock: None })
     }
 
-    pub(crate) fn maybe_queue_timer_irq(&mut self, cpu: usize) -> Option<u64> {
+    /// What the injection counters of `[irq]` count up to now (`unit`).
+    pub(crate) fn irq_count(&self) -> u64 {
+        match self.irq_config.unit() {
+            mirch::IrqUnit::BasicBlock => self.basic_block_count,
+            mirch::IrqUnit::Statement => self.step_count,
+        }
+    }
+
+    /// Queues the interrupt that the injection counters of `[irq]` give CPU
+    /// `cpu` now, if any, and returns its event, vector, and source: the timer
+    /// vector, or for a random injection one of `random_vectors` if given.
+    pub(crate) fn maybe_queue_timer_irq(&mut self, cpu: usize) -> Option<(u64, u8, IrqSource)> {
         if !self.irq_config.enabled() || self.cpu_in_irq(cpu) {
             return None;
         }
 
-        let block_count = self.basic_block_count;
+        let count = self.irq_count();
         let periodic = self.irq_config.tick_interval_basic_blocks() != 0
-            && block_count.is_multiple_of(self.irq_config.tick_interval_basic_blocks());
-        let fixed = self.irq_config.inject_at_basic_blocks().contains(&block_count);
+            && count.is_multiple_of(self.irq_config.tick_interval_basic_blocks());
+        let fixed = self.irq_config.inject_at_basic_blocks().contains(&count);
         let random = self.irq_config.random_injection_rate() > 0.0
             && self.irq_rng.random_bool(self.irq_config.random_injection_rate());
         if !(periodic || fixed || random) {
@@ -1044,8 +1079,53 @@ impl<'tcx> MiriMachine<'tcx> {
         }
 
         self.irq_entry?;
-        let vector = self.timer_vector?;
-        Some(self.queue_irq(cpu, vector, IrqSource::Timer))
+        let vectors = self.irq_config.random_vectors();
+        let (vector, source) = if !(periodic || fixed) && !vectors.is_empty() {
+            (vectors[self.irq_rng.random_range(0..vectors.len())], IrqSource::Injected)
+        } else {
+            (self.timer_vector?, IrqSource::Timer)
+        };
+        Some((self.queue_irq(cpu, vector, source), vector, source))
+    }
+
+    /// Queues what the injection counters give the active CPU and the halted
+    /// CPUs (`maybe_queue_timer_irq`), and wakes a halted CPU that has an
+    /// interrupt pending. This runs before every terminator, or with
+    /// `unit = "statement"` after every step.
+    pub(crate) fn tick_irq_timers(&mut self) {
+        let active_cpu = self.threads.active_cpu;
+        if let Some((event_id, vector, source)) = self.maybe_queue_timer_irq(active_cpu) {
+            self.trace_timer_queued(active_cpu, event_id, vector, source);
+        }
+        for cpu in 0..self.threads.num_cpus() {
+            if self.threads.is_cpu_halted(cpu) {
+                // A level that became pending (the CLINT timer passing the CPU's
+                // compare value) wakes the CPU.
+                if self.irq_pending(cpu) {
+                    self.threads.set_cpu_halted(cpu, false);
+                }
+                if let Some((event_id, vector, source)) = self.maybe_queue_timer_irq(cpu) {
+                    self.trace_timer_queued(cpu, event_id, vector, source);
+                }
+            }
+        }
+    }
+
+    fn trace_timer_queued(&self, cpu: usize, event_id: u64, vector: u8, source: IrqSource) {
+        if self.irq_config.trace() {
+            eprintln!(
+                "KMiri IRQ: event={event_id} cpu={cpu} action={}-queued vector={vector} source={source:?} block={} IF={} pending={}{}",
+                if source == IrqSource::Timer { "timer" } else { "random" },
+                self.basic_block_count,
+                self.irq_cpus[cpu].enabled,
+                self.irq_cpus[cpu].pending.len(),
+                if self.irq_config.unit() == mirch::IrqUnit::Statement {
+                    format!(" step={}", self.step_count)
+                } else {
+                    String::new()
+                },
+            );
+        }
     }
 
     /// Ends the interrupt that `thread`, which has just taken a step on CPU
@@ -1257,6 +1337,7 @@ impl<'tcx> MiriMachine<'tcx> {
             preemption_rate: config.preemption_rate,
             report_progress: config.report_progress,
             basic_block_count: 0,
+            step_count: 0,
             irq_config,
             irq_cpus: (0..smp_config.num_cpus())
                 .map(|_| CpuIrqState::new(irq_enabled_at_start))
@@ -2560,6 +2641,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
                 .data_race
                 .as_vclocks_ref()
                 .map(|_| data_race::FrameState::default()),
+            irq_resume: false,
         };
 
         // log!("[init_frame] frame={}", kmiri_helper::instance_name(ecx.tcx.tcx, frame.instance()));
@@ -2611,36 +2693,16 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         // Timer IRQs are queued here, but scheduler.rs delivers them only after
-        // the current MIR terminator has completed.
-        if let Some(event_id) = ecx.machine.maybe_queue_timer_irq(ecx.machine.threads.active_cpu) {
-            if ecx.machine.irq_config.trace() {
-                eprintln!(
-                    "KMiri IRQ: event={event_id} cpu={} action=timer-queued vector={} source=Timer block={} IF={} pending={}",
-                    ecx.machine.threads.active_cpu,
-                    ecx.machine.timer_vector.unwrap(),
-                    ecx.machine.basic_block_count,
-                    ecx.machine.irq_cpus[ecx.machine.threads.active_cpu].enabled,
-                    ecx.machine.irq_cpus[ecx.machine.threads.active_cpu].pending.len(),
-                );
-            }
-        }
-        for cpu in 0..ecx.machine.threads.num_cpus() {
-            if ecx.machine.threads.is_cpu_halted(cpu) {
+        // the current MIR terminator has completed. With `unit = "statement"`,
+        // scheduler.rs queues them after every step instead.
+        if ecx.machine.irq_config.unit() == mirch::IrqUnit::BasicBlock {
+            ecx.machine.tick_irq_timers();
+        } else {
+            for cpu in 0..ecx.machine.threads.num_cpus() {
                 // A level that became pending (the CLINT timer passing the CPU's
                 // compare value) wakes the CPU.
-                if ecx.machine.irq_pending(cpu) {
+                if ecx.machine.threads.is_cpu_halted(cpu) && ecx.machine.irq_pending(cpu) {
                     ecx.machine.threads.set_cpu_halted(cpu, false);
-                }
-                if let Some(event_id) = ecx.machine.maybe_queue_timer_irq(cpu) {
-                    if ecx.machine.irq_config.trace() {
-                        eprintln!(
-                            "KMiri IRQ: event={event_id} cpu={cpu} action=timer-queued vector={} source=Timer block={} IF={} pending={}",
-                            ecx.machine.timer_vector.unwrap(),
-                            ecx.machine.basic_block_count,
-                            ecx.machine.irq_cpus[cpu].enabled,
-                            ecx.machine.irq_cpus[cpu].pending.len(),
-                        );
-                    }
                 }
             }
         }
@@ -2826,11 +2888,15 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         // Move `frame` into a sub-scope so we control when it will be dropped.
         let mut frame = frame;
         let timing = frame.extra.timing.take();
+        let irq_resume = frame.extra.irq_resume;
         let res = ecx.handle_stack_pop_unwind(frame.extra, unwinding);
         if let Some(profiler) = ecx.machine.profiler.as_ref() {
             profiler.finish_recording_interval_event(timing.unwrap());
         }
-        res
+        // An interrupt entry returns to the step of the interrupted frame that
+        // was next, not to the start of a block.
+        let action = res?;
+        interp_ok(if irq_resume && !unwinding { ReturnAction::NoJump } else { action })
     }
 
     fn after_local_read(ecx: &InterpCx<'tcx, Self>, local: mir::Local) -> InterpResult<'tcx> {
