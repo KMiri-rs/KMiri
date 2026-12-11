@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_abi::{Align, Size};
 use rustc_middle::mir::interpret::{CheckInAllocMsg, alloc_range};
-use rustc_middle::ty::{self, Mutability};
+use rustc_middle::ty::{self, Mutability, Ty};
 
-use super::PageTable;
+use super::{PageFaultCause, PageTable};
 use super::config::*;
 use crate::alloc::MiriAllocParams;
 use crate::concurrency::VClock;
@@ -638,6 +638,147 @@ pub fn kernel_copy<'tcx>(
             mask.init_mask_apply_copy(init, (offset..offset + n).into(), 1);
         }
     }
+    interp_ok(())
+}
+
+/// A page fault: what an access that may fault, as a CPU instruction may,
+/// runs into. Such accesses are the kernel's own fallible accesses (see the
+/// `kern_miri_*_fallible` shims); any other access to memory that is not
+/// mapped is reported as an access to no allocation, as always.
+#[derive(Clone, Copy, Debug)]
+pub struct PageFault {
+    /// The first address of the access that faults.
+    pub vaddr: usize,
+    pub cause: PageFaultCause,
+    /// Whether the faulting access writes.
+    pub write: bool,
+}
+
+impl PageFault {
+    /// The fault as the `kern_miri_*_fallible` shims describe it to the kernel:
+    /// bit 0 is set for a fault, bit 1 if the page was present (the access
+    /// broke its protection), bit 2 if the access wrote.
+    pub fn flags(&self) -> usize {
+        1 | (usize::from(self.cause == PageFaultCause::ReadOnly) << 1) | (usize::from(self.write) << 2)
+    }
+}
+
+/// The first byte of the `len` bytes at `ptr` that an access faults on, if
+/// any, as the CPU translates the access through the current page table (see
+/// [`PageTable::translate`]). A pointer with provenance names an interpreter
+/// allocation, which never faults; nor does anything without a page table. An
+/// address that the page table does not map but the kernel code or the boot
+/// linear mapping covers is translated through those, as for every other
+/// access (`kernel_vaddr_to_paddr`), so it does not fault either.
+pub fn first_page_fault(ptr: Pointer, len: usize, write: bool) -> Option<PageFault> {
+    if matches!(ptr.provenance, Some(Provenance::Concrete { .. })) || len == 0 {
+        return None;
+    }
+    let page_table = physical_mem().page_table.as_ref()?;
+    let page_size = page_size();
+    let start = ptr.addr().bytes() as usize;
+    // An overflowing range is reported by the access itself.
+    let end = start.checked_add(len)?;
+    let mut page = start - start % page_size;
+    while page < end {
+        let vaddr = page.max(start);
+        match page_table.translate(vaddr, write) {
+            Ok(_) => {}
+            Err(PageFaultCause::NotPresent)
+                if super::try_kernel_code_vaddr_to_paddr(vaddr)
+                    .or_else(|| super::try_boot_pt_vaddr_to_paddr(vaddr))
+                    .is_some() => {}
+            Err(cause) => return Some(PageFault { vaddr, cause, write }),
+        }
+        page += page_size;
+    }
+    None
+}
+
+/// [`kernel_copy`] as an instruction that copies byte by byte, reading each
+/// byte before writing it (x86 `rep movsb`), may: the copy stops at the first
+/// byte whose read or write faults. Returns the number of bytes copied and the
+/// fault, if any.
+pub fn kernel_copy_fallible<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    dst: Pointer,
+    src: Pointer,
+    len: usize,
+) -> InterpResult<'tcx, (usize, Option<PageFault>)> {
+    let offset = |fault: &PageFault, ptr: Pointer| fault.vaddr - ptr.addr().bytes() as usize;
+    let fault = match (first_page_fault(src, len, false), first_page_fault(dst, len, true)) {
+        // At the same byte the read comes first.
+        (Some(read), Some(write)) =>
+            Some(if offset(&read, src) <= offset(&write, dst) { read } else { write }),
+        (read, write) => read.or(write),
+    };
+    let done = match &fault {
+        Some(fault) => offset(fault, if fault.write { dst } else { src }),
+        None => len,
+    };
+    kernel_copy(this, dst, src, done)?;
+    interp_ok((done, fault))
+}
+
+/// Fills `len` bytes at `dst` with `value` as an instruction that writes byte
+/// by byte (x86 `rep stosb`) does: the fill stops at the first byte whose
+/// write faults. Returns the number of bytes written and the fault, if any.
+/// The bytes are written as [`kernel_copy`] writes them.
+pub fn kernel_fill_fallible<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    dst: Pointer,
+    value: u8,
+    len: usize,
+) -> InterpResult<'tcx, (usize, Option<PageFault>)> {
+    let fault = first_page_fault(dst, len, true);
+    let done = fault.map_or(len, |fault| fault.vaddr - dst.addr().bytes() as usize);
+    let chunk = done.min(page_size());
+    if chunk > 0 {
+        let kind = MiriMemoryKind::Machine.into();
+        let layout = this.layout_of(Ty::new_array(this.tcx.tcx, this.tcx.types.u8, chunk as u64))?;
+        let tmp = this.allocate(layout, kind)?;
+        this.write_bytes_ptr(tmp.ptr(), std::iter::repeat_n(value, chunk))?;
+        let mut filled = 0;
+        while filled < done {
+            let n = chunk.min(done - filled);
+            let at = dst.wrapping_offset(Size::from_bytes(filled as u64), this);
+            kernel_copy(this, at, tmp.ptr(), n)?;
+            filled += n;
+        }
+        this.deallocate_ptr(tmp.ptr(), None, kind)?;
+    }
+    interp_ok((done, fault))
+}
+
+/// [`kernel_atomic_u32`] as an instruction that may fault does it: a
+/// compare-exchange writes (x86 `lock cmpxchg` needs a writable page even when
+/// the comparison fails), a load only reads. Returns the value read, or the
+/// fault.
+pub fn kernel_atomic_u32_fallible<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    ptr: Pointer,
+    cmpxchg: Option<(u32, u32)>,
+) -> InterpResult<'tcx, Result<u32, PageFault>> {
+    if let Some(fault) = first_page_fault(ptr, 4, cmpxchg.is_some()) {
+        return interp_ok(Err(fault));
+    }
+    interp_ok(Ok(kernel_atomic_u32(this, ptr, cmpxchg)?))
+}
+
+/// Writes the description of `fault` (none if `None`) to the two `usize`s at
+/// `out`, as the `kern_miri_*_fallible` shims return it: the faulting address,
+/// then [`PageFault::flags`] (0 for no fault).
+pub fn write_page_fault<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    out: Pointer,
+    fault: Option<PageFault>,
+) -> InterpResult<'tcx, ()> {
+    let layout = this.machine.layouts.usize;
+    let (vaddr, flags) = fault.map_or((0, 0), |fault| (fault.vaddr, fault.flags()));
+    let place = this.ptr_to_mplace(out, layout);
+    this.write_scalar(Scalar::from_target_usize(vaddr as u64, this), &place)?;
+    let place = this.ptr_to_mplace(out.wrapping_offset(layout.size, this), layout);
+    this.write_scalar(Scalar::from_target_usize(flags as u64, this), &place)?;
     interp_ok(())
 }
 
