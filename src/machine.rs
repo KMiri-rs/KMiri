@@ -1059,13 +1059,17 @@ impl<'tcx> MiriMachine<'tcx> {
     }
 
     /// The level interrupt to deliver to CPU `cpu`: raised and not masked. The
-    /// external interrupt goes first, then the software interrupt, then the
-    /// timer, as on RISC-V.
+    /// software interrupt goes first, then the timer, then the external
+    /// interrupt: the one with the lowest `mcause` code, as QEMU takes them
+    /// without the AIA extension (`riscv_cpu_pending_to_irq`;
+    /// `dev/qemu-reference/riscv-interrupts`). The RISC-V privileged
+    /// specification has the external interrupt first, then software, then
+    /// the timer.
     fn pending_level(&self, cpu: usize) -> Option<(u8, IrqSource)> {
         [
-            (mirch::PLIC_EXTERNAL_VECTOR, IrqSource::Plic),
             (mirch::CLINT_SOFTWARE_VECTOR, IrqSource::Clint),
             (mirch::CLINT_TIMER_VECTOR, IrqSource::Clint),
+            (mirch::PLIC_EXTERNAL_VECTOR, IrqSource::Plic),
         ]
         .into_iter()
         .find(|&(vector, _)| {

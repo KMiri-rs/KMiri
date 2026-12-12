@@ -27,8 +27,9 @@ fails on any line where KMiri's model answers differently from QEMU.
   an entropy device; `NAME/qemu-args` adds the device to QEMU's machine),
   `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`.
 - Guests that measure behavior over time are written by hand, and so are
-  their tests: `pit`, `lapic-timer`, `hpet-timer`. They count interrupts in a
-  stretch of time that ends well away from any expected interrupt.
+  their tests: `pit`, `lapic-timer`, `hpet-timer`, `riscv-interrupts`. They
+  count interrupts in a stretch of time that ends well away from any expected
+  interrupt.
 
 ## Running
 
@@ -72,6 +73,7 @@ Differences between the models and QEMU that these tests showed, all fixed:
 | virtio MMIO transport | `VendorID` reads "QEMU", not 0; `QueueNumMax` is 1024 for every queue, not the size the device made the queue; a feature selector other than 0 selects the second word of features, not nothing |
 | PLIC | a source is pending from the moment its device asserts its line until it is claimed, also if the line falls before that, and it can become pending again while it is claimed; the model had it pending while the line was high and the source not claimed. The enable bit of source 0 can be written |
 | CLINT | `mtimecmp` is 0 as the machine starts, so the timer interrupt is pending until the program moves `mtimecmp`; the model started without a timer interrupt |
+| RISC-V interrupts | of several pending interrupts the software interrupt is taken first, then the timer, then the external one; the model took the external one first |
 
 No difference was found in the I/O APIC, in the HPET's registers, in the
 interrupt counts of the PIT's other modes, the local APIC timer and the HPET,
@@ -84,6 +86,11 @@ The models follow QEMU also where QEMU differs from what a specification
 says, so that what a kernel does in KMiri is what it does on the machine it
 is tested on. The cases these tests showed (QEMU 10.2.1):
 
+- The order of pending machine-mode interrupts. QEMU without the AIA
+  extension takes the one with the lowest `mcause` code: software, timer,
+  external. The RISC-V privileged specification has external, software,
+  timer. A path on which the external interrupt comes in before a pending
+  software or timer interrupt is not taken in KMiri.
 - The PLIC after a completion. On QEMU a source whose line is still high is
   pending again only when its device asserts the line again (QEMU's devices
   do whenever they work out their line anew); behind the gateway of the PLIC
