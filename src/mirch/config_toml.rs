@@ -347,7 +347,8 @@ pub enum IrqInjectMode {
 
 /// One program point at which an interrupt is delivered: before statement
 /// `statement` (the terminator if it equals the statement count) of basic
-/// block `block` of a function whose name contains `function`, the
+/// block `block` of a function whose name contains `function` (with `exact`:
+/// whose name is `function`), the
 /// `occurrence`-th time a CPU reaches that point with interrupts enabled and
 /// outside any handler, and only while a function whose name contains
 /// `within`, if given, is on the stack.
@@ -358,6 +359,11 @@ pub struct IrqInjectToml {
     #[serde(default)]
     pub vector: Option<u8>,
     pub function: String,
+    /// The function's name is `function`, rather than containing it. The
+    /// closures of a function have names that start with its name
+    /// (`f::{closure#0}`); this tells the function from them.
+    #[serde(default)]
+    pub exact: bool,
     #[serde(default)]
     pub within: Option<String>,
     pub block: u32,
