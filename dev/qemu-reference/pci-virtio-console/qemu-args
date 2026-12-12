@@ -1,0 +1,1 @@
+-device virtio-serial-pci,addr=09,disable-legacy=on

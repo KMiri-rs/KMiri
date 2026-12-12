@@ -126,13 +126,13 @@ pub struct VirtioConsolePciConfigToml {
     #[serde(default)]
     pub input_after: String,
     /// The number of MSI-X vectors (QEMU's `vectors` property; QEMU's default
-    /// for a console is one for each of its 31 ports and one more).
+    /// for a console is 2, `dev/qemu-reference/pci-virtio-console`).
     #[serde(default = "default_console_vectors")]
     pub vectors: usize,
 }
 
 fn default_console_vectors() -> usize {
-    32
+    2
 }
 
 /// `[[virtio_net_pci]]` in the KMiri config: a network device

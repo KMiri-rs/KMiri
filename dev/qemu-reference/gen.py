@@ -566,6 +566,11 @@ DEVICES = {
         "network behind it, which has no virtio-net header of its own.",
         "qemu-ref-pci-net.toml", virtio_pci_identity(3, 6),
         "-netdev user,id=n0,restrict=on -device virtio-net-pci,addr=09,disable-legacy=on,netdev=n0"),
+    "pci-virtio-console": (
+        "A virtio console device on PCI, as a driver finds it: its IDs, features,\n"
+        "queues and configuration.",
+        "qemu-ref-pci-console.toml", virtio_pci_identity(4, 3),
+        "-device virtio-serial-pci,addr=09,disable-legacy=on"),
     "riscv-plic": (
         "The PLIC of QEMU's RISC-V `virt` machine, context 0 (machine mode of hart 0):\n"
         "priorities, the threshold, the enable bits, and what is pending and what a\n"
