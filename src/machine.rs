@@ -719,6 +719,11 @@ pub struct MiriMachine<'tcx> {
     pub(crate) extern_statics_imports: FxHashMap<Symbol, StrictPointer>,
     /// A pointer to the allocation we provide for non-existent weak symbols.
     pub(crate) extern_static_weak_import_default: Option<StrictPointer>,
+    /// The statics placed in a `[[link_section]]`: each lives in the section
+    /// array, at the pointer recorded here for the allocation of the static. As
+    /// a linker places them, the static and its element of the section are the
+    /// same memory.
+    pub(crate) link_section_statics: FxHashMap<AllocId, StrictPointer>,
 
     /// Deferred unsupported foreign item error discovered while materializing function pointers.
     /// `fn_ptr` in rustc calls `global_root_pointer(...).unwrap()`, so we cannot report an error
@@ -1384,6 +1389,7 @@ impl<'tcx> MiriMachine<'tcx> {
             extern_statics: FxHashMap::default(),
             extern_statics_imports: FxHashMap::default(),
             extern_static_weak_import_default: None,
+            link_section_statics: FxHashMap::default(),
             pending_unsupported_foreign_item: RefCell::new(None),
             rng: RefCell::new(rng),
             allocator: (!config.native_lib.is_empty())
@@ -1718,6 +1724,7 @@ impl VisitProvenance for MiriMachine<'_> {
             extern_statics,
             extern_statics_imports,
             extern_static_weak_import_default,
+            link_section_statics,
             dirs,
             borrow_tracker,
             data_race,
@@ -1741,6 +1748,9 @@ impl VisitProvenance for MiriMachine<'_> {
         extern_static_weak_import_default.visit_provenance(visit);
         extern_statics.visit_provenance(visit);
         extern_statics_imports.visit_provenance(visit);
+        for ptr in link_section_statics.values() {
+            ptr.visit_provenance(visit);
+        }
     }
 }
 
@@ -2298,6 +2308,10 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         let kind = kind.expect("we set our GLOBAL_KIND so this cannot be None");
         let alloc_id = ptr.provenance.alloc_id();
 
+        if let Some(&elem) = ecx.machine.link_section_statics.get(&alloc_id) {
+            return interp_ok(elem.wrapping_offset(ptr.into_raw_parts().1, ecx));
+        }
+
         if kind == MiriMemoryKind::Global.into() {
             if let Some(GlobalAlloc::Static(def_id)) = ecx.tcx.try_get_global_alloc(alloc_id) {
                 let attrs = ecx.tcx.codegen_fn_attrs(def_id);
@@ -2386,6 +2400,17 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         ptr: StrictPointer,
         size: i64,
     ) -> Option<(AllocId, Size, Self::ProvenanceExtra)> {
+        // A linker symbol declared as a function (`[layout]`, or a bound of a
+        // `[[link_section]]`) is only an address: an access through it reaches
+        // the memory at that address, as natively.
+        if size > 0
+            && let Provenance::Concrete { alloc_id, .. } = ptr.provenance
+            && ecx.machine.alloc_addresses.borrow().layout_fn_vaddr.contains_key(&alloc_id)
+            && let Some((alloc_id, offset)) =
+                ecx.ptr_get_alloc(interpret::Pointer::new(Provenance::Wildcard, ptr.into_raw_parts().1), size)
+        {
+            return Some((alloc_id, offset, ProvenanceExtra::Wildcard));
+        }
         let rel = ecx.ptr_get_alloc(ptr, size);
 
         rel.map(|(alloc_id, size)| {

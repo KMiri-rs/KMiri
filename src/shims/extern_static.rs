@@ -112,8 +112,28 @@ impl<'tcx> MiriMachine<'tcx> {
                 let dst = base.wrapping_offset(size * u64::try_from(i).unwrap(), ecx);
                 ecx.mem_copy(src.into(), dst.into(), size, true)?;
             }
-            ecx.alloc_mark_immutable(base.provenance.get_alloc_id().unwrap())?;
+            // The section is the storage of its statics: the static of each
+            // element resolves to it (`link_section_statics`). It is immutable
+            // unless a static has interior mutability, as a static is.
+            let mut mutable = false;
+            for (i, &def_id) in items.iter().enumerate() {
+                let alloc_id = tcx.reserve_and_set_static_alloc(def_id);
+                let elem = base.wrapping_offset(size * u64::try_from(i).unwrap(), ecx);
+                ecx.machine.link_section_statics.insert(alloc_id, elem);
+                let ty = tcx.type_of(def_id).instantiate_identity().skip_norm_wip();
+                mutable |= !ty.is_freeze(tcx, rustc_middle::ty::TypingEnv::fully_monomorphized());
+            }
+            if !mutable {
+                ecx.alloc_mark_immutable(base.provenance.get_alloc_id().unwrap())?;
+            }
             let end = base.wrapping_offset(size * count, ecx);
+            // A bound declared as a function is only its address; the section is
+            // reached through it as through any address, so it is exposed.
+            ecx.expose_provenance(base.provenance)?;
+            ecx.machine
+                .foreign_symbol_addr_map
+                .insert(Symbol::intern(&section.start), base.into_raw_parts().1.bytes());
+            ecx.machine.foreign_symbol_addr_map.insert(Symbol::intern(&section.end), end.into_raw_parts().1.bytes());
             Self::add_extern_static(ecx, &section.start, base.into());
             Self::add_extern_static(ecx, &section.end, end.into());
         }
