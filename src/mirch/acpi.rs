@@ -19,7 +19,11 @@
 //!   overrides. It has no local APIC NMI entry: KMiri models no NMI;
 //! - with `[pci]`, an MCFG table (PCI Firmware Specification, section 4.1.2)
 //!   with the one allocation of the memory-mapped configuration space,
-//!   segment 0, buses 0 to `buses` - 1 of `[pci]` (QEMU's `q35`: 0 to 255).
+//!   segment 0, buses 0 to `buses` - 1 of `[pci]` (QEMU's `q35`: 0 to 255);
+//! - with `[hpet]`, an HPET table (IA-PC HPET Specification 1.0a, section
+//!   3.2.4) as QEMU's `build_hpet` writes it: the event timer block ID (the
+//!   low half of the capabilities register), the base address in system
+//!   memory, HPET number 0, minimum clock tick 0 and no page protection.
 //!
 //! The tables lie in one page of firmware-reserved memory: at `base_addr`,
 //! else at the start of the first reserved region of the memory map that
@@ -30,7 +34,7 @@
 
 use serde::Deserialize;
 
-use super::{IoApicConfigToml, PciConfigToml};
+use super::{HpetConfigToml, IoApicConfigToml, PciConfigToml, hpet_block_id};
 
 /// `[acpi]` in the KMiri config.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -51,6 +55,7 @@ const FADT_OFFSET: usize = 0x80;
 const DSDT_OFFSET: usize = 0x200;
 const MADT_OFFSET: usize = 0x240;
 const MCFG_OFFSET: usize = 0x400;
+const HPET_OFFSET: usize = 0x480;
 
 const SDT_HEADER_LEN: usize = 36;
 const FADT_LEN: usize = 276;
@@ -64,13 +69,14 @@ const IAPC_NO_VGA: u16 = 1 << 2;
 const IAPC_NO_CMOS_RTC: u16 = 1 << 5;
 
 /// The ACPI tables of a machine with `num_cpus` CPUs and the I/O APIC
-/// `ioapic` (and the PCI host bridge `pci`, if it has one), to be placed at
-/// `base`. The block is `ACPI_BLOCK_SIZE` bytes.
+/// `ioapic` (and the PCI host bridge `pci` and the HPET `hpet`, if it has
+/// them), to be placed at `base`. The block is `ACPI_BLOCK_SIZE` bytes.
 pub fn acpi_tables(
     base: u64,
     num_cpus: usize,
     ioapic: &IoApicConfigToml,
     pci: Option<&PciConfigToml>,
+    hpet: Option<&HpetConfigToml>,
 ) -> Vec<u8> {
     let mut block = vec![0u8; ACPI_BLOCK_SIZE];
     let addr = |offset: usize| base + offset as u64;
@@ -117,12 +123,29 @@ pub fn acpi_tables(
         sdt(b"MCFG", 1, &body)
     });
 
-    // XSDT: the FADT, the MADT and the MCFG.
+    // HPET: the event timer block ID, the base address (a generic address
+    // structure: system memory, no bit width, offset or access size), the
+    // HPET number, the minimum clock tick and the page protection.
+    let hpet = hpet.map(|hpet| {
+        let mut body = Vec::new();
+        body.extend_from_slice(&hpet_block_id(hpet).to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0]);
+        body.extend_from_slice(&hpet.base_addr.to_le_bytes());
+        body.push(0);
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.push(0);
+        sdt(b"HPET", 1, &body)
+    });
+
+    // XSDT: the FADT, the MADT, the MCFG and the HPET table.
     let mut xsdt = Vec::new();
     xsdt.extend_from_slice(&addr(FADT_OFFSET).to_le_bytes());
     xsdt.extend_from_slice(&addr(MADT_OFFSET).to_le_bytes());
     if mcfg.is_some() {
         xsdt.extend_from_slice(&addr(MCFG_OFFSET).to_le_bytes());
+    }
+    if hpet.is_some() {
+        xsdt.extend_from_slice(&addr(HPET_OFFSET).to_le_bytes());
     }
     let xsdt = sdt(b"XSDT", 1, &xsdt);
 
@@ -139,7 +162,8 @@ pub fn acpi_tables(
     assert!(MADT_OFFSET + madt.len() <= MCFG_OFFSET, "too many CPUs for the MADT");
     let tables = [(0, rsdp), (XSDT_OFFSET, xsdt), (FADT_OFFSET, fadt), (DSDT_OFFSET, dsdt), (MADT_OFFSET, madt)]
         .into_iter()
-        .chain(mcfg.map(|mcfg| (MCFG_OFFSET, mcfg)));
+        .chain(mcfg.map(|mcfg| (MCFG_OFFSET, mcfg)))
+        .chain(hpet.map(|hpet| (HPET_OFFSET, hpet)));
     for (offset, table) in tables {
         block[offset..offset + table.len()].copy_from_slice(&table);
     }
