@@ -13,10 +13,21 @@
 //! format (LDR, DFR), 0xf0 the spurious interrupt vector (SVR, whose bit 8
 //! enables the APIC), 0x200..0x280 the request register (IRR: the vectors
 //! pending on the CPU), 0x280 the error status (ESR), 0x300 and 0x310 the
-//! interrupt command (ICR), 0x2f0 and 0x320..0x380 the local vector table
-//! (LVT: CMCI, timer, thermal, performance counter, LINT0, LINT1, error), and
-//! 0x380, 0x390 and 0x3e0 the timer's initial count, current count and divide
-//! configuration. Other offsets read 0 and ignore writes.
+//! interrupt command (ICR), 0x320..0x380 the local vector table (LVT: timer,
+//! thermal, performance counter, LINT0, LINT1, error), and 0x380, 0x390 and
+//! 0x3e0 the timer's initial count, current count and divide configuration.
+//! An access to another offset (0x2f0, the CMCI entry of newer APICs, among
+//! them) reads 0, changes nothing, and sets "illegal register address" (bit
+//! 7) in the ESR, which then stays set, as on QEMU.
+//!
+//! The boot CPU's local APIC starts as SeaBIOS, the firmware with which QEMU
+//! boots a PC by default, leaves it: enabled (SVR 0x1ff), LINT0 as ExtINT
+//! (0x8700) and LINT1 as NMI (0x8400), and the low half of the ICR as the
+//! firmware's start-up message to the other CPUs left it (0xc4610). The other
+//! CPUs' start as QEMU resets them (disabled, every LVT entry masked); what the
+//! firmware leaves there has not been measured. The registers and what they
+//! keep of a write are checked against QEMU 10.2.1 by
+//! `dev/qemu-reference/lapic` and `tests/pass/kmiri/qemu-ref-lapic.rs`.
 //!
 //! The timer counts down from the initial count at the machine clock
 //! (`clock.rs`, a nanosecond per tick, the 1 GHz bus of QEMU's APIC) divided
@@ -66,9 +77,13 @@ const LVT_TIMER_PERIODIC: u32 = 1 << 17;
 const LVT_TIMER_TSC_DEADLINE: u32 = 1 << 18;
 const SVR_ENABLE: u32 = 1 << 8;
 
-/// LVT entries, by offset: 0x2f0 CMCI, then 0x320..0x380.
-const LVT_CMCI: usize = 0;
-const LVT_TIMER: usize = 1;
+/// LVT entries, by offset from 0x320: timer, thermal, performance counter,
+/// LINT0, LINT1, error.
+const LVT_TIMER: usize = 0;
+const LVT_LINT0: usize = 3;
+const LVT_LINT1: usize = 4;
+/// ESR: an access to an offset that is no register.
+const ESR_ILLEGAL_ADDRESS: u32 = 1 << 7;
 
 /// The local APIC of one CPU.
 #[derive(Clone, Debug)]
@@ -80,8 +95,9 @@ struct Lapic {
     svr: u32,
     icr_high: u32,
     icr_low: u32,
-    /// CMCI, timer, thermal, performance counter, LINT0, LINT1, error.
-    lvt: [u32; 7],
+    esr: u32,
+    /// Timer, thermal, performance counter, LINT0, LINT1, error.
+    lvt: [u32; 6],
     initial_count: u32,
     divide_conf: u32,
     /// The time at which the initial count was written.
@@ -92,7 +108,7 @@ struct Lapic {
 
 impl Lapic {
     fn new(cpu: usize) -> Self {
-        Self {
+        let mut apic = Self {
             id: (cpu as u32) << 24,
             tpr: 0,
             ldr: 0,
@@ -100,12 +116,21 @@ impl Lapic {
             svr: 0xff,
             icr_high: 0,
             icr_low: 0,
-            lvt: [LVT_MASKED; 7],
+            esr: 0,
+            lvt: [LVT_MASKED; 6],
             initial_count: 0,
             divide_conf: 0,
             load_time: 0,
             next_time: None,
+        };
+        if cpu == 0 {
+            // The boot CPU, as the firmware leaves it.
+            apic.svr = 0x1ff;
+            apic.icr_low = 0xc4610;
+            apic.lvt[LVT_LINT0] = 0x8700;
+            apic.lvt[LVT_LINT1] = 0x8400;
         }
+        apic
     }
 
     /// log2 of the bus cycles per count, from the divide configuration
@@ -194,14 +219,20 @@ impl LocalApics {
                     .filter(|&&v| v >= first && u32::from(v) < u32::from(first) + 32)
                     .fold(0, |bits, &v| bits | 1 << (v - first))
             }
-            0x2f => apic.lvt[LVT_CMCI],
+            0x28 => apic.esr,
             0x30 => apic.icr_low,
             0x31 => apic.icr_high,
-            0x32..=0x37 => apic.lvt[(reg - 0x31) as usize],
+            0x32..=0x37 => apic.lvt[(reg - 0x32) as usize],
             0x38 => apic.initial_count,
             0x39 => apic.current_count(now),
             0x3e => apic.divide_conf,
-            _ => 0,
+            // The arbitration priority, EOI, and the in-service and trigger
+            // mode registers: nothing is in service.
+            0x09 | 0x0b | 0x10..=0x1f => 0,
+            _ => {
+                apic.esr |= ESR_ILLEGAL_ADDRESS;
+                0
+            }
         }
     }
 
@@ -229,7 +260,6 @@ impl LocalApics {
                     }
                 }
             }
-            0x2f => apic.lvt[LVT_CMCI] = value,
             0x30 => {
                 apic.icr_low = value & !(1 << 12);
                 let high = apic.icr_high;
@@ -237,7 +267,7 @@ impl LocalApics {
             }
             0x31 => apic.icr_high = value & 0xff00_0000,
             0x32..=0x37 => {
-                let index = (reg - 0x31) as usize;
+                let index = (reg - 0x32) as usize;
                 let mut value = value;
                 if apic.svr & SVR_ENABLE == 0 {
                     value |= LVT_MASKED;
@@ -261,8 +291,10 @@ impl LocalApics {
                 apic.divide_conf = value & 0xb;
                 apic.next_time = apic.next_timer(now);
             }
-            // EOI, ESR, and the read-only or reserved registers.
-            _ => {}
+            // The version, the priorities, EOI, the in-service, trigger mode
+            // and request registers, ESR and the current count take no write.
+            0x03 | 0x09 | 0x0a | 0x0b | 0x10..=0x28 | 0x39 => {}
+            _ => apic.esr |= ESR_ILLEGAL_ADDRESS,
         }
         interp_ok(())
     }
