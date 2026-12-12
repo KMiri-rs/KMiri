@@ -59,6 +59,14 @@ pub trait Device {
         end > base && paddr < base + size
     }
 
+    /// The register window (base, size) that holds `paddr`, if the device has
+    /// one there. By default, the window; a device whose registers move gives
+    /// the one they are in now.
+    fn window_at(&self, paddr: u64) -> Option<(u64, u64)> {
+        let (base, size) = self.window();
+        (base..base + size).contains(&paddr).then_some((base, size))
+    }
+
     /// The I/O port ranges the device decodes, as (first port, number of
     /// ports). An access to a port outside all of them finds a floating bus.
     fn port_ranges(&self) -> Vec<(u16, u16)> {
@@ -282,8 +290,8 @@ pub fn device_window_at(machine: &MiriMachine<'_>, paddr: u64) -> Option<(u64, u
     fixed
         .into_iter()
         .flatten()
-        .chain(machine.devices.iter().flatten().map(|device| device.window()))
         .find(|&(base, size)| (base..base + size).contains(&paddr))
+        .or_else(|| machine.devices.iter().flatten().find_map(|device| device.window_at(paddr)))
 }
 
 /// Whether the `size` bytes at physical address `paddr` overlap the register

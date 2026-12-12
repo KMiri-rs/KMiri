@@ -515,6 +515,13 @@ impl Device for PciHost {
             || self.windows.iter().any(|&(addr, size, ..)| end > addr && paddr < addr + size)
     }
 
+    fn window_at(&self, paddr: u64) -> Option<(u64, u64)> {
+        // The configuration space, or the BAR of a function that is mapped there.
+        std::iter::once((self.ecam_base, self.ecam_size))
+            .chain(self.windows.iter().map(|&(addr, size, ..)| (addr, size)))
+            .find(|&(base, size)| (base..base + size).contains(&paddr))
+    }
+
     fn port_ranges(&self) -> Vec<(u16, u16)> {
         // Not 0xcf9, where q35's chipset has its reset control register: it
         // floats, as before this device.
