@@ -40,7 +40,8 @@ struct InjectState {
 /// What the config asks about one function instance.
 struct InstancePoints {
     name: String,
-    /// The `[[irq.inject]]` entries whose `function` the name contains.
+    /// The `[[irq.inject]]` entries whose `function` the name contains, or
+    /// is, for an entry with `exact`.
     inject: Vec<usize>,
     /// Whether the name contains one of `list_points`.
     list: bool,
@@ -99,7 +100,13 @@ impl<'tcx> IrqPoints<'tcx> {
                 .inject()
                 .iter()
                 .enumerate()
-                .filter(|(_, inject)| name.contains(inject.function.as_str()))
+                .filter(|(_, inject)| {
+                    if inject.exact {
+                        name == inject.function
+                    } else {
+                        name.contains(inject.function.as_str())
+                    }
+                })
                 .map(|(i, _)| i)
                 .collect();
             let list = config.list_points().iter().any(|s| name.contains(s.as_str()));
