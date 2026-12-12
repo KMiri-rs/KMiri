@@ -15,3 +15,13 @@ end = "__kmiri_calls_end"
 name = ".kmiri_none"
 start = "__kmiri_none_start"
 end = "__kmiri_none_end"
+
+[[link_section]]
+name = ".kmiri_linkme"
+start = "__kmiri_linkme_start"
+end = "__kmiri_linkme_end"
+
+[[link_section]]
+name = ".kmiri_linkme_empty"
+start = "__kmiri_linkme_empty_start"
+end = "__kmiri_linkme_empty_end"
