@@ -1,0 +1,19 @@
+error: unsupported operation: interrupt vector 48 arrived on CPU 0 with interrupts on, but the kernel registered no interrupt entry (`kern_miri_register_irq_entry`)
+  --> tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + $HEX), 4, 0) }
+   |                                                                    ^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: utils::notify
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
+           1: utils::request
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
+           2: main
+               at tests/fail/kmiri/irq-arrives-without-entry.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

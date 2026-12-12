@@ -441,7 +441,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let event_id = pending.event_id;
             let vector = pending.vector;
             let source = pending.source;
-            let entry = ecx.machine.irq_entry.unwrap();
+            let Some(entry) = ecx.machine.irq_entry else {
+                throw_unsup_format!(
+                    "interrupt vector {vector} arrived on CPU {cpu} with interrupts on, but the kernel registered no interrupt entry (`kern_miri_register_irq_entry`)"
+                );
+            };
             let return_block = loc.block;
             // In a handler that turned interrupts on, the interrupt nests.
             let depth = ecx.machine.cpu_irq_depth(cpu);
