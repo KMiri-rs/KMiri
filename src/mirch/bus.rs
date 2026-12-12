@@ -25,7 +25,7 @@
 use rustc_middle::ty::{self, Ty};
 
 use super::{
-    Hpet, LocalApics, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk,
+    Hpet, I8042, LocalApics, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk,
     VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
@@ -113,6 +113,14 @@ pub trait Device {
         0
     }
 
+    /// The connected interrupt lines of the device, each with how many times
+    /// the device has asserted it so far (as `irq_asserts`). By default, the
+    /// line of `irq_line`; a device with several lines (the keyboard and mouse
+    /// lines of the i8042, `i8042.rs`) gives them all.
+    fn irq_lines(&self) -> Vec<(u32, u64)> {
+        self.irq_line().map(|line| (line, self.irq_asserts())).into_iter().collect()
+    }
+
     /// The messages the device has sent to the local APICs (MSI, MSI-X) since
     /// the last call: for each, the device's PCI slot, the destination APIC
     /// ID and the vector.
@@ -170,9 +178,9 @@ pub fn route_device_lines(machine: &mut MiriMachine<'_>) {
         .devices
         .iter()
         .enumerate()
-        .filter_map(|(index, device)| {
-            let device = device.as_ref()?;
-            Some((index, device.irq_line()?, device.irq_asserts()))
+        .filter_map(|(index, device)| Some((index, device.as_ref()?)))
+        .flat_map(|(index, device)| {
+            device.irq_lines().into_iter().map(move |(line, asserts)| (index, line, asserts))
         })
         .collect();
     let messages = machine.ioapic.as_mut().unwrap().take_assertions(&lines);
@@ -201,6 +209,9 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     }
     if let Some(hpet) = toml.hpet() {
         devices.push(Some(Box::new(Hpet::new(hpet))));
+    }
+    if let Some(i8042) = toml.i8042() {
+        devices.push(Some(Box::new(I8042::new(i8042))));
     }
     for transport in toml.virtio_mmio_empty() {
         devices.push(Some(Box::new(VirtioMmioEmpty::new(transport))));

@@ -13,6 +13,7 @@ use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
 use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::hpet::{HPET_MAX_TIMERS, HPET_WINDOW, HpetConfigToml};
+use super::i8042::{I8042_NUM_IRQS, I8042ConfigToml};
 use super::lapic::{LAPIC_WINDOW, LapicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
 use super::virtio_blk::VirtioBlkConfigToml;
@@ -97,6 +98,9 @@ pub struct KMiriConfigToml {
     /// The high precision event timer (`hpet.rs`).
     #[serde(default)]
     hpet: Option<HpetConfigToml>,
+    /// The i8042 keyboard controller (`i8042.rs`).
+    #[serde(default)]
+    i8042: Option<I8042ConfigToml>,
     /// The ACPI tables of the machine (`acpi.rs`).
     #[serde(default)]
     acpi: Option<AcpiConfigToml>,
@@ -601,6 +605,14 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if let Some(i8042) = &config.i8042
+            && (i8042.kbd_irq >= I8042_NUM_IRQS || i8042.mouse_irq >= I8042_NUM_IRQS)
+        {
+            return Err(format!(
+                "invalid `[i8042]` in `{}`: `kbd_irq` and `mouse_irq` must be ISA interrupt lines, below {I8042_NUM_IRQS}",
+                path.display()
+            ));
+        }
         if let Some(acpi) = &config.acpi
             && (config.ioapic.is_none()
                 || acpi.base_addr.is_some_and(|base| base % ACPI_BLOCK_SIZE as u64 != 0))
@@ -927,6 +939,11 @@ impl KMiriConfigToml {
     pub fn hpet(&self) -> Option<&HpetConfigToml> {
         self.hpet.as_ref()
     }
+
+    pub fn i8042(&self) -> Option<&I8042ConfigToml> {
+        self.i8042.as_ref()
+    }
+
     pub fn acpi(&self) -> Option<&AcpiConfigToml> {
         self.acpi.as_ref()
     }

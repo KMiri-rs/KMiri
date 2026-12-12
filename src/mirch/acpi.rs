@@ -11,7 +11,8 @@
 //! - XSDT listing the FADT and the MADT;
 //! - FADT, revision 6, with hardware-reduced ACPI and an empty DSDT. Unlike
 //!   microvm's, its IA-PC boot flags say that the machine has no 8042, no VGA
-//!   and no CMOS RTC, and it has no reset register: KMiri models none of them;
+//!   and no CMOS RTC, and it has no reset register: KMiri models none of them
+//!   (the 8042 of `[i8042]` is a device of a PC with a BIOS, not of microvm);
 //! - MADT: the local APIC at `0xfee0_0000`, one enabled local APIC per CPU
 //!   with the CPU number as processor UID and APIC ID (KMiri's CPU numbers are
 //!   the APIC IDs), and the I/O APIC of `[ioapic]` with GSI base 0. Its flags
