@@ -455,6 +455,20 @@ impl KMiriConfigToml {
                 *file = path.parent().unwrap_or(Path::new(".")).join(&*file);
             }
         }
+        {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            let invalid = |section: &str, err: String| {
+                format!("invalid `{section}` in `{}`: {err}", path.display())
+            };
+            if let Some(blk) = &mut config.virtio_blk {
+                super::virtio_blk::load_disk_image(dir, &blk.file, &mut blk.capacity_sectors, &mut blk.image)
+                    .map_err(|err| invalid("[virtio_blk]", err))?;
+            }
+            for blk in &mut config.virtio_blk_pci {
+                super::virtio_blk::load_disk_image(dir, &blk.file, &mut blk.capacity_sectors, &mut blk.image)
+                    .map_err(|err| invalid("[[virtio_blk_pci]]", err))?;
+            }
+        }
         if let Some(initrd) = &mut config.initrd {
             let file = path.parent().unwrap_or(Path::new(".")).join(&initrd.file);
             initrd.contents = fs::read(&file).map_err(|err| {

@@ -1,0 +1,22 @@
+total_mem_size = 0x08000000
+
+[irq]
+enabled = true
+enabled_at_start = false
+
+[ioapic]
+
+[acpi]
+
+# QEMU q35's layout: the configuration space at 0xb0000000 for 256 buses
+# (KMiri's default is 1 bus), 64-bit BARs from 0xfe000000.
+[pci]
+buses = 256
+
+[[virtio_rng_pci]]
+slot = 1
+
+[[virtio_blk_pci]]
+slot = 2
+# The disk starts as this image and has its size: one sector.
+file = "kalloc-file.bin"

@@ -235,7 +235,7 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
             functions.push((rng.slot, Box::new(VirtioPci::new(PCI_CLASS_OTHERS, 0, rng.vectors, Box::new(VirtioRng)))));
         }
         for blk in toml.virtio_blk_pci() {
-            let device = Box::new(VirtioBlk::with_capacity(blk.capacity_sectors));
+            let device = Box::new(VirtioBlk::with_disk(blk.capacity_sectors, blk.image.as_deref()));
             functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, blk.vectors, device))));
         }
         devices.push(Some(Box::new(PciHost::new(pci, functions))));

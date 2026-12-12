@@ -114,7 +114,14 @@ pub struct VirtioRngPciConfigToml {
 #[serde(deny_unknown_fields)]
 pub struct VirtioBlkPciConfigToml {
     pub slot: u8,
+    /// The size of the disk; with `file`, by default the size of the image.
+    #[serde(default)]
     pub capacity_sectors: u64,
+    /// A disk image that the disk starts with, as for `[virtio_blk]`.
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(skip)]
+    pub image: Option<Vec<u8>>,
     /// Ticks from a notification to the completion of the requests, as for
     /// `[virtio_blk]`.
     #[serde(default)]

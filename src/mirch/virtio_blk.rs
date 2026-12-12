@@ -14,7 +14,11 @@
 //! `delay` ticks after the driver notifies the queue.
 //!
 //! The disk holds `capacity_sectors` sectors of 512 bytes. Byte `i` of the
-//! disk is initially `i % 251`, so a read can be told from zeroed memory.
+//! disk is initially `i % 251`, so a read can be told from zeroed memory. With
+//! `file`, the disk starts as that disk image instead (QEMU's `-drive
+//! file=...,format=raw`): as many sectors as the image fills if
+//! `capacity_sectors` is not given, zeros after the image otherwise. Writes
+//! stay in memory; the file is not changed.
 
 use serde::Deserialize;
 
@@ -38,7 +42,15 @@ const SECTOR_SIZE: u64 = 512;
 pub struct VirtioBlkConfigToml {
     /// The physical address of the register window, outside RAM.
     pub mmio_base: u64,
+    /// The size of the disk; with `file`, by default the size of the image.
+    #[serde(default)]
     pub capacity_sectors: u64,
+    /// A disk image that the disk starts with. A relative path is taken from
+    /// the directory of the configuration file.
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(skip)]
+    pub image: Option<Vec<u8>>,
     /// The interrupt line of the transport (`virtio_mmio.rs`), if connected.
     #[serde(default)]
     pub irq: Option<u32>,
@@ -47,6 +59,39 @@ pub struct VirtioBlkConfigToml {
     /// store returns.
     #[serde(default)]
     pub delay: u64,
+}
+
+/// Reads the disk image of a block device of the config in `dir`, and gives
+/// the device the size of the image if the config gives none. The error is
+/// the reason the disk is invalid.
+pub fn load_disk_image(
+    dir: &std::path::Path,
+    file: &Option<String>,
+    capacity_sectors: &mut u64,
+    image: &mut Option<Vec<u8>>,
+) -> Result<(), String> {
+    let Some(file) = file else {
+        return if *capacity_sectors == 0 {
+            Err("a disk needs `capacity_sectors` or a `file`".to_owned())
+        } else {
+            Ok(())
+        };
+    };
+    let path = dir.join(file);
+    let bytes = std::fs::read(&path)
+        .map_err(|err| format!("failed to read the disk image `{}`: {err}", path.display()))?;
+    let sectors = (bytes.len() as u64).div_ceil(SECTOR_SIZE);
+    if *capacity_sectors == 0 {
+        *capacity_sectors = sectors;
+    }
+    if sectors == 0 || sectors > *capacity_sectors {
+        return Err(format!(
+            "the disk image `{}` holds {sectors} sectors: it must not be empty and must fit in `capacity_sectors`",
+            path.display()
+        ));
+    }
+    *image = Some(bytes);
+    Ok(())
 }
 
 /// The disk, as the file `StdIoBackend` expects.
@@ -110,13 +155,21 @@ pub struct VirtioBlk {
 
 impl VirtioBlk {
     pub fn new(config: &VirtioBlkConfigToml) -> Self {
-        Self::with_capacity(config.capacity_sectors)
+        Self::with_disk(config.capacity_sectors, config.image.as_deref())
     }
 
-    /// A disk of `capacity_sectors` sectors.
-    pub fn with_capacity(capacity_sectors: u64) -> Self {
+    /// A disk of `capacity_sectors` sectors that starts as `image`, or
+    /// without one with byte `i` being `i % 251`.
+    pub fn with_disk(capacity_sectors: u64, image: Option<&[u8]>) -> Self {
         let size = capacity_sectors * SECTOR_SIZE;
-        let bytes = (0..size).map(|i| (i % 251) as u8).collect();
+        let bytes = match image {
+            Some(image) => {
+                let mut bytes = image.to_vec();
+                bytes.resize(size as usize, 0);
+                bytes
+            }
+            None => (0..size).map(|i| (i % 251) as u8).collect(),
+        };
         // No device-specific feature: flush, discard and write zeroes stay
         // unsupported, as before.
         let disk = StdIoBackend::new(Disk(Cursor::new(bytes)), 0)
