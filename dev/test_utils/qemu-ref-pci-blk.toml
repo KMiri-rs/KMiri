@@ -1,0 +1,17 @@
+total_mem_size = 0x08000000
+
+[irq]
+enabled = true
+enabled_at_start = false
+
+[ioapic]
+
+[acpi]
+
+# QEMU q35's host bridge, with a virtio block device of 8 sectors in slot 9, for
+# `qemu-ref-pci-virtio-blk`.
+[pci]
+
+[[virtio_blk_pci]]
+slot = 9
+capacity_sectors = 8

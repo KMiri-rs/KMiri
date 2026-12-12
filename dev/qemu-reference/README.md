@@ -26,7 +26,8 @@ fails on any line where KMiri's model answers differently from QEMU.
   and configuration space, the virtio PCI transport and MSI-X, seen through
   an entropy device; `NAME/qemu-args` adds the device to QEMU's machine),
   `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`, `riscv-pflash`, and what a
-  driver finds of a virtio device before it sets it up (`pci-virtio-net`, `pci-virtio-console`).
+  driver finds of a virtio device before it sets it up (`pci-virtio-net`,
+  `pci-virtio-console`, `pci-virtio-blk`, `riscv-virtio-gpu`).
 - Guests that measure behavior over time are written by hand, and so are
   their tests: `pit`, `lapic-timer`, `hpet-timer`, `riscv-interrupts`. They
   count interrupts in a stretch of time that ends well away from any expected
@@ -81,8 +82,9 @@ Differences between the models and QEMU that these tests showed, all fixed:
 No difference was found in the I/O APIC, in the HPET's registers, in the
 interrupt counts of the PIT's other modes, the local APIC timer and the HPET,
 or in the rest of the PCI configuration space, the virtio common
-configuration and the MSI-X table, or in the CFI flash (erase, program and
-the status register).
+configuration and the MSI-X table, in the CFI flash (erase, program and the
+status register), or in what a driver finds of the virtio GPU (features,
+queues, configuration) and of the block device's queue and capacity.
 
 ## Where QEMU differs from a specification
 
@@ -111,6 +113,13 @@ is tested on. The cases these tests showed (QEMU 10.2.1):
 - 16550 UART: with the FIFOs on, data below the trigger level raises the
   character timeout interrupt at once; QEMU raises it four character times
   after the last byte arrived or was read.
+- virtio block device: QEMU's offers the features `SEG_MAX`, `GEOMETRY`,
+  `BLK_SIZE`, `FLUSH`, `TOPOLOGY`, `CONFIG_WCE`, `DISCARD`, `WRITE_ZEROES`,
+  `INDIRECT_DESC`, `EVENT_IDX` and `RING_RESET`, and fills the configuration
+  that goes with them; the model offers none of them (`VERSION_1` alone), so
+  a driver uses the device in its simplest form. And SeaBIOS, which looks
+  for a disk to start from, leaves QEMU's device with the status 0x0b; the
+  model's starts at 0 (a driver resets the device first).
 - HPET: a periodic timer whose comparator is set far behind the counter.
   QEMU and the model then differ in when the first interrupt comes; no
   kernel KMiri runs sets a timer up that way.

@@ -1,0 +1,16 @@
+magic=74726976
+version=2
+device-id=10
+vendor=554d4551
+features.0=30000002
+features.1=101
+queue0.max=400
+queue1.max=400
+queue2.max=0
+events-read=0
+events-clear=0
+scanouts=1
+capsets=0
+config-generation=0
+status=0
+done
