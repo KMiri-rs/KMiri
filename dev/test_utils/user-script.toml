@@ -1,0 +1,45 @@
+total_mem_size = 0x08000000
+
+# The user program of the user-script test: it maps a buffer, writes to it
+# and passes it to system calls.
+[[user.step]]
+name = "buf"
+nr = 9
+args = ["0", "0x1000", "3"]
+expect = "0x40000000"
+
+[[user.step]]
+write = "$buf"
+data = "hello"
+
+[[user.step]]
+nr = 1
+args = ["1", "$buf", "5"]
+expect = "5"
+
+[[user.step]]
+nr = 0
+args = ["0", "$buf+16", "3"]
+expect = "3"
+
+[[user.step]]
+check = "$buf+16"
+data = "abc"
+
+[[user.step]]
+write = "$buf+0x200000"
+data = "pool"
+
+[[user.step]]
+nr = 1
+args = ["1", "$buf+0x200000", "4"]
+expect = "4"
+
+[[user.step]]
+nr = 1
+args = ["7", "$buf", "5"]
+expect = "-9"
+
+[[user.step]]
+nr = 60
+args = ["0"]

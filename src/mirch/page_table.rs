@@ -170,6 +170,37 @@ impl PageTable {
         Some(paddr)
     }
 
+    /// Translates `vaddr` as an access from user mode does: every level must
+    /// be present and allow user access, and for a write also writing.
+    /// Otherwise the access faults: `Err(present)`, where `present` tells a
+    /// protection fault from a missing page.
+    pub fn user_walk(&self, vaddr: usize, write: bool) -> Result<usize, bool> {
+        const WRITABLE_BIT_MASK: usize = 1 << 1;
+        const USER_BIT_MASK: usize = 1 << 2;
+        const PTE_MASK: usize = 0xF_FFFF_FFFF_F000;
+        let mut table = self.root_paddr;
+        let mut level = NR_LEVELS;
+        loop {
+            let index = Self::pte_index(vaddr, level);
+            // SAFETY: page table nodes lie in the simulated physical memory.
+            let pte = unsafe {
+                *(super::paddr_to_mem(table + index * core::mem::size_of::<usize>()) as *const usize)
+            };
+            if pte & Self::PRESENT_BIT_MASK == 0 {
+                return Err(false);
+            }
+            if pte & USER_BIT_MASK == 0 || (write && pte & WRITABLE_BIT_MASK == 0) {
+                return Err(true);
+            }
+            let span = super::page_size() << ((level - 1) * Self::PTE_INDEX_BITS);
+            if level == 1 || pte & Self::HUGE_BIT_MASK != 0 {
+                return Ok((pte & PTE_MASK & !(span - 1)) + (vaddr & (span - 1)));
+            }
+            table = pte & PTE_MASK;
+            level -= 1;
+        }
+    }
+
     /// Translates `vaddr` for an access by the kernel, as the CPU does: every
     /// level's entry must be present, and for a write also writable (x86-64
     /// with `CR0.WP` set, which makes the kernel obey read-only mappings too).

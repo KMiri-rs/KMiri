@@ -127,6 +127,10 @@ pub struct KMiriConfigToml {
     /// (QEMU's `-append`; `kern_miri_cmdline`).
     #[serde(default)]
     cmdline: Option<String>,
+    /// The user program, as a script of system calls
+    /// (`shims/kmiri_user.rs`).
+    #[serde(default)]
+    user: Option<UserToml>,
     /// The values the CPU registers have at kernel entry (`mirch/cpu_regs.rs`).
     #[serde(default)]
     cpu_reg: Vec<CpuRegToml>,
@@ -188,6 +192,28 @@ pub struct InitrdToml {
     #[serde(skip)]
     pub contents: Vec<u8>,
 }
+
+/// `[user]`: the steps of the user program (`shims/kmiri_user.rs`).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct UserToml {
+    #[serde(default)]
+    pub step: Vec<UserStepToml>,
+}
+
+/// One `[[user.step]]` (`shims/kmiri_user.rs`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserStepToml {
+    pub nr: Option<u64>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub name: Option<String>,
+    pub expect: Option<String>,
+    pub write: Option<String>,
+    pub check: Option<String>,
+    pub data: Option<String>,
+}
+
 /// Kind of a firmware memory map entry in `kmiri.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -881,6 +907,11 @@ impl KMiriConfigToml {
     pub fn cmdline(&self) -> Option<&str> {
         self.cmdline.as_deref()
     }
+
+    pub fn user(&self) -> Option<&UserToml> {
+        self.user.as_ref()
+    }
+
     pub fn cpu_regs(&self) -> &[CpuRegToml] {
         &self.cpu_reg
     }

@@ -1,0 +1,12 @@
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: returned 5
+error: abnormal termination: user script step 0: system call ID returned 5, expected 7
+  --> tests/fail/kmiri/user-script-unexpected-return.rs:LL:CC
+   |
+LL |         kern_miri_user_step(5, &mut out);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

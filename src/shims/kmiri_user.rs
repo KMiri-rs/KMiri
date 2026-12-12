@@ -1,0 +1,251 @@
+//! KMiri: a user program as a script of system calls.
+//!
+//! Where a kernel natively returns to user mode, its port layer calls
+//! `kern_miri_user_step(prev_ret, out)`, and KMiri takes the next step of the
+//! `[[user.step]]` script of its config. The call returns what the user program
+//! does next:
+//!
+//! - 0, a system call: `out[0]` is its number and `out[1..7]` are its six
+//!   arguments. `prev_ret` of the next call is its return value.
+//! - 1, a page fault on a user access: `out[0]` is the address, `out[1]` is 1
+//!   for a write, and `out[2]` is 1 if the page was present (a protection
+//!   fault). After the kernel handled it, the next call retries the access.
+//!
+//! The process, its threads, its file table and its address space are the
+//! kernel's own objects. Only what the user program itself would compute is
+//! scripted. A step is one of
+//!
+//! - `nr = N, args = [...]`: a system call. An argument is an integer
+//!   (decimal, `0x`, `0o`, maybe negative) or `$name`, `$name+off`,
+//!   `$name-off`: the return value of the earlier step called `name`.
+//!   `expect`, in the same syntax, checks the return value.
+//! - `write = "<addr>", data = "<bytes>"`: the program writes `data` to its
+//!   memory.
+//! - `check = "<addr>", data = "<bytes>"`: the program reads its memory and
+//!   compares it with `data`.
+//!
+//! A user access goes through the current page table with the permissions of
+//! user mode (`PageTable::user_walk`); without them the step is a page fault
+//! for the kernel to handle. The memory must be untyped pages, as the frames
+//! of a user address space are. The script must end with the program's exit:
+//! running past its end is an error. Only one user thread is scripted.
+
+use std::collections::BTreeMap;
+
+use rustc_abi::Size;
+
+use crate::*;
+
+/// Where the script is.
+#[derive(Default, Debug)]
+pub struct UserScript {
+    next: usize,
+    pending: Option<Pending>,
+    values: BTreeMap<String, u64>,
+}
+
+/// Where the bytes of one page of a user access of the script live.
+#[derive(Clone, Copy)]
+enum UserBytes {
+    /// In the interpreter allocation of a kernel object, through this pointer.
+    Allocation(Pointer),
+    /// As raw bytes of the simulated physical memory, at this address.
+    Physical(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Pending {
+    /// The system call of this step has not returned yet.
+    Syscall(usize),
+    /// The access of this step faulted; it is retried.
+    Fault(usize),
+}
+
+/// What the user program does next.
+pub enum UserEvent {
+    Syscall([u64; 7]),
+    PageFault { addr: u64, write: bool, present: bool },
+}
+
+fn parse_int(s: &str) -> Result<i64, String> {
+    let (neg, digits) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let value = if let Some(hex) = digits.strip_prefix("0x") {
+        i64::from_str_radix(hex, 16)
+    } else if let Some(oct) = digits.strip_prefix("0o") {
+        i64::from_str_radix(oct, 8)
+    } else {
+        digits.parse()
+    }
+    .map_err(|err| format!("bad integer `{s}` in the user script: {err}"))?;
+    Ok(if neg { -value } else { value })
+}
+
+fn eval(expr: &str, values: &BTreeMap<String, u64>) -> Result<u64, String> {
+    let expr = expr.trim();
+    let Some(rest) = expr.strip_prefix('$') else {
+        return parse_int(expr).map(|v| v as u64);
+    };
+    let (name, off) = match rest.find(['+', '-']) {
+        Some(i) => (&rest[..i], parse_int(&rest[i..])?),
+        None => (rest, 0),
+    };
+    let base = *values
+        .get(name)
+        .ok_or_else(|| format!("the user script refers to `${name}`, which no earlier step is called"))?;
+    Ok(base.wrapping_add(off as u64))
+}
+
+fn eval_step<'tcx>(expr: &str, values: &BTreeMap<String, u64>) -> InterpResult<'tcx, u64> {
+    match eval(expr, values) {
+        Ok(value) => interp_ok(value),
+        Err(err) => throw_unsup_format!("{err}"),
+    }
+}
+
+impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
+pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
+    /// `kern_miri_user_step`: see the module documentation.
+    fn kmiri_user_step(&mut self, prev_ret: u64) -> InterpResult<'tcx, UserEvent> {
+        let this = self.eval_context_mut();
+        let Some(steps) =
+            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.user()).map(|u| u.step.clone())
+        else {
+            throw_unsup_format!(
+                "the kernel entered user mode, but the KMiri config has no `[[user.step]]` script"
+            );
+        };
+        let mut st = std::mem::take(&mut *this.machine.user_script.borrow_mut());
+        match st.pending.take() {
+            Some(Pending::Syscall(i)) => {
+                let step = &steps[i];
+                eprintln!("[kmiri user] step {i}: returned {}", prev_ret as i64);
+                if let Some(name) = &step.name {
+                    st.values.insert(name.clone(), prev_ret);
+                }
+                if let Some(expect) = &step.expect {
+                    let want = eval_step(expect, &st.values)?;
+                    if want != prev_ret {
+                        throw_machine_stop!(TerminationInfo::Abort(format!(
+                            "user script step {i}: system call {} returned {}, expected {}",
+                            step.nr.unwrap_or(0),
+                            prev_ret as i64,
+                            want as i64
+                        )));
+                    }
+                }
+            }
+            Some(Pending::Fault(i)) => st.next = i,
+            None => {}
+        }
+        loop {
+            let i = st.next;
+            let Some(step) = steps.get(i) else {
+                throw_unsup_format!(
+                    "the kernel returned to user mode after the last step of the user script, which must end with the program's exit"
+                );
+            };
+            if let Some(nr) = step.nr {
+                if step.args.len() > 6 || step.write.is_some() || step.check.is_some() {
+                    throw_unsup_format!(
+                        "user script step {i}: a system call has at most 6 arguments and no `write` or `check`"
+                    );
+                }
+                let mut regs = [0u64; 7];
+                regs[0] = nr;
+                for (k, arg) in step.args.iter().enumerate() {
+                    regs[k + 1] = eval_step(arg, &st.values)?;
+                }
+                eprintln!(
+                    "[kmiri user] step {i}: syscall {nr}({})",
+                    regs[1..=step.args.len()].iter().map(|v| format!("{v:#x}")).collect::<Vec<_>>().join(", ")
+                );
+                st.pending = Some(Pending::Syscall(i));
+                st.next = i + 1;
+                *this.machine.user_script.borrow_mut() = st;
+                return interp_ok(UserEvent::Syscall(regs));
+            }
+            let (addr, write) = match (&step.write, &step.check) {
+                (Some(addr), None) => (addr, true),
+                (None, Some(addr)) => (addr, false),
+                _ => throw_unsup_format!(
+                    "user script step {i}: a step has exactly one of `nr`, `write` and `check`"
+                ),
+            };
+            let addr = eval_step(addr, &st.values)?;
+            let data = step.data.as_deref().unwrap_or("").as_bytes();
+            // Translate every page first, so that an access is all or nothing.
+            let page = mirch::page_size() as u64;
+            let mut chunks = Vec::new();
+            let mut done = 0u64;
+            while done < data.len() as u64 {
+                let vaddr = addr + done;
+                let n = (page - vaddr % page).min(data.len() as u64 - done);
+                let walk = match mirch::physical_mem().page_table() {
+                    Some(pt) => pt.user_walk(vaddr as usize, write),
+                    None => Err(false),
+                };
+                if let Err(present) = walk {
+                    eprintln!(
+                        "[kmiri user] step {i}: page fault at {vaddr:#x} ({}, {})",
+                        if write { "write" } else { "read" },
+                        if present { "present" } else { "not present" }
+                    );
+                    st.pending = Some(Pending::Fault(i));
+                    *this.machine.user_script.borrow_mut() = st;
+                    return interp_ok(UserEvent::PageFault { addr: vaddr, write, present });
+                }
+                // A page that the kernel announced as an object (see
+                // `kern_miri_object_born`) is an interpreter allocation, which
+                // owns its bytes: the access goes through it, as an access of
+                // the kernel through a pointer cast from an integer does
+                // (`kernel_copy`). Any other page holds raw bytes.
+                let ptr = Pointer::new(Some(Provenance::Wildcard), Size::from_bytes(vaddr));
+                let at = if this.ptr_try_get_alloc_id(ptr, n as i64).is_ok() {
+                    this.check_ptr_access(ptr, Size::from_bytes(n), CheckInAllocMsg::MemoryAccess)?;
+                    UserBytes::Allocation(ptr)
+                } else {
+                    UserBytes::Physical(mirch::untyped_paddr(this, vaddr as usize, n as usize, write)?)
+                };
+                chunks.push((done as usize, at, n as usize));
+                done += n;
+            }
+            for (off, at, n) in chunks {
+                if write {
+                    match at {
+                        UserBytes::Allocation(ptr) =>
+                            this.write_bytes_ptr(ptr, data[off..off + n].iter().copied())?,
+                        UserBytes::Physical(paddr) =>
+                            mirch::physical_write_bytes(paddr, &data[off..off + n], this)?,
+                    }
+                } else {
+                    let got = match at {
+                        UserBytes::Allocation(ptr) =>
+                            this.read_bytes_ptr_strip_provenance(ptr, Size::from_bytes(n))?.to_vec(),
+                        // SAFETY: `untyped_paddr` checked that the bytes lie in
+                        // the simulated physical memory.
+                        UserBytes::Physical(paddr) =>
+                            unsafe { std::slice::from_raw_parts(mirch::paddr_to_mem(paddr), n) }.to_vec(),
+                    };
+                    if got != &data[off..off + n] {
+                        throw_machine_stop!(TerminationInfo::Abort(format!(
+                            "user script step {i}: memory at {:#x} holds {:?}, expected {:?}",
+                            addr + off as u64,
+                            String::from_utf8_lossy(&got),
+                            String::from_utf8_lossy(&data[off..off + n])
+                        )));
+                    }
+                }
+            }
+            eprintln!(
+                "[kmiri user] step {i}: {} {} bytes at {addr:#x}",
+                if write { "wrote" } else { "checked" },
+                data.len()
+            );
+            st.next = i + 1;
+        }
+    }
+}
+

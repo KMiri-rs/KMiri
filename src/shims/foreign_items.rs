@@ -1280,6 +1280,24 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_scalar(Scalar::from_target_usize(size, ecx), &place)?;
                 ecx.write_scalar(Scalar::from_target_usize(base, ecx), dest)?;
             }
+            // What the user program does next (`shims/kmiri_user.rs`).
+            "kern_miri_user_step" => {
+                let [prev_ret, out] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let prev_ret = ecx.read_target_usize(prev_ret)?;
+                let out = ecx.read_pointer(out)?;
+                let (kind, values) = match ecx.kmiri_user_step(prev_ret)? {
+                    crate::shims::kmiri_user::UserEvent::Syscall(regs) => (0, regs),
+                    crate::shims::kmiri_user::UserEvent::PageFault { addr, write, present } =>
+                        (1, [addr, write as u64, present as u64, 0, 0, 0, 0]),
+                };
+                for (i, value) in values.into_iter().enumerate() {
+                    let ptr = out.wrapping_offset(Size::from_bytes(8 * i as u64), ecx);
+                    let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
+                    ecx.write_scalar(Scalar::from_target_usize(value, ecx), &place)?;
+                }
+                ecx.write_scalar(Scalar::from_target_usize(kind, ecx), dest)?;
+            }
             "kern_miri_acpi_rsdp" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let rsdp = ecx.acpi_rsdp()?;
