@@ -96,6 +96,8 @@ const NO_VECTOR: u16 = 0xffff;
 /// device (SCSI storage), as QEMU sets them.
 pub const PCI_CLASS_OTHERS: u32 = 0x00_ff_00;
 pub const PCI_CLASS_SCSI: u32 = 0x01_00_00;
+/// A virtio network device (an Ethernet controller), as QEMU sets it.
+pub const PCI_CLASS_NETWORK_ETHERNET: u32 = 0x02_00_00;
 /// A virtio console (another communication device), as QEMU sets it.
 pub const PCI_CLASS_COMMUNICATION_OTHER: u32 = 0x07_80_00;
 
@@ -131,6 +133,27 @@ pub struct VirtioConsolePciConfigToml {
 
 fn default_console_vectors() -> usize {
     32
+}
+
+/// `[[virtio_net_pci]]` in the KMiri config: a network device
+/// (`virtio_net.rs`) in slot `slot` of bus 0.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VirtioNetPciConfigToml {
+    pub slot: u8,
+    /// The MAC address, as `52:54:00:12:34:56` (the default, QEMU's).
+    #[serde(default = "super::virtio_net::default_mac")]
+    pub mac: String,
+    #[serde(default)]
+    pub peer: super::virtio_net::VirtioNetPeer,
+    /// The number of MSI-X vectors (QEMU's `vectors` property; QEMU's default
+    /// for a network device with one queue pair is 4).
+    #[serde(default = "default_net_vectors")]
+    pub vectors: usize,
+}
+
+fn default_net_vectors() -> usize {
+    4
 }
 
 /// `[[virtio_blk_pci]]` in the KMiri config: a block device (`virtio_blk.rs`)

@@ -8,11 +8,15 @@ LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), size, value
    = note: stack backtrace:
            0: utils::reg_write
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           1: utils::init_device_queues
+           1: utils::reset_queues
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           2: utils::init_device
+           2: utils::init_queues
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           3: main
+           3: utils::init_device_queues
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
+           4: utils::init_device
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
+           5: main
                at tests/fail/kmiri/virtio-console-multiport-accepted.rs:LL:CC
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
