@@ -3004,7 +3004,17 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
                 );
             };
 
-            if !(current_sp == stack_addr_for_ret_value || current_sp == stack_addr_after_ret_ty) {
+            // Or a larger local of the caller was made live while the frame was popped,
+            // below the frame's locals: it is the lowest live stack allocation.
+            let at_lowest_live = thread
+                .live_stack_allocs
+                .borrow()
+                .first_key_value()
+                .is_some_and(|(&addr, _)| addr == current_sp);
+            if !(current_sp == stack_addr_for_ret_value
+                || current_sp == stack_addr_after_ret_ty
+                || at_lowest_live)
+            {
                 if let Some(caller_frame) = ecx.active_thread_stack().last() {
                     let caller_frame_ret_ty = caller_frame.return_place().layout;
                     let size = caller_frame_ret_ty.size.bytes();
