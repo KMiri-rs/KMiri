@@ -67,8 +67,15 @@ pub trait VirtioDevice {
     fn config_space(&self) -> Vec<u8> {
         (0..0x100).map(|offset| self.read_config(offset, 1) as u8).collect()
     }
+    /// The driver wrote `data` at `offset` in the configuration space.
+    fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
     /// Called when the driver resets the device.
     fn reset(&mut self) {}
+    /// A queue the device has to look at by itself (input arrived for it),
+    /// asked after each `notify`.
+    fn pending_queue(&mut self) -> Option<usize> {
+        None
+    }
     /// Uses the buffers the driver has made available in queue `index`.
     fn notify<'tcx>(
         &mut self,
@@ -284,6 +291,13 @@ impl VirtioCore {
         self.registers.config.device_status
     }
 
+    /// The driver wrote `data` at `offset` in the configuration space: the
+    /// device acts on it, and the space reads as the device has it then.
+    pub fn write_config(&mut self, offset: u64, data: &[u8]) {
+        self.device.write_config(offset, data);
+        self.registers.config.config_space = self.device.config_space();
+    }
+
     pub fn interrupt_status(&self) -> u8 {
         self.registers.config.interrupt_status.load(Ordering::SeqCst)
     }
@@ -393,6 +407,11 @@ impl VirtioCore {
         let ring = std::mem::replace(slot, virtio_queue::Queue::new(max).unwrap());
         let mut queue = Queue::new(ring, indirect);
         let result = self.device.notify(this, index, &mut queue).report_err();
+        if let Some(pending) = self.device.pending_queue()
+            && let Some(due) = self.due.get_mut(pending)
+        {
+            due.get_or_insert(this.machine.time_now());
+        }
         let used = queue.used_some;
         let mut ring = queue.ring;
         if let Err(error) = result {

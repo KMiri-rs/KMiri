@@ -8,7 +8,10 @@ use super::clint::{CLINT_WINDOW, ClintConfigToml};
 use super::config::{PhysConfig, page_size};
 use super::pci::{PCI_MAX_BUSES, PCI_MEM32_PER_DEVICE, PCI_MEM64_PER_DEVICE, PciConfigToml};
 use super::pflash_cfi01::PflashCfi01ConfigToml;
-use super::virtio_pci::{MAX_VECTORS, VirtioBlkPciConfigToml, VirtioRngPciConfigToml};
+use super::virtio_console::{VIRTIO_CONSOLE_MAX_INPUT, VirtioConsoleConfigToml};
+use super::virtio_pci::{
+    MAX_VECTORS, VirtioBlkPciConfigToml, VirtioConsolePciConfigToml, VirtioRngPciConfigToml,
+};
 use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
 use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
@@ -113,6 +116,9 @@ pub struct KMiriConfigToml {
     /// Virtio entropy devices on the MMIO transport (`virtio_rng.rs`).
     #[serde(default)]
     virtio_rng: Vec<VirtioRngConfigToml>,
+    /// Virtio consoles on the MMIO transport (`virtio_console.rs`).
+    #[serde(default)]
+    virtio_console: Vec<VirtioConsoleConfigToml>,
     /// Virtio GPUs on the MMIO transport (`virtio_gpu.rs`).
     #[serde(default)]
     virtio_gpu: Vec<VirtioGpuConfigToml>,
@@ -128,6 +134,9 @@ pub struct KMiriConfigToml {
     /// Virtio block devices on the PCI transport (`virtio_pci.rs`).
     #[serde(default)]
     virtio_blk_pci: Vec<VirtioBlkPciConfigToml>,
+    /// Virtio consoles on the PCI transport (`virtio_pci.rs`).
+    #[serde(default)]
+    virtio_console_pci: Vec<VirtioConsolePciConfigToml>,
     /// Optional firmware memory map entries (`[[memory_map]]`).
     /// Ranges omitted below `total_mem_size` are non-RAM holes.
     /// When omitted, KMiri uses a default map with a firmware hole and a reserved
@@ -600,6 +609,7 @@ impl KMiriConfigToml {
                 .iter()
                 .filter_map(|blk| blk.irq)
                 .chain(config.virtio_rng.iter().filter_map(|rng| rng.irq))
+                .chain(config.virtio_console.iter().filter_map(|console| console.irq))
                 .chain(config.virtio_gpu.iter().filter_map(|gpu| gpu.irq));
             if !config.irq.enabled()
                 || config.plic.is_some()
@@ -651,6 +661,22 @@ impl KMiriConfigToml {
             ));
         }
         if config
+            .virtio_console
+            .iter()
+            .any(|console| console.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
+            || config
+                .virtio_console
+                .iter()
+                .map(|console| &console.input)
+                .chain(config.virtio_console_pci.iter().map(|console| &console.input))
+                .any(|input| input.len() > VIRTIO_CONSOLE_MAX_INPUT)
+        {
+            return Err(format!(
+                "invalid `[[virtio_console]]` or `[[virtio_console_pci]]` in `{}`: the register window must fit in the address space, and `input` holds at most {VIRTIO_CONSOLE_MAX_INPUT} bytes",
+                path.display()
+            ));
+        }
+        if config
             .virtio_rng
             .iter()
             .any(|rng| rng.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
@@ -691,6 +717,7 @@ impl KMiriConfigToml {
             .iter()
             .map(|rng| rng.slot)
             .chain(config.virtio_blk_pci.iter().map(|blk| blk.slot))
+            .chain(config.virtio_console_pci.iter().map(|console| console.slot))
             .collect();
         let mut distinct = pci_slots.clone();
         distinct.sort_unstable();
@@ -700,6 +727,7 @@ impl KMiriConfigToml {
             || distinct.len() != pci_slots.len()
             || config.virtio_rng_pci.iter().any(|rng| !(1..=MAX_VECTORS).contains(&rng.vectors))
             || config.virtio_blk_pci.iter().any(|blk| !(1..=MAX_VECTORS).contains(&blk.vectors))
+            || config.virtio_console_pci.iter().any(|console| !(1..=MAX_VECTORS).contains(&console.vectors))
             || config.virtio_blk_pci.iter().any(|blk| {
                 blk.capacity_sectors.checked_mul(512).is_none_or(|size| size > config.total_mem_size)
             })
@@ -756,6 +784,9 @@ impl KMiriConfigToml {
         }
         for rng in &config.virtio_rng {
             windows.push((rng.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_rng]]"));
+        }
+        for console in &config.virtio_console {
+            windows.push((console.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_console]]"));
         }
         for gpu in &config.virtio_gpu {
             windows.push((gpu.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_gpu]]"));
@@ -994,6 +1025,10 @@ impl KMiriConfigToml {
         &self.virtio_rng
     }
 
+    pub fn virtio_console(&self) -> &[VirtioConsoleConfigToml] {
+        &self.virtio_console
+    }
+
     pub fn virtio_gpu(&self) -> &[VirtioGpuConfigToml] {
         &self.virtio_gpu
     }
@@ -1008,6 +1043,10 @@ impl KMiriConfigToml {
 
     pub fn virtio_blk_pci(&self) -> &[VirtioBlkPciConfigToml] {
         &self.virtio_blk_pci
+    }
+
+    pub fn virtio_console_pci(&self) -> &[VirtioConsolePciConfigToml] {
+        &self.virtio_console_pci
     }
 
     pub fn pflash_cfi01(&self) -> &[PflashCfi01ConfigToml] {
@@ -1116,5 +1155,5 @@ trace = true
 
 /// The number of PCI devices the config has.
 fn pci_devices(config: &KMiriConfigToml) -> usize {
-    config.virtio_rng_pci.len() + config.virtio_blk_pci.len()
+    config.virtio_rng_pci.len() + config.virtio_blk_pci.len() + config.virtio_console_pci.len()
 }

@@ -352,6 +352,19 @@ else \
 fi
 endef
 
+# Asterinas' virtio console driver on the same machine: what it sends reaches
+# the output, and the device's input reaches its callback through MSI-X.
+define RUN_VIRTIO_CONSOLE_Q35_TEST
+log=$$(mktemp); \
+(cd $(PROJ)/tests/virtio-console-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-console-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "sent through the virtio console" "$$log" && grep -qF "virtio-console-q35: received ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+	echo "Observed the console's output, and its input arriving through the device's MSI-X interrupt."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "virtio-console-q35 failed to send or to receive through the virtio console"; exit 1; \
+fi
+endef
+
 define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
@@ -399,6 +412,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    virtio-blk-q35 \
                    virtio-blk-q35-one-vector \
                    virtio-rng-q35 \
+                   virtio-console-q35 \
                    iomem-podonce-size \
                    task-stack-reuse \
                    kernel-task-entry-private \
@@ -451,6 +465,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST); \
 		elif [ "$${test}" = virtio-rng-q35 ]; then \
 			$(RUN_VIRTIO_RNG_Q35_TEST); \
+		elif [ "$${test}" = virtio-console-q35 ]; then \
+			$(RUN_VIRTIO_CONSOLE_Q35_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \
