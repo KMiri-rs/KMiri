@@ -18,7 +18,8 @@
 //! the condition (write `msip` back to 0, or move `mtimecmp` past `mtime`) is
 //! entered again as soon as it returns. The software interrupt is delivered as
 //! vector 3 and the timer interrupt as vector 7, their RISC-V `mcause` codes;
-//! the software interrupt goes first when both are pending, as on RISC-V.
+//! the software interrupt goes first when both are pending, and both go before
+//! the PLIC's external interrupt, as on QEMU (`MiriMachine::pending_level`).
 //!
 //! `mtime` is the machine's virtual time (`clock.rs`), which advances by one
 //! every `basic_blocks_per_tick` basic blocks that any CPU executes. When every
