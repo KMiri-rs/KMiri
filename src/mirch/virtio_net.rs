@@ -10,10 +10,12 @@
 //! `-netdev user`:
 //!
 //! - Features: `VIRTIO_NET_F_MAC`, `MRG_RXBUF`, `STATUS`, `CTRL_VQ`, `CTRL_RX`,
-//!   `CTRL_VLAN`, `CTRL_RX_EXTRA`, `CTRL_MAC_ADDR`, `GUEST_ANNOUNCE`,
-//!   `CTRL_GUEST_OFFLOADS` and the legacy `GSO` bit (QEMU's defaults; the
-//!   checksum and segmentation offloads need a backend with the header), with
-//!   the ring features of the other devices. Modelled: `MAC`, `STATUS` and
+//!   `CTRL_VLAN`, `CTRL_RX_EXTRA`, `CTRL_MAC_ADDR`, `GUEST_ANNOUNCE` and
+//!   `CTRL_GUEST_OFFLOADS` (QEMU's defaults; the checksum and segmentation
+//!   offloads need a backend with the header, and the legacy `GSO` bit is
+//!   not shown by a transport of virtio 1.0, the only kind KMiri has), with
+//!   the ring features of the other devices, as QEMU's device shows them
+//!   (`dev/qemu-reference/pci-virtio-net`). Modelled: `MAC`, `STATUS` and
 //!   `MRG_RXBUF`. A driver that accepts another one, the control queue among
 //!   them, is reported (`VirtioDevice::modelled_features`).
 //! - Queues: receive (256 entries), transmit (256), control (64).
@@ -43,7 +45,7 @@ use std::collections::VecDeque;
 use serde::Deserialize;
 use virtio_bindings::virtio_net::{
     VIRTIO_NET_F_CTRL_GUEST_OFFLOADS, VIRTIO_NET_F_CTRL_MAC_ADDR, VIRTIO_NET_F_CTRL_RX,
-    VIRTIO_NET_F_CTRL_RX_EXTRA, VIRTIO_NET_F_CTRL_VLAN, VIRTIO_NET_F_CTRL_VQ, VIRTIO_NET_F_GSO,
+    VIRTIO_NET_F_CTRL_RX_EXTRA, VIRTIO_NET_F_CTRL_VLAN, VIRTIO_NET_F_CTRL_VQ,
     VIRTIO_NET_F_GUEST_ANNOUNCE, VIRTIO_NET_F_MAC, VIRTIO_NET_F_MRG_RXBUF, VIRTIO_NET_F_STATUS,
     VIRTIO_NET_HDR_GSO_NONE, VIRTIO_NET_S_LINK_UP, virtio_net_hdr_v1,
 };
@@ -145,7 +147,6 @@ impl VirtioDevice for VirtioNet {
     fn features(&self) -> u64 {
         let net = [
             VIRTIO_NET_F_MAC,
-            VIRTIO_NET_F_GSO,
             VIRTIO_NET_F_MRG_RXBUF,
             VIRTIO_NET_F_STATUS,
             VIRTIO_NET_F_CTRL_VQ,
