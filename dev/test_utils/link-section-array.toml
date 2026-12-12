@@ -25,3 +25,8 @@ end = "__kmiri_linkme_end"
 name = ".kmiri_linkme_empty"
 start = "__kmiri_linkme_empty_start"
 end = "__kmiri_linkme_empty_end"
+
+[[link_section]]
+name = ".kmiri_fn_bounds"
+start = "__kmiri_fn_bounds_start"
+end = "__kmiri_fn_bounds_end"

@@ -102,7 +102,7 @@ pub struct GlobalStateInner {
     /// kmiri: `extern` functions whose address the kernel config gives in `[layout]`.
     /// The address is the symbol value. A function holds no memory, so these stay out of
     /// `base_paddr` and `int_to_ptr_map`, where a data allocation may sit at the same address.
-    layout_fn_vaddr: FxHashMap<AllocId, u64>,
+    pub(crate) layout_fn_vaddr: FxHashMap<AllocId, u64>,
     /// kmiri: the allocation of each `[[pool]]`, by base physical address,
     /// made on first use (`kernel_object.rs`).
     pub pool_allocs: FxHashMap<u64, AllocId>,
