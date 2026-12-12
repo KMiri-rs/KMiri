@@ -251,6 +251,21 @@ fn slot_of(machine: &MiriMachine<'_>, access: &DeviceAccess<'_>) -> Option<Slot>
         .map(Slot::Device)
 }
 
+/// The register window (base, size) of the device whose window holds physical
+/// address `paddr`.
+pub fn device_window_at(machine: &MiriMachine<'_>, paddr: u64) -> Option<(u64, u64)> {
+    let fixed = [
+        machine.clint.as_ref().map(|clint| clint.window()),
+        machine.plic.as_ref().map(|plic| plic.window()),
+        machine.ioapic.as_ref().map(|ioapic| ioapic.window()),
+    ];
+    fixed
+        .into_iter()
+        .flatten()
+        .chain(machine.devices.iter().flatten().map(|device| device.window()))
+        .find(|&(base, size)| (base..base + size).contains(&paddr))
+}
+
 /// Whether the `size` bytes at physical address `paddr` overlap the register
 /// window of a device.
 pub fn overlaps_device(machine: &MiriMachine<'_>, paddr: u64, size: u64) -> bool {
@@ -376,7 +391,13 @@ pub fn volatile_on_device<'tcx>(
         _ => return interp_ok(false),
     };
     let Some(paddr) = device_paddr(ptr.addr().bytes()) else { return interp_ok(false) };
-    let access = DeviceAccess { paddr, size: layout.size.bytes(), ty: Some(layout.ty) };
+    // A register type that wraps an integer (`struct Volatile<u32>(u32)`) is
+    // that integer to the device: the bus moves the same bytes.
+    let integral = layout.ty.is_integral()
+        || matches!(layout.backend_repr, rustc_abi::BackendRepr::Scalar(scalar)
+            if matches!(scalar.primitive(), rustc_abi::Primitive::Int(..))
+                && scalar.is_always_valid(this));
+    let access = DeviceAccess { paddr, size: layout.size.bytes(), ty: (!integral).then_some(layout.ty) };
     match slot_of(&this.machine, &access) {
         None => return interp_ok(false),
         // The load reads memory, as any other load there would.
@@ -386,7 +407,6 @@ pub fn volatile_on_device<'tcx>(
             return interp_ok(false),
         Some(_) => {}
     }
-    let integral = layout.ty.is_integral();
     let value = match value {
         None => None,
         // Devices take at most 8 bytes, except a UART with wide registers,

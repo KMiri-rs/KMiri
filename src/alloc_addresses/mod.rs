@@ -118,6 +118,9 @@ pub struct GlobalStateInner {
     /// kmiri: the address each live object was handed out at, to free it by
     /// when its page is freed under it (`mirch::dealloc_pages`).
     pub object_addrs: FxHashMap<AllocId, u64>,
+    /// kmiri: the allocations of device register windows
+    /// (`device_window_allocation`).
+    pub device_allocs: FxHashSet<AllocId>,
 }
 
 impl VisitProvenance for GlobalStateInner {
@@ -140,6 +143,7 @@ impl VisitProvenance for GlobalStateInner {
             objects: _,
             suspended_objects: _,
             object_addrs: _,
+            device_allocs: _,
         } = self;
         // Though base_addr, int_to_ptr_map, and exposed contain AllocIds, we do not want to visit them.
         // int_to_ptr_map and exposed must contain only live allocations, and those
@@ -176,6 +180,7 @@ impl GlobalStateInner {
             objects: Default::default(),
             suspended_objects: FxHashMap::default(),
             object_addrs: FxHashMap::default(),
+            device_allocs: FxHashSet::default(),
         }
     }
 
@@ -565,6 +570,32 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         None
     }
 
+    /// The allocation of the register window of the device whose window holds
+    /// `paddr`, made on first use. Device memory exists: a kernel can make a
+    /// reference to a block of registers (`&Registers`), as Tock's `StaticRef`
+    /// and DragonOS's HPET driver do. The bytes of the allocation are not
+    /// physical memory and are never used: a volatile access goes to the device
+    /// (`mirch::volatile_on_device`), and another access is reported
+    /// (`MiriMachine::before_memory_read`). A window that a `[[kalloc]]` region
+    /// covers has that region as its memory instead.
+    fn device_window_allocation(&self, paddr: usize) -> Option<AllocId> {
+        let ecx = self.eval_context_ref();
+        if ecx.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.kalloc_containing(paddr).is_some()) {
+            return None;
+        }
+        let (base, size) = mirch::device_window_at(&ecx.machine, paddr as u64)?;
+        let align = Align::from_bytes(1 << base.trailing_zeros().min(12)).unwrap();
+        let allocation = Allocation::<Provenance, (), MiriAllocBytes>::from_bytes(
+            std::borrow::Cow::Owned(vec![0u8; size as usize]),
+            align,
+            rustc_middle::mir::Mutability::Mut,
+            ecx.machine.get_default_alloc_params(),
+        );
+        let alloc_id = self.insert_kernel_allocation(base as usize, base as usize, allocation, None);
+        ecx.machine.alloc_addresses.borrow_mut().device_allocs.insert(alloc_id);
+        Some(alloc_id)
+    }
+
     /// Construct a new alloc when a fresh paddr is accessed the first time.
     fn kernel_allocation_at(&self, paddr: usize, size: usize, align: usize) -> AllocId {
         self.kernel_allocation_made_at(paddr, size, align, None)
@@ -827,6 +858,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     None =>
                         self.eval_context_ref()
                             .kernel_object_or_pool_at(addr)
+                            .or_else(|| self.device_window_allocation(paddr))
                             .or_else(|| self.lazy_alloc_typed_slot_allocation(paddr)),
                 }
             }
@@ -857,6 +889,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     } else if let Some(alloc_id) =
                         self.eval_context_ref().kernel_object_or_pool_at(addr)
                     {
+                        Some(alloc_id)
+                    } else if let Some(alloc_id) = self.device_window_allocation(paddr) {
                         Some(alloc_id)
                     } else if page_table_enabled {
                         self.lazy_alloc_typed_slot_allocation(paddr)
