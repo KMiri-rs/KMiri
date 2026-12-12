@@ -1,0 +1,7 @@
+counter.in-10ms=64
+periodic.1ms.in-10.5ms=a
+one-shot.2ms.in-5ms=1
+one-shot.behind.in-1ms=1
+one-shot.not-enabled.in-5ms=0
+legacy.periodic.1ms.in-5.5ms=5
+done
