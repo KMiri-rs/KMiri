@@ -2,9 +2,10 @@
 
 //! The local APIC of `[lapic]` (xAPIC mode, at 0xfee0_0000), as QEMU's:
 //!
-//! - Its registers read at reset as QEMU's: version 0x14 with 6 LVT entries,
-//!   the APIC software-disabled with spurious vector 0xff, every LVT entry
-//!   masked. While it is disabled, LVT entries stay masked.
+//! - The boot CPU's registers read as the firmware leaves them on QEMU:
+//!   version 0x14 with 6 LVT entries, the APIC enabled with spurious vector
+//!   0xff, LINT0 and LINT1 set up, the other LVT entries masked. Disabling
+//!   the APIC masks every LVT entry, and they then stay masked.
 //! - The timer counts down from the initial count, one count per nanosecond
 //!   with the divide configuration 1. In one-shot mode it sends the vector of
 //!   its LVT entry once and stays at 0; in periodic mode it reloads and sends
@@ -42,14 +43,17 @@ fn main() {
 
     assert_eq!(read(ID), 0, "CPU 0");
     assert_eq!(read(VERSION), 0x0005_0014);
-    assert_eq!(read(SVR), 0xff);
-    for lvt in [0x2f0, 0x320, 0x330, 0x340, 0x350, 0x360, 0x370] {
+    assert_eq!(read(SVR), 0xff | SVR_ENABLE);
+    for lvt in [0x320, 0x330, 0x340, 0x370] {
         assert_eq!(read(lvt), LVT_MASKED);
     }
+    assert_eq!((read(0x350), read(0x360)), (0x8700, 0x8400), "LINT0 and LINT1");
     assert_eq!((read(INITIAL_COUNT), read(CURRENT_COUNT), read(DIVIDE)), (0, 0, 0));
     assert_eq!(read(0x40), 0, "a reserved register");
 
-    // Software-disabled: an LVT entry cannot be unmasked.
+    // Software-disabled: every LVT entry is masked and cannot be unmasked.
+    write(SVR, 0xff);
+    assert_eq!((read(0x350), read(0x360)), (0x8700 | LVT_MASKED, 0x8400 | LVT_MASKED));
     write(LVT_TIMER, VECTOR.into());
     assert_eq!(read(LVT_TIMER), u32::from(VECTOR) | LVT_MASKED);
     write(SVR, 0xff | SVR_ENABLE);
