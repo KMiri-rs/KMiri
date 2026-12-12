@@ -1,0 +1,6 @@
+page_table = false
+total_mem_size = 0x8000000
+
+# COM1 of a PC.
+[[uart16550]]
+port_base = 0x3f8
