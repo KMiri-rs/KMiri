@@ -342,7 +342,7 @@ pub fn device_port_access<'tcx>(
 /// The physical address that a volatile access at `addr` goes to: through the
 /// current page table if there is one, else `addr` itself.
 fn device_paddr(addr: u64) -> Option<u64> {
-    match &physical_mem().page_table {
+    match physical_mem().page_table() {
         Some(page_table) => page_table.page_walk(addr as usize).map(|paddr| paddr as u64),
         None => Some(addr),
     }

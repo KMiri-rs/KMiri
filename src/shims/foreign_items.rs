@@ -1327,6 +1327,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 )?;
                 ecx.machine.kernel_threads.insert(id);
                 ecx.machine.threads.start_cpu(cpu, id);
+                mirch::inherit_page_table(cpu);
                 // A CPU comes out of reset with interrupts disabled.
                 ecx.machine.irq_cpus[cpu].enabled = false;
             }
@@ -1607,7 +1608,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 }
             }
             "kern_miri_get_root_page_table" => {
-                let root_paddr = mirch::physical_mem().page_table.as_ref().unwrap().root_paddr();
+                let root_paddr = mirch::physical_mem().page_table().unwrap().root_paddr();
                 ecx.write_scalar(Scalar::from_target_usize(root_paddr as u64, ecx), dest)?;
             }
             "kern_miri_set_root_page_table" => {

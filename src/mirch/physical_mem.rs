@@ -674,7 +674,7 @@ pub fn first_page_fault(ptr: Pointer, len: usize, write: bool) -> Option<PageFau
     if matches!(ptr.provenance, Some(Provenance::Concrete { .. })) || len == 0 {
         return None;
     }
-    let page_table = physical_mem().page_table.as_ref()?;
+    let page_table = physical_mem().page_table()?;
     let page_size = page_size();
     let start = ptr.addr().bytes() as usize;
     // An overflowing range is reported by the access itself.
@@ -845,10 +845,25 @@ pub fn set_page_state(paddr: usize, page_state: PageState) {
     physical_mem_mut().page_states[index] = page_state;
 }
 
-/// Sets the root page table.
+/// Sets the root page table of the CPU that executes.
 pub fn set_page_table(page_table: PageTable) {
-    // println!("physical_mem has page_table root at paddr=0x{:x}", page_table.root_paddr());
-    physical_mem_mut().page_table = Some(page_table);
+    let mem = physical_mem_mut();
+    mem.page_tables.insert(mem.cpu, page_table);
+}
+
+/// Makes `cpu` the CPU that executes: its page table translates the accesses
+/// from now on.
+pub fn set_executing_cpu(cpu: usize) {
+    physical_mem_mut().cpu = cpu;
+}
+
+/// CPU `cpu` starts with the root page table of the CPU that executes, the one
+/// that starts it.
+pub fn inherit_page_table(cpu: usize) {
+    let mem = physical_mem_mut();
+    if let Some(root_paddr) = mem.page_table().map(PageTable::root_paddr) {
+        mem.page_tables.insert(cpu, PageTable::new(root_paddr));
+    }
 }
 
 /// Walks the page table to find the physical address corresponding to the given virtual address.
@@ -858,7 +873,7 @@ pub fn page_walk_or<F>(vaddr: usize, func: F) -> Option<usize>
 where
     F: FnOnce() -> usize,
 {
-    if let Some(page_table) = &physical_mem().page_table {
+    if let Some(page_table) = physical_mem().page_table() {
         page_table.page_walk(vaddr)
     } else {
         Some(func())
@@ -886,7 +901,11 @@ pub struct PhysicalMemory {
     /// Allocations that stand for free slab slots rather than for heap
     /// objects; see `lazy_alloc_typed_slot_allocation`.
     pub free_slab_slots: BTreeSet<AllocId>,
-    pub page_table: Option<PageTable>,
+    /// The root page table of each CPU that has one, by CPU: every CPU has its
+    /// own root register (CR3 on x86-64).
+    page_tables: BTreeMap<usize, PageTable>,
+    /// The CPU that executes.
+    cpu: usize,
     /// For each physical address of untyped memory that an atomic access
     /// (`kernel_atomic_u32`) has written, the clock its writers released, so
     /// that later atomic accesses there synchronize with them as on hardware.
@@ -901,9 +920,15 @@ impl PhysicalMemory {
             page_states: Vec::new(),
             init_masks: BTreeMap::new(),
             free_slab_slots: BTreeSet::new(),
-            page_table: None,
+            page_tables: BTreeMap::new(),
+            cpu: 0,
             untyped_atomic_clocks: BTreeMap::new(),
         }
+    }
+
+    /// The root page table of the CPU that executes, if it has one.
+    pub fn page_table(&self) -> Option<&PageTable> {
+        self.page_tables.get(&self.cpu)
     }
 
     pub fn mem_buffer_layout() -> Layout {
@@ -942,7 +967,8 @@ impl PhysicalMemory {
             page_states,
             init_masks: BTreeMap::new(),
             free_slab_slots: BTreeSet::new(),
-            page_table: None,
+            page_tables: BTreeMap::new(),
+            cpu: 0,
             untyped_atomic_clocks: BTreeMap::new(),
         }
     }
@@ -1186,6 +1212,6 @@ pub fn kernel_atomic_u32<'tcx>(
 /// The physical address outside RAM that the kernel virtual address `vaddr`
 /// maps to through the current page table, if it maps to one.
 pub fn outside_ram_paddr(vaddr: usize) -> Option<usize> {
-    let page_table = physical_mem().page_table.as_ref()?;
+    let page_table = physical_mem().page_table()?;
     page_table.page_walk(vaddr).filter(|&paddr| !is_ram_paddr(paddr))
 }
