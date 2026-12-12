@@ -123,9 +123,9 @@ const REG_BAR0: usize = 0x10;
 const STATUS_CAPABILITY_LIST: u16 = 1 << 4;
 const COMMAND_MEMORY: u16 = 1 << 1;
 pub const COMMAND_BUS_MASTER: u16 = 1 << 2;
-/// QEMU's write mask of the command register: I/O, memory, bus master,
-/// special cycles, parity error response, SERR, fast back-to-back, INTx disable.
-const COMMAND_WRITABLE: u16 = 0x074f;
+/// QEMU's write mask of the command register (`pci_init_wmask`): I/O, memory,
+/// bus master, SERR, INTx disable.
+const COMMAND_WRITABLE: u16 = 0x0507;
 /// Where QEMU puts the first capability: it takes the first free bytes after
 /// the header.
 const FIRST_CAPABILITY: usize = 0x40;

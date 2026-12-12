@@ -1,6 +1,7 @@
 # Builds the bare-metal reference guest NAME (NAME/NAME_guest.c) and runs it on
 # QEMU (q35, TCG, user-space interrupt controllers). What the guest printed
 # goes to NAME/result-qemu-<version>.txt.
+# NAME/qemu-args, if there, has more arguments for QEMU (the device under test).
 # Usage: run.sh NAME [extra QEMU arguments]
 here=$(cd "$(dirname "$0")/.." && pwd)
 name=$1; shift
@@ -21,6 +22,7 @@ gcc -m32 -ffreestanding -fno-pic -fno-pie -no-pie -fno-stack-protector -mgeneral
 version=$(qemu-system-x86_64 --version | sed -n 's/^QEMU emulator version \([0-9.]*\).*/\1/p')
 out=$here/$name/result-qemu-$version.txt
 timeout 60 qemu-system-x86_64 -machine q35 -accel tcg -m 64 -display none -nic none -serial null \
-    -debugcon file:$out -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel $build/guest.elf "$@"
+    -debugcon file:$out -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel $build/guest.elf \
+    $(cat $here/$name/qemu-args 2>/dev/null) "$@"
 echo "QEMU $version, exit $?: $out"
 cat $out

@@ -20,7 +20,9 @@ fails on any line where KMiri's model answers differently from QEMU.
 
 - Register-level guests and their tests are generated from one script
   (`gen.py`), so the two cannot differ in what they access: `uart16550`,
-  `i8042`, `ioapic`, `lapic`, `hpet`.
+  `i8042`, `ioapic`, `lapic`, `hpet`, `pci-virtio-rng` (the PCI host bridge
+  and configuration space, the virtio PCI transport and MSI-X, seen through
+  an entropy device; `NAME/qemu-args` adds the device to QEMU's machine).
 - Guests that measure behavior over time are written by hand, and so are
   their tests: `pit`, `lapic-timer`, `hpet-timer`. They count interrupts in a
   stretch of time that ends well away from any expected interrupt.
@@ -60,6 +62,10 @@ Differences between the models and QEMU that these tests showed, all fixed:
 | i8042 | the mouse does not answer a command it does not know; the model answered "resend" |
 | local APIC | the boot CPU's is left enabled by the firmware, with LINT0 and LINT1 set up; offset 0x2f0 is no register of this APIC; an access to an offset that is no register sets a bit in the error status register |
 | HPET | when its timers moved to another I/O APIC pin, their earlier interrupts were delivered again on the new pin |
+| PCI | the command register keeps five bits (I/O, memory, bus master, SERR, INTx disable); the model kept eight |
+| virtio PCI transport | the PCI configuration access capability names BAR 0 until the driver writes one; the model had BAR 4 there |
 
-No difference was found in the I/O APIC, in the HPET's registers, or in the
-interrupt counts of the PIT's other modes, the local APIC timer and the HPET.
+No difference was found in the I/O APIC, in the HPET's registers, in the
+interrupt counts of the PIT's other modes, the local APIC timer and the HPET,
+or in the rest of the PCI configuration space, the virtio common
+configuration and the MSI-X table.

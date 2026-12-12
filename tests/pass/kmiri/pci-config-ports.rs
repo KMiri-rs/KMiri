@@ -13,7 +13,7 @@
 //!   is q35's reset control register and not part of the address register,
 //!   floats.
 //! - Only the registers QEMU makes writable change: the command register (its
-//!   bits 0x074f), the cache line size and the interrupt line.
+//!   bits 0x0507), the cache line size and the interrupt line.
 //! - The capabilities form QEMU's list, in reverse order of addition, at the
 //!   offsets QEMU's layout gives them.
 
@@ -67,7 +67,7 @@ fn main() {
         port_write(SLOT_RNG, 0, 4, 0);
         assert_eq!(port_read(SLOT_RNG, 0, 4), 0x1044_1af4, "vendor and device are read-only");
         port_write(SLOT_RNG, 4, 2, 0xffff);
-        assert_eq!(port_read(SLOT_RNG, 4, 2), 0x074f);
+        assert_eq!(port_read(SLOT_RNG, 4, 2), 0x0507);
         port_write(SLOT_RNG, 0x3c, 1, 0x5a);
         assert_eq!(port_read(SLOT_RNG, 0x3c, 4), 0x0000_015a, "interrupt line, not the pin");
         port_write(SLOT_RNG, 0xc, 1, 0x10);

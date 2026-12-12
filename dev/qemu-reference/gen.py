@@ -17,8 +17,10 @@ import os, sys
 #   ("#", text)                      a comment
 #   ("outb", port, value)
 #   ("inb", name, port)              prints name
-#   ("wr32", addr, value)
-#   ("rd32", name, addr)             prints name
+#   ("outl", port, value)
+#   ("inl", name, port)              prints name
+#   ("wr32", addr, value)            also wr16 and wr8
+#   ("rd32", name, addr)             prints name; also rd16 and rd8
 #   ("ioapic_w", reg, value)         the I/O APIC's register `reg`, through
 #   ("ioapic_r", name, reg)          IOREGSEL and IOWIN; the read prints name
 #   ("drain", name, max)             i8042: while the status (port 0x64) has
@@ -226,6 +228,108 @@ def hpet():
         r("offset.008", 0x008), r("offset.018", 0x018), r("offset.0f8", 0x0f8), r("offset.110", 0x110),
     ]
 
+ECAM = 0xb0000000
+BAR1 = 0xfebd0000
+BAR4 = 0xfe000000
+
+def pci_virtio_rng():
+    cfg = lambda off: ECAM + (9 << 15) + off
+    host = lambda off: ECAM + off
+    common = lambda off: BAR4 + off
+    steps = [
+        ("#", "The host bridge, and a slot with nothing in it."),
+        ("rd32", "host.id", host(0x00)), ("rd32", "host.class", host(0x08)),
+        ("rd32", "host.header", host(0x0c)), ("rd32", "host.subsystem", host(0x2c)),
+        ("rd32", "empty-slot.id", ECAM + (3 << 15)),
+        ("#", "The virtio entropy device in slot 9: its header."),
+        ("rd32", "id", cfg(0x00)), ("rd16", "status", cfg(0x06)), ("rd32", "class", cfg(0x08)),
+        ("rd32", "header", cfg(0x0c)), ("rd32", "subsystem", cfg(0x2c)),
+        ("rd8", "capabilities", cfg(0x34)), ("rd8", "interrupt-pin", cfg(0x3d)),
+        ("#", "With its memory off, each BAR tells its size and kind when all ones are"),
+        ("#", "written; then the BARs get addresses."),
+        ("wr16", cfg(0x04), 0),
+    ]
+    for bar in range(6):
+        steps += [("wr32", cfg(0x10 + 4 * bar), 0xffffffff), ("rd32", f"bar{bar}.ones", cfg(0x10 + 4 * bar))]
+    for bar in range(6):
+        steps += [("wr32", cfg(0x10 + 4 * bar), {1: BAR1, 4: BAR4}.get(bar, 0))]
+    for bar in range(6):
+        steps += [("rd32", f"bar{bar}", cfg(0x10 + 4 * bar))]
+    steps += [
+        ("#", "The command register keeps the bits that mean something to the device."),
+        ("wr16", cfg(0x04), 0xffff), ("rd16", "command.ones", cfg(0x04)),
+        ("wr16", cfg(0x04), 0x0006), ("rd16", "command.memory-master", cfg(0x04)),
+        ("#", "The capabilities: every word from 0x40 on."),
+    ]
+    steps += [("rd32", f"config.{off:02x}", cfg(off)) for off in range(0x40, 0x100, 4)]
+    steps += [
+        ("#", "The common configuration (BAR 4): the features by word, the queues."),
+        ("wr32", common(0x00), 0), ("rd32", "features.0", common(0x04)),
+        ("wr32", common(0x00), 1), ("rd32", "features.1", common(0x04)),
+        ("wr32", common(0x00), 2), ("rd32", "features.2", common(0x04)),
+        ("rd16", "msix-config", common(0x10)), ("rd16", "queues", common(0x12)),
+        ("rd8", "device-status", common(0x14)), ("rd8", "config-generation", common(0x15)),
+        ("wr16", common(0x16), 0), ("rd16", "queue0.size", common(0x18)),
+        ("rd16", "queue0.msix", common(0x1a)), ("rd16", "queue0.enable", common(0x1c)),
+        ("rd16", "queue0.notify-off", common(0x1e)),
+        ("wr16", common(0x16), 1), ("rd16", "queue1.size", common(0x18)),
+        ("rd16", "queue1.enable", common(0x1c)),
+        ("#", "The interrupt status, and the MSI-X table and pending bits (BAR 1)."),
+        ("rd8", "isr", BAR4 + 0x1000),
+        ("rd32", "msix.entry0.address", BAR1 + 0x0), ("rd32", "msix.entry0.address-high", BAR1 + 0x4),
+        ("rd32", "msix.entry0.data", BAR1 + 0x8), ("rd32", "msix.entry0.control", BAR1 + 0xc),
+        ("rd32", "msix.entry1.control", BAR1 + 0x1c), ("rd32", "msix.pending", BAR1 + 0x800),
+        ("#", "The start of the handshake: reset, acknowledge, driver, the features"),
+        ("#", "(VIRTIO_F_VERSION_1 alone), features OK."),
+        ("wr8", common(0x14), 0), ("rd8", "device-status.reset", common(0x14)),
+        ("wr8", common(0x14), 1), ("wr8", common(0x14), 3), ("rd8", "device-status.driver", common(0x14)),
+        ("wr32", common(0x08), 0), ("wr32", common(0x0c), 0),
+        ("wr32", common(0x08), 1), ("wr32", common(0x0c), 1),
+        ("wr32", common(0x08), 1), ("rd32", "driver-features.1", common(0x0c)),
+        ("wr8", common(0x14), 0x0b), ("rd8", "device-status.features-ok", common(0x14)),
+        ("wr16", common(0x16), 0), ("wr16", common(0x18), 4), ("rd16", "queue0.size.4", common(0x18)),
+        ("#", "The queue's three areas, by halves; a queue that is not there."),
+        ("wr32", common(0x20), 0x00101000), ("wr32", common(0x24), 0),
+        ("wr32", common(0x28), 0x00102000), ("wr32", common(0x2c), 0),
+        ("wr32", common(0x30), 0x00103000), ("wr32", common(0x34), 0),
+        ("rd32", "queue0.desc", common(0x20)), ("rd32", "queue0.desc-high", common(0x24)),
+        ("rd32", "queue0.driver", common(0x28)), ("rd32", "queue0.device", common(0x30)),
+        ("wr16", common(0x16), 5), ("rd16", "queue-select.5", common(0x16)),
+        ("rd16", "queue5.size", common(0x18)), ("rd32", "queue5.desc", common(0x20)),
+        ("wr16", common(0x16), 0),
+        ("#", "MSI-X: an entry of the table, the message control register's writable"),
+        ("#", "bits, vectors for the configuration and the queue (one that is not in"),
+        ("#", "the table is refused)."),
+        ("wr32", BAR1 + 0x0, 0xfee00000), ("wr32", BAR1 + 0x4, 0),
+        ("wr32", BAR1 + 0x8, 0x41), ("wr32", BAR1 + 0xc, 0),
+        ("rd32", "msix.entry0.address.written", BAR1 + 0x0), ("rd32", "msix.entry0.data.written", BAR1 + 0x8),
+        ("rd32", "msix.entry0.control.written", BAR1 + 0xc),
+        ("wr16", cfg(0x9a), 0xffff), ("rd16", "msix.control.ones", cfg(0x9a)),
+        ("wr16", cfg(0x9a), 0x8000), ("rd16", "msix.control.enabled", cfg(0x9a)),
+        ("wr16", common(0x10), 0), ("rd16", "msix-config.0", common(0x10)),
+        ("wr16", common(0x10), 7), ("rd16", "msix-config.7", common(0x10)),
+        ("wr16", common(0x1a), 0), ("rd16", "queue0.msix.0", common(0x1a)),
+        ("wr16", common(0x1a), 7), ("rd16", "queue0.msix.7", common(0x1a)),
+        ("wr16", common(0x1a), 1), ("rd16", "queue0.msix.1", common(0x1a)),
+        ("wr16", common(0x1c), 1), ("rd16", "queue0.enable.1", common(0x1c)),
+        ("rd32", "msix.pending.after", BAR1 + 0x800), ("rd8", "isr.after", BAR4 + 0x1000),
+        ("#", "The same configuration space through the I/O ports."),
+        ("outl", 0xcf8, 0x80000000 | (9 << 11)), ("inl", "ports.id", 0xcfc),
+        ("outl", 0xcf8, 0x80000000 | (9 << 11) | 0x08), ("inl", "ports.class", 0xcfc),
+        ("inb", "ports.class.byte3", 0xcff),
+        ("outl", 0xcf8, 0x80000000 | (3 << 11)), ("inl", "ports.empty-slot", 0xcfc),
+        ("outl", 0xcf8, 9 << 11), ("inl", "ports.not-enabled", 0xcfc),
+        ("inl", "ports.address", 0xcf8),
+        ("#", "A reset takes it all back."),
+        ("wr8", common(0x14), 0), ("rd8", "device-status.reset-again", common(0x14)),
+        ("wr16", common(0x16), 0), ("rd16", "queue0.size.after-reset", common(0x18)),
+        ("rd16", "queue0.msix.after-reset", common(0x1a)),
+        ("rd16", "queue0.enable.after-reset", common(0x1c)), ("rd32", "queue0.desc.after-reset", common(0x20)),
+        ("rd16", "msix-config.after-reset", common(0x10)), ("rd16", "msix.control.after-reset", cfg(0x9a)),
+        ("rd32", "msix.entry0.data.after-reset", BAR1 + 0x8),
+    ]
+    return steps
+
 DEVICES = {
     "uart16550": (
         "The 16550 UART at COM1 (ports 0x3f8 to 0x3ff): its registers as a driver finds\n"
@@ -252,6 +356,13 @@ DEVICES = {
         "counter and the timers' registers as the firmware leaves them, and what they\n"
         "keep of a write.",
         "hpet.toml", hpet),
+    "pci-virtio-rng": (
+        "A virtio entropy device on PCI (the modern transport) in slot 9 of bus 0, and\n"
+        "the host bridge: the configuration space through the memory-mapped window,\n"
+        "the BARs, the capabilities, the common configuration, MSI-X, and the start of\n"
+        "the virtio handshake. The guest gives the BARs their addresses itself.",
+        "qemu-ref-pci.toml", pci_virtio_rng,
+        "-device virtio-rng-pci,addr=09,disable-legacy=on"),
 }
 
 def c_guest(name, doc, steps):
@@ -277,10 +388,14 @@ def c_guest(name, doc, steps):
             out.append(f"    outb({s[1]:#x}, {s[2]:#x});")
         elif s[0] == "inb":
             out.append(f'    line("{s[1]}", inb({s[2]:#x}));')
-        elif s[0] == "wr32":
-            out.append(f"    wr32({s[1]:#x}u, {s[2]:#x}u);")
-        elif s[0] == "rd32":
-            out.append(f'    line("{s[1]}", rd32({s[2]:#x}u));')
+        elif s[0] == "outl":
+            out.append(f"    outl({s[1]:#x}, {s[2]:#x}u);")
+        elif s[0] == "inl":
+            out.append(f'    line("{s[1]}", inl({s[2]:#x}));')
+        elif s[0] in ("wr32", "wr16", "wr8"):
+            out.append(f"    {s[0]}({s[1]:#x}u, {s[2]:#x}u);")
+        elif s[0] in ("rd32", "rd16", "rd8"):
+            out.append(f'    line("{s[1]}", {s[0]}({s[2]:#x}u));')
         elif s[0] == "ioapic_w":
             out.append(f"    ioapic_write({s[1]:#x}, {s[2]:#x}u);")
         elif s[0] == "ioapic_r":
@@ -291,7 +406,7 @@ def c_guest(name, doc, steps):
     return "\n".join(out)
 
 def rust_test(name, doc, toml, steps):
-    mmio = any(s[0] in ("wr32", "rd32", "ioapic_w", "ioapic_r") for s in steps)
+    mmio = any(s[0] in ("wr32", "rd32", "wr16", "rd16", "wr8", "rd8", "ioapic_w", "ioapic_r") for s in steps)
     out = [f"//@compile-flags: -Zkmiri-toml=dev/test_utils/{toml} -Zmiri-permissive-provenance",
            "// Generated by dev/qemu-reference/gen.py; edit the script there.", ""]
     out += [f"//! {l}".rstrip() for l in doc.split("\n")]
@@ -309,10 +424,16 @@ def rust_test(name, doc, toml, steps):
             out.append(f"    outb({s[1]:#x}, {s[2]:#x});")
         elif s[0] == "inb":
             out.append(f'    line("{s[1]}", inb({s[2]:#x}).into());')
-        elif s[0] == "wr32":
-            out.append(f"    wr32({s[1]:#x}, {s[2]:#x});")
+        elif s[0] == "outl":
+            out.append(f"    outl({s[1]:#x}, {s[2]:#x});")
+        elif s[0] == "inl":
+            out.append(f'    line("{s[1]}", inl({s[2]:#x}));')
+        elif s[0] in ("wr32", "wr16", "wr8"):
+            out.append(f"    {s[0]}({s[1]:#x}, {s[2]:#x});")
         elif s[0] == "rd32":
             out.append(f'    line("{s[1]}", rd32({s[2]:#x}));')
+        elif s[0] in ("rd16", "rd8"):
+            out.append(f'    line("{s[1]}", {s[0]}({s[2]:#x}).into());')
         elif s[0] == "ioapic_w":
             out.append(f"    ioapic_write({s[1]:#x}, {s[2]:#x});")
         elif s[0] == "ioapic_r":
@@ -324,11 +445,13 @@ def rust_test(name, doc, toml, steps):
 
 def main():
     kmiri = sys.argv[1]
-    for name, (doc, toml, script) in DEVICES.items():
+    for name, (doc, toml, script, *qemu_args) in DEVICES.items():
         steps = script()
         os.makedirs(f"{kmiri}/dev/qemu-reference/{name}", exist_ok=True)
+        if qemu_args:
+            open(f"{kmiri}/dev/qemu-reference/{name}/qemu-args", "w").write(qemu_args[0] + "\n")
         open(f"{kmiri}/dev/qemu-reference/{name}/{name}_guest.c", "w").write(c_guest(name, doc, steps))
         open(f"{kmiri}/tests/pass/kmiri/qemu-ref-{name}.rs", "w").write(rust_test(name, doc, toml, steps))
-        print(name, len([s for s in steps if s[0] in ("inb", "rd32", "ioapic_r", "drain")]), "observations")
+        print(name, len([s for s in steps if s[0] in ("inb", "inl", "rd32", "rd16", "rd8", "ioapic_r", "drain")]), "observations")
 
 main()

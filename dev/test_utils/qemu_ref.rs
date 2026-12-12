@@ -18,6 +18,14 @@ pub fn outb(port: u16, value: u8) {
     unsafe { kern_miri_port_write(port, 1, value.into()) }
 }
 
+pub fn inl(port: u16) -> u32 {
+    unsafe { kern_miri_port_read(port, 4) }
+}
+
+pub fn outl(port: u16, value: u32) {
+    unsafe { kern_miri_port_write(port, 4, value) }
+}
+
 #[path = "physical_copy.rs"]
 mod physical_copy;
 
@@ -39,6 +47,26 @@ pub fn rd32(addr: usize) -> u32 {
 pub fn wr32(addr: usize, value: u32) {
     unsafe {
         kern_miri_mmio_write(physical_copy::at(physical_copy::LINEAR + addr), 4, value.into())
+    }
+}
+
+pub fn rd16(addr: usize) -> u16 {
+    unsafe { kern_miri_mmio_read(physical_copy::at(physical_copy::LINEAR + addr), 2) as u16 }
+}
+
+pub fn wr16(addr: usize, value: u16) {
+    unsafe {
+        kern_miri_mmio_write(physical_copy::at(physical_copy::LINEAR + addr), 2, value.into())
+    }
+}
+
+pub fn rd8(addr: usize) -> u8 {
+    unsafe { kern_miri_mmio_read(physical_copy::at(physical_copy::LINEAR + addr), 1) as u8 }
+}
+
+pub fn wr8(addr: usize, value: u8) {
+    unsafe {
+        kern_miri_mmio_write(physical_copy::at(physical_copy::LINEAR + addr), 1, value.into())
     }
 }
 
