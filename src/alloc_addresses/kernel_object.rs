@@ -44,6 +44,13 @@
 //!   allocator: the pool ends, and so does every object still in it, as if
 //!   freed. A later access to the block is a use-after-free, and a second
 //!   `kern_miri_pool_died` a double free.
+//! - `kern_miri_pool_part_died(ptr, size)`, before `size` bytes at `ptr` go
+//!   back to the lower allocator: a page allocator takes a block back in
+//!   parts (a block of eight pages page by page), or several blocks at once.
+//!   Every byte must be in a live pool. Those bytes end, with the objects in
+//!   them; what is left of a pool stays, each remainder a pool of its own
+//!   for `kern_miri_pool_died`, and still one block for an access, which may
+//!   span remainders but not the bytes that ended.
 //!
 //! An address resolves to the innermost live allocation: a local variable, the
 //! object holding it, and only then the pool. An access by address that starts
@@ -393,7 +400,62 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         this.end_dyn_pool(paddr)
     }
 
+    /// `kern_miri_pool_part_died`: `size` bytes at `ptr`, all in live pools,
+    /// go back to the lower allocator.
+    fn kernel_pool_part_died(&mut self, ptr: Pointer, size: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let addr = ptr.addr().bytes();
+        let paddr = this.object_paddr(addr)?;
+        if size == 0 {
+            throw_unsup_format!("KMiri: freeing 0 bytes of a pool at {addr:#x}");
+        }
+        let end = paddr.saturating_add(size);
+        let mut covered = paddr;
+        while covered < end {
+            let Some((base, len, _)) = this.dyn_pool_at(covered) else {
+                throw_ub_format!(
+                    "freeing {addr:#x}..{:#x}, but {:#x} is not in a live pool: it was already freed, or never handed out",
+                    addr.saturating_add(size),
+                    addr + (covered - paddr)
+                );
+            };
+            covered = base + len;
+        }
+        this.end_dyn_pool_range(paddr, end)
+    }
+
+    /// Ends the bytes `start..end` of the live pools that hold them. A pool
+    /// that is only partly in the range is split first and keeps the rest.
+    fn end_dyn_pool_range(&mut self, start: u64, end: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        for at in [start, end] {
+            if let Some((base, size, id)) = this.dyn_pool_at(at)
+                && base < at
+            {
+                let mut global_state = this.machine.alloc_addresses.borrow_mut();
+                let addr = global_state.dyn_pools[&base].2;
+                global_state.dyn_pools.insert(base, (at - base, id, addr));
+                global_state.dyn_pools.insert(at, (base + size - at, id, addr + (at - base)));
+                global_state.split_pools.insert(id);
+            }
+        }
+        let pools: Vec<u64> = this
+            .machine
+            .alloc_addresses
+            .borrow()
+            .dyn_pools
+            .range(start..end)
+            .map(|(&base, _)| base)
+            .collect();
+        for base in pools {
+            this.end_dyn_pool(base)?;
+        }
+        interp_ok(())
+    }
+
     /// Ends the live pool that starts at `paddr`, and every object still in it.
+    /// The pool can be what is left of a block that went back in parts: the
+    /// allocation of the block ends with the last of them.
     fn end_dyn_pool(&mut self, paddr: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let (size, pool_id, addr) =
@@ -417,14 +479,29 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             this.free_object(Pointer::new(None, Size::from_bytes(object_addr)), alloc_id, len)?;
         }
         this.end_threads_on_stack(addr..addr + size)?;
+        let info = this.get_alloc_info(pool_id);
+        let (block_size, align) = (info.size.bytes(), info.align);
+        let block_paddr = this.machine.alloc_addresses.borrow().base_paddr[&pool_id];
+        let block_addr = addr - (paddr - block_paddr);
+        {
+            let mut global_state = this.machine.alloc_addresses.borrow_mut();
+            if global_state
+                .dyn_pools
+                .range(block_paddr..block_paddr + block_size)
+                .any(|(_, &(_, id, _))| id == pool_id)
+            {
+                // Other parts of the block are still live.
+                return interp_ok(());
+            }
+            global_state.split_pools.remove(&pool_id);
+        }
         let tag = this.object_root_tag(pool_id);
-        let align = this.get_alloc_info(pool_id).align;
         this.deallocate_ptr(
             Pointer::new(
                 Some(Provenance::Concrete { alloc_id: pool_id, tag }),
-                Size::from_bytes(addr),
+                Size::from_bytes(block_addr),
             ),
-            Some((Size::from_bytes(size), align)),
+            Some((Size::from_bytes(block_size), align)),
             MemoryKind::Machine(MiriMemoryKind::Pool),
         )
     }
@@ -939,4 +1016,35 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         interp_ok(())
     }
+}
+
+/// An access to `offset..offset + size` of the allocation `alloc_id`: when
+/// that is a block of which parts went back to the allocator
+/// (`kern_miri_pool_part_died`), all of the range must still be live.
+pub(crate) fn check_split_pool_access<'tcx>(
+    machine: &MiriMachine<'tcx>,
+    alloc_id: AllocId,
+    addr: u64,
+    offset: u64,
+    size: u64,
+) -> InterpResult<'tcx> {
+    let global_state = machine.alloc_addresses.borrow();
+    if !global_state.split_pools.contains(&alloc_id) {
+        return interp_ok(());
+    }
+    let start = global_state.base_paddr[&alloc_id] + offset;
+    let end = start + size;
+    let mut covered = start;
+    while covered < end {
+        match global_state.dyn_pools.range(..=covered).next_back() {
+            Some((&base, &(len, id, _))) if id == alloc_id && covered - base < len =>
+                covered = base + len,
+            _ =>
+                throw_ub_format!(
+                    "accessing {size} bytes at {addr:#x}: the page allocator took the memory at {:#x} back (use-after-free)",
+                    addr + (covered - start)
+                ),
+        }
+    }
+    interp_ok(())
 }
