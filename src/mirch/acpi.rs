@@ -59,7 +59,7 @@ pub struct AcpiConfigToml {
 /// The size of the block that holds the tables.
 pub const ACPI_BLOCK_SIZE: usize = 0x1000;
 
-const XSDT_OFFSET: usize = 0x40;
+const XSDT_OFFSET: usize = 0x4c0;
 const FADT_OFFSET: usize = 0x80;
 const DSDT_OFFSET: usize = 0x200;
 const MADT_OFFSET: usize = 0x240;
@@ -189,8 +189,13 @@ pub fn acpi_tables(
         .into_iter()
         .chain(mcfg.map(|mcfg| (MCFG_OFFSET, mcfg)))
         .chain(hpet.map(|hpet| (HPET_OFFSET, hpet)));
+    let mut end = 0;
+    let mut tables: Vec<_> = tables.collect();
+    tables.sort_by_key(|&(offset, _)| offset);
     for (offset, table) in tables {
-        block[offset..offset + table.len()].copy_from_slice(&table);
+        assert!(end <= offset, "the ACPI table at {offset:#x} overlaps the one before it");
+        end = offset + table.len();
+        block[offset..end].copy_from_slice(&table);
     }
     block
 }
