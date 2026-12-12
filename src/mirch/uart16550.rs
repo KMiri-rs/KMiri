@@ -40,8 +40,14 @@ use crate::*;
 /// `[[uart16550]]` in the KMiri config.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Uart16550ConfigToml {
-    /// Physical address of register 0.
+    /// Physical address of register 0, for a UART on the memory bus.
+    #[serde(default)]
     pub base_addr: u64,
+    /// I/O port of register 0, for a UART on the x86 port bus (COM1 is at
+    /// 0x3f8); register `n` is then at port `port_base + n`, and the UART has
+    /// no memory window.
+    #[serde(default)]
+    pub port_base: Option<u16>,
     /// Register `n` is at `base_addr + (n << reg_shift)`.
     #[serde(default)]
     pub reg_shift: u32,
@@ -99,6 +105,7 @@ impl Write for Out {
 
 pub struct Uart16550 {
     base_addr: u64,
+    port_base: Option<u16>,
     reg_shift: u32,
     irq: Option<u32>,
     serial: Serial<Line, vm_superio::serial::NoEvents, Out>,
@@ -122,6 +129,7 @@ impl Uart16550 {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let mut uart = Self {
             base_addr: config.base_addr,
+            port_base: config.port_base,
             reg_shift: config.reg_shift,
             irq: config.irq,
             serial: Serial::new(Line, Out { sent: sent.clone() }),
@@ -186,9 +194,54 @@ impl Uart16550 {
     }
 }
 
+impl Uart16550 {
+    /// A load (if `value` is `None`) or a store of register `reg`.
+    fn reg_access<'tcx>(&mut self, reg: u8, value: Option<u64>) -> InterpResult<'tcx, u64> {
+        let read = match value {
+            None => u64::from(self.serial.read(reg)),
+            Some(value) => {
+                if let Err(error) = self.serial.write(reg, value as u8) {
+                    throw_unsup_format!("16550 UART at {:#x}: {error:?}", self.base_addr);
+                }
+                let keep = self.input.front().map_or(0, |entry| entry.after.len());
+                let mut sent = self.sent.borrow_mut();
+                let excess = sent.len().saturating_sub(keep);
+                sent.drain(..excess);
+                0
+            }
+        };
+        self.deliver();
+        interp_ok(read)
+    }
+}
+
 impl Device for Uart16550 {
     fn window(&self) -> (u64, u64) {
+        if self.port_base.is_some() {
+            return (0, 0);
+        }
         (self.base_addr, 8 << self.reg_shift)
+    }
+
+    fn port_ranges(&self) -> Vec<(u16, u16)> {
+        self.port_base.map(|base| vec![(base, 8)]).unwrap_or_default()
+    }
+
+    fn port_access<'tcx>(
+        &mut self,
+        _this: &mut MiriInterpCx<'tcx>,
+        port: u16,
+        size: u64,
+        value: Option<u32>,
+    ) -> InterpResult<'tcx, u32> {
+        let base = self.port_base.unwrap();
+        if size != 1 || port < base {
+            throw_unsup_format!(
+                "16550 UART at port {base:#x}: a {size}-byte access at port {port:#x} does not fit one register"
+            );
+        }
+        let read = self.reg_access((port - base) as u8, value.map(u64::from))?;
+        interp_ok(read as u32)
     }
 
     fn access<'tcx>(
@@ -207,21 +260,7 @@ impl Device for Uart16550 {
                 self.base_addr
             );
         }
-        let read = match value {
-            None => u64::from(self.serial.read(reg)),
-            Some(value) => {
-                if let Err(error) = self.serial.write(reg, value as u8) {
-                    throw_unsup_format!("16550 UART at {:#x}: {error:?}", self.base_addr);
-                }
-                let keep = self.input.front().map_or(0, |entry| entry.after.len());
-                let mut sent = self.sent.borrow_mut();
-                let excess = sent.len().saturating_sub(keep);
-                sent.drain(..excess);
-                0
-            }
-        };
-        self.deliver();
-        interp_ok(read)
+        self.reg_access(reg, value)
     }
 
     /// The PLIC source of the interrupt line, if it is connected and high.

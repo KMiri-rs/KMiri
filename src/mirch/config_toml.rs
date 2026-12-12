@@ -685,7 +685,7 @@ impl KMiriConfigToml {
         if let Some(blk) = &config.virtio_blk {
             windows.push((blk.mmio_base, VIRTIO_MMIO_WINDOW, "[virtio_blk]"));
         }
-        for uart in &config.uart16550 {
+        for uart in config.uart16550.iter().filter(|uart| uart.port_base.is_none()) {
             windows.push((uart.base_addr, 8 << uart.reg_shift, "[[uart16550]]"));
         }
         if let Some(clint) = &config.clint {
