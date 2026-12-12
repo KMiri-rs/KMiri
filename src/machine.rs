@@ -2562,6 +2562,13 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
                 ptr.addr().bytes()
             );
         }
+        crate::alloc_addresses::kernel_object::check_split_pool_access(
+            machine,
+            alloc_id,
+            ptr.addr().bytes(),
+            range.start.bytes(),
+            range.size.bytes(),
+        )?;
         // The order of checks is deliberate, to prefer reporting a data race over a borrow tracker error.
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}
@@ -2611,6 +2618,13 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
                 ptr.addr().bytes()
             );
         }
+        crate::alloc_addresses::kernel_object::check_split_pool_access(
+            machine,
+            alloc_id,
+            ptr.addr().bytes(),
+            range.start.bytes(),
+            range.size.bytes(),
+        )?;
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}
             GlobalDataRaceHandler::Genmc(genmc_ctx) =>

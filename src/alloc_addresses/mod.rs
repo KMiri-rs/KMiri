@@ -118,6 +118,9 @@ pub struct GlobalStateInner {
     /// `kern_miri_pool_born`, by base physical address: size, allocation and
     /// the kernel address it was handed out at (`kernel_object.rs`).
     pub dyn_pools: std::collections::BTreeMap<u64, (u64, AllocId, u64)>,
+    /// The blocks of `kern_miri_pool_born` of which a part went back to the
+    /// allocator (`kern_miri_pool_part_died`) while the rest is live.
+    pub split_pools: FxHashSet<AllocId>,
     /// kmiri: the live objects a kernel allocator handed out, by base physical
     /// address: size and allocation (`kernel_object.rs`).
     pub objects: std::collections::BTreeMap<u64, (u64, AllocId)>,
@@ -150,6 +153,7 @@ impl VisitProvenance for GlobalStateInner {
             layout_fn_vaddr: _,
             pool_allocs: _,
             dyn_pools: _,
+            split_pools: _,
             objects: _,
             suspended_objects: _,
             object_addrs: _,
@@ -189,6 +193,7 @@ impl GlobalStateInner {
             layout_fn_vaddr: FxHashMap::default(),
             pool_allocs: FxHashMap::default(),
             dyn_pools: Default::default(),
+            split_pools: Default::default(),
             objects: Default::default(),
             suspended_objects: FxHashMap::default(),
             object_addrs: FxHashMap::default(),
