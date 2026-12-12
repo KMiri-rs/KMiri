@@ -119,6 +119,14 @@ pub struct KMiriConfigToml {
     /// region above the kernel image when `total_mem_size` is large enough.
     #[serde(default)]
     memory_map: Vec<MemoryMapEntry>,
+    /// An initial RAM disk, as a boot loader hands it to the kernel
+    /// (`kern_miri_initrd`).
+    #[serde(default)]
+    initrd: Option<InitrdToml>,
+    /// The kernel command line, as a boot loader hands it to the kernel
+    /// (QEMU's `-append`; `kern_miri_cmdline`).
+    #[serde(default)]
+    cmdline: Option<String>,
     /// The values the CPU registers have at kernel entry (`mirch/cpu_regs.rs`).
     #[serde(default)]
     cpu_reg: Vec<CpuRegToml>,
@@ -167,6 +175,19 @@ pub struct CpuRegToml {
     pub value: u64,
 }
 
+/// `[initrd]`: a file that the boot loader puts in memory for the kernel.
+#[derive(Clone, Debug, Deserialize)]
+pub struct InitrdToml {
+    /// The file. A relative path is taken from the directory of the
+    /// configuration file.
+    pub file: String,
+    /// Where it lies: page-aligned, in reserved memory of the memory map.
+    /// By default, at the end of the first reserved region it fits in.
+    #[serde(default)]
+    pub base_addr: Option<u64>,
+    #[serde(skip)]
+    pub contents: Vec<u8>,
+}
 /// Kind of a firmware memory map entry in `kmiri.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -392,6 +413,12 @@ impl KMiriConfigToml {
             if let Some(file) = &mut gpu.screendump {
                 *file = path.parent().unwrap_or(Path::new(".")).join(&*file);
             }
+        }
+        if let Some(initrd) = &mut config.initrd {
+            let file = path.parent().unwrap_or(Path::new(".")).join(&initrd.file);
+            initrd.contents = fs::read(&file).map_err(|err| {
+                format!("failed to read `{}` for `[initrd]`: {err}", file.display())
+            })?;
         }
         for kalloc in &mut config.kalloc {
             let Some(file) = &kalloc.file else { continue };
@@ -847,6 +874,13 @@ impl KMiriConfigToml {
         self.acpi.as_ref()
     }
 
+    pub fn initrd(&self) -> Option<&InitrdToml> {
+        self.initrd.as_ref()
+    }
+
+    pub fn cmdline(&self) -> Option<&str> {
+        self.cmdline.as_deref()
+    }
     pub fn cpu_regs(&self) -> &[CpuRegToml] {
         &self.cpu_reg
     }

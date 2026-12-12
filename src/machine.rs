@@ -871,6 +871,13 @@ pub struct MiriMachine<'tcx> {
     pub(crate) ioapic: Option<mirch::IoApic>,
     /// Where the ACPI tables (`mirch/acpi.rs`) lie, once the kernel asked for them.
     pub(crate) acpi_base: std::cell::Cell<Option<u64>>,
+    /// Where the `[initrd]` lies, once the kernel asked for it.
+    pub(crate) initrd_base: std::cell::Cell<Option<u64>>,
+    /// Where the `cmdline` lies, once the kernel asked for it.
+    pub(crate) cmdline_base: std::cell::Cell<Option<u64>>,
+    /// The ranges of reserved memory that `kern_miri_initrd` and
+    /// `kern_miri_cmdline` filled, as `(base, size)`.
+    pub(crate) boot_blobs: RefCell<Vec<(u64, u64)>>,
     /// The CPU registers that have been written (`mirch/cpu_regs.rs`), by
     /// CPU, kind and index.
     pub(crate) cpu_regs: RefCell<FxHashMap<(usize, mirch::CpuRegKind, u32), u64>>,
@@ -1382,6 +1389,9 @@ impl<'tcx> MiriMachine<'tcx> {
             plic: config.kmiri_toml.as_ref().and_then(|toml| toml.plic()).map(mirch::Plic::new),
             ioapic: config.kmiri_toml.as_ref().and_then(|toml| toml.ioapic()).map(mirch::IoApic::new),
             acpi_base: std::cell::Cell::new(None),
+            initrd_base: std::cell::Cell::new(None),
+            cmdline_base: std::cell::Cell::new(None),
+            boot_blobs: Default::default(),
             cpu_regs: Default::default(),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,

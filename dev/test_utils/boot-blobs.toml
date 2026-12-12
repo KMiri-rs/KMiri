@@ -1,0 +1,17 @@
+total_mem_size = 0x08000000
+cmdline = "console=ttyS0 init=/bin/sh"
+
+[initrd]
+file = "kalloc-file.bin"
+
+[irq]
+enabled = true
+tick_interval_basic_blocks = 0
+inject_at_basic_blocks = []
+random_injection_rate = 0.0
+random_seed = 0
+trace = false
+
+[ioapic]
+
+[acpi]

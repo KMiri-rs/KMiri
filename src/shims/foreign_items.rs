@@ -1259,6 +1259,27 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // The physical address of the RSDP of the machine's ACPI tables
             // (`mirch/acpi.rs`), as a boot loader passes it, or 0 without
             // `[acpi]`.
+            // The initial RAM disk of `[initrd]`: its physical address, or 0
+            // without one; its length goes to `len`.
+            "kern_miri_initrd" => {
+                let [len] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let len = ecx.read_pointer(len)?;
+                let (base, size) = ecx.initrd()?;
+                let place = ecx.ptr_to_mplace(len, ecx.machine.layouts.usize);
+                ecx.write_scalar(Scalar::from_target_usize(size, ecx), &place)?;
+                ecx.write_scalar(Scalar::from_target_usize(base, ecx), dest)?;
+            }
+            // The kernel command line of `cmdline`, a string that a NUL byte
+            // ends: its physical address, or 0 without one; its length (without
+            // the NUL) goes to `len`.
+            "kern_miri_cmdline" => {
+                let [len] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let len = ecx.read_pointer(len)?;
+                let (base, size) = ecx.cmdline()?;
+                let place = ecx.ptr_to_mplace(len, ecx.machine.layouts.usize);
+                ecx.write_scalar(Scalar::from_target_usize(size, ecx), &place)?;
+                ecx.write_scalar(Scalar::from_target_usize(base, ecx), dest)?;
+            }
             "kern_miri_acpi_rsdp" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let rsdp = ecx.acpi_rsdp()?;
