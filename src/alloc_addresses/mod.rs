@@ -99,6 +99,14 @@ pub struct GlobalStateInner {
     next_stack_vaddr: u64,
     /// Next virtual address cursor for non-global allocations.
     next_dyn_vaddr: u64,
+    /// kmiri: the allocations placed with `next_dyn_vaddr`, in the order they
+    /// were made: the allocation and what the cursor was before it, or `None`
+    /// for one that has been freed. When the last ones are freed, the cursor
+    /// goes back up, so that objects the interpreter makes and frees again (a
+    /// device's DMA, `mirch/dma.rs`) do not use up the memory reserved for it.
+    dyn_allocs: Vec<(Option<AllocId>, u64)>,
+    /// kmiri: where each live allocation of `dyn_allocs` is in it.
+    dyn_index: FxHashMap<AllocId, usize>,
     /// kmiri: `extern` functions whose address the kernel config gives in `[layout]`.
     /// The address is the symbol value. A function holds no memory, so these stay out of
     /// `base_paddr` and `int_to_ptr_map`, where a data allocation may sit at the same address.
@@ -137,6 +145,8 @@ impl VisitProvenance for GlobalStateInner {
             next_cpu_local_paddr: _,
             next_stack_vaddr: _,
             next_dyn_vaddr: _,
+            dyn_allocs: _,
+            dyn_index: _,
             layout_fn_vaddr: _,
             pool_allocs: _,
             dyn_pools: _,
@@ -174,6 +184,8 @@ impl GlobalStateInner {
             next_stack_vaddr: kernel_code_paddr_to_vaddr(mirch::kernel_stack_end_addr()) as u64,
             next_cpu_local_paddr: kernel_code_paddr_to_vaddr(mirch::cpu_local_start_addr()) as u64,
             next_dyn_vaddr: kernel_code_paddr_to_vaddr(mirch::total_mem_size()) as u64,
+            dyn_allocs: Vec::new(),
+            dyn_index: FxHashMap::default(),
             layout_fn_vaddr: FxHashMap::default(),
             pool_allocs: FxHashMap::default(),
             dyn_pools: Default::default(),
@@ -468,6 +480,8 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         mirch::INTERPRETER_RESERVED_SIZE,
                     );
                 }
+                global_state.dyn_index.insert(alloc_id, global_state.dyn_allocs.len());
+                global_state.dyn_allocs.push((Some(alloc_id), global_state.next_dyn_vaddr));
                 global_state.next_dyn_vaddr = base_vaddr;
                 base_vaddr
             };
@@ -1345,6 +1359,15 @@ impl<'tcx> MiriMachine<'tcx> {
         // We can also remove it from `exposed`, since this allocation can anyway not be returned by
         // `alloc_id_from_addr` any more.
         global_state.exposed.remove(&dead_id);
+        // kmiri: give back the addresses below the top of memory that the last
+        // allocations placed there took, once they are all freed.
+        if let Some(index) = global_state.dyn_index.remove(&dead_id) {
+            global_state.dyn_allocs[index].0 = None;
+            while let Some(&(None, cursor)) = global_state.dyn_allocs.last() {
+                global_state.dyn_allocs.pop();
+                global_state.next_dyn_vaddr = cursor;
+            }
+        }
         // Give the stack addresses of a dead stack variable back to its thread.
         if kind == MemoryKind::Stack {
             self.threads.active_thread_mut().reclaim_stack_addr(dead_id);
