@@ -1,0 +1,18 @@
+error: Undefined Behavior: memory access failed: attempting to access 8 bytes, but got ALLOC+0x14 which is only 4 bytes from the end of the allocation
+  --> tests/fail/kmiri/pool-born-object-past-end-by-address.rs:LL:CC
+   |
+LL |         block(0x40 + 20).cast::<[u8; 8]>().read();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+help: ALLOC was allocated here:
+  --> tests/fail/kmiri/pool-born-object-past-end-by-address.rs:LL:CC
+   |
+LL |         let object = kern_miri_object_born(block(0x40), 24, 8);
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
