@@ -1,0 +1,50 @@
+warning: access through a stale TLB entry: CPU 0 translates $HEX to $HEX, but its page table now maps the address to $HEX
+  --> tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+   |
+LL |     let done = unsafe { kern_miri_copy_fallible(&mut byte, at(U + page * PAGE), 1, &mut fault) };
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the TLB entry was not flushed before this access
+   |
+   = note: stack backtrace:
+           0: tlb::read
+               at tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+           1: main
+               at tests/pass/kmiri/tlb-stale-entry.rs:LL:CC
+
+warning: access through a stale TLB entry: CPU 0 translates $HEX to $HEX, but its page table now maps the address to $HEX
+  --> tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+   |
+LL |     let done = unsafe { kern_miri_copy_fallible(&mut byte, at(U + page * PAGE), 1, &mut fault) };
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the TLB entry was not flushed before this access
+   |
+   = note: stack backtrace:
+           0: tlb::read
+               at tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+           1: main
+               at tests/pass/kmiri/tlb-stale-entry.rs:LL:CC
+
+warning: access through a stale TLB entry: CPU 0 translates $HEX to $HEX, but its page table now maps the address to $HEX
+  --> tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+   |
+LL |     let done = unsafe { kern_miri_copy_fallible(&mut byte, at(U + page * PAGE), 1, &mut fault) };
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the TLB entry was not flushed before this access
+   |
+   = note: stack backtrace:
+           0: tlb::read
+               at tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+           1: main
+               at tests/pass/kmiri/tlb-stale-entry.rs:LL:CC
+
+warning: access through a stale TLB entry: CPU 0 translates $HEX to $HEX, but its page table now maps the address to $HEX
+  --> tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+   |
+LL |     let done = unsafe { kern_miri_copy_fallible(&mut byte, at(U + page * PAGE), 1, &mut fault) };
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the TLB entry was not flushed before this access
+   |
+   = note: stack backtrace:
+           0: tlb::read
+               at tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+           1: main
+               at tests/pass/kmiri/tlb-stale-entry.rs:LL:CC
+
+warning: 4 warnings emitted
+

@@ -1,0 +1,20 @@
+warning: access through a stale TLB entry: CPU 1 translates $HEX to $HEX, but its page table now maps the address to $HEX
+  --> tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+   |
+LL |     let done = unsafe { kern_miri_copy_fallible(&mut byte, at(U + page * PAGE), 1, &mut fault) };
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the TLB entry was not flushed before this access
+   |
+   = note: this is on thread `unnamed-ID`
+   = note: stack backtrace:
+           0: tlb::read
+               at tests/pass/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
+           1: entry
+               at tests/pass/kmiri/smp-tlb-per-cpu.rs:LL:CC
+note: the last function in that backtrace got called indirectly due to this code
+  --> tests/pass/kmiri/../../../dev/test_utils/smp.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_start_cpu(cpu, func, arg, stack_end, $HEX) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 1 warning emitted
+

@@ -2543,6 +2543,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         (alloc_id, prov_extra): (AllocId, Self::ProvenanceExtra),
         range: AllocRange,
     ) -> InterpResult<'tcx> {
+        mirch::check_stale_tlb_use(machine)?;
         if machine.track_alloc_accesses && machine.tracked_alloc_ids.contains(&alloc_id) {
             machine.emit_diagnostic(NonHaltingDiagnostic::AccessedAlloc(
                 alloc_id,
@@ -2591,6 +2592,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         (alloc_id, prov_extra): (AllocId, Self::ProvenanceExtra),
         range: AllocRange,
     ) -> InterpResult<'tcx> {
+        mirch::check_stale_tlb_use(machine)?;
         if machine.track_alloc_accesses && machine.tracked_alloc_ids.contains(&alloc_id) {
             machine.emit_diagnostic(NonHaltingDiagnostic::AccessedAlloc(
                 alloc_id,

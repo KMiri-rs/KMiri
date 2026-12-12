@@ -235,6 +235,41 @@ impl PageTable {
         }
     }
 
+    /// The leaf entry that maps `vaddr`, by the rules of [`Self::translate`]:
+    /// what a CPU caches in its TLB once it has translated the address.
+    pub fn leaf(&self, vaddr: usize) -> Option<super::Leaf> {
+        const WRITABLE_BIT_MASK: usize = 1 << 1;
+        const GLOBAL_BIT_MASK: usize = 1 << 8;
+        const PTE_MASK: usize = 0xF_FFFF_FFFF_F000;
+        let mut table = self.root_paddr;
+        let mut level = NR_LEVELS;
+        let mut writable = true;
+        loop {
+            let pte_paddr = table + Self::pte_index(vaddr, level) * PTE_SIZE;
+            // An entry that is not a valid one may point outside the memory.
+            if pte_paddr + PTE_SIZE > super::total_mem_size() {
+                return None;
+            }
+            let pte = unsafe { *(super::paddr_to_mem(pte_paddr) as *const usize) };
+            if pte & Self::PRESENT_BIT_MASK == 0 {
+                return None;
+            }
+            writable &= pte & WRITABLE_BIT_MASK != 0;
+            if level == 1 || (level <= 3 && pte & Self::HUGE_BIT_MASK != 0) {
+                let size = super::page_size() << ((level - 1) * Self::PTE_INDEX_BITS);
+                return Some(super::Leaf {
+                    vbase: vaddr & !(size - 1),
+                    pbase: pte & PTE_MASK & !(size - 1),
+                    size,
+                    writable,
+                    global: pte & GLOBAL_BIT_MASK != 0,
+                });
+            }
+            table = pte & PTE_MASK;
+            level -= 1;
+        }
+    }
+
     /// Converts a physical address to a virtual address.
     ///
     /// TODO: This function is not used in the current implementation.

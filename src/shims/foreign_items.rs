@@ -1714,6 +1714,20 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let paddr = ecx.read_target_usize(paddr)? as usize;
                 mirch::set_page_table(PageTable::new(paddr));
             }
+            "kern_miri_tlb_flush_addr" => {
+                // The CPU that executes drops what its TLB holds for the page at
+                // `vaddr` (x86 `invlpg`). Nothing happens without `[tlb]`.
+                let [vaddr] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let vaddr = ecx.read_target_usize(vaddr)? as usize;
+                mirch::tlb_flush_addr(vaddr);
+            }
+            "kern_miri_tlb_flush_all" => {
+                // The CPU that executes drops what its TLB holds; the entries of
+                // global pages only with `global`.
+                let [global] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let global = ecx.read_scalar(global)?.to_bool()?;
+                mirch::tlb_flush_all(global);
+            }
             "kern_miri_copy_cpu_local_section" => {
                 let [dst] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let dst = ecx.read_target_usize(dst)? as usize;

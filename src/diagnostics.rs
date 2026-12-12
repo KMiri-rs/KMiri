@@ -166,6 +166,14 @@ pub enum NonHaltingDiagnostic {
     SocketAddressResolution {
         error: std::io::Error,
     },
+    /// An access went through a TLB entry that the page table of the CPU no
+    /// longer backs (`mirch/tlb.rs`).
+    StaleTlbEntry {
+        cpu: usize,
+        vaddr: usize,
+        paddr: usize,
+        now: Option<usize>,
+    },
 }
 
 /// Level of Miri specific diagnostics
@@ -701,6 +709,15 @@ impl<'tcx> MiriMachine<'tcx> {
             FileInProcOpened => format!("files in `/proc` can bypass the Abstract Machine and might not work properly in Miri"),
             ConnectingSocketGetsockname => format!("connecting sockets return unspecified socket addresses on Windows hosts"),
             SocketAddressResolution { error } => format!("address resolution failed: {error}"),
+            StaleTlbEntry { cpu, vaddr, paddr, now } => {
+                let now = match now {
+                    Some(now) => format!("maps the address to {now:#x}"),
+                    None => "does not map the address".to_string(),
+                };
+                format!(
+                    "access through a stale TLB entry: CPU {cpu} translates {vaddr:#x} to {paddr:#x}, but its page table now {now}"
+                )
+            }
         };
 
         let (main_span_label, diag_level) = match &e {
@@ -726,6 +743,8 @@ impl<'tcx> MiriMachine<'tcx> {
                 ("Called `getsockname` on connecting socket".to_string(), DiagLevel::Warning),
             SocketAddressResolution { .. } =>
                 ("error during address resolution".to_string(), DiagLevel::Warning),
+            StaleTlbEntry { .. } =>
+                ("the TLB entry was not flushed before this access".to_string(), DiagLevel::Warning),
         };
 
         let extras = match &e {
