@@ -94,6 +94,8 @@ pub struct Queue {
     used_some: bool,
     /// The driver accepted `VIRTIO_F_INDIRECT_DESC`.
     pub indirect: bool,
+    /// The features the driver accepted.
+    pub driver_features: u64,
 }
 
 pub struct Desc {
@@ -110,8 +112,9 @@ pub struct Chain {
 }
 
 impl Queue {
-    fn new(ring: virtio_queue::Queue, indirect: bool) -> Self {
-        Queue { ring, used_some: false, indirect }
+    fn new(ring: virtio_queue::Queue, driver_features: u64) -> Self {
+        let indirect = driver_features & F_INDIRECT_DESC != 0;
+        Queue { ring, used_some: false, indirect, driver_features }
     }
 
     /// Lets a device library use the ring itself, through guest memory
@@ -396,7 +399,7 @@ impl VirtioCore {
         let config = &mut self.registers.config;
         let driver_ok = config.device_status & STATUS_DRIVER_OK != 0;
         let event_idx = config.driver_features & F_EVENT_IDX != 0;
-        let indirect = config.driver_features & F_INDIRECT_DESC != 0;
+        let driver_features = config.driver_features;
         let Some(slot) = config.queues.get_mut(index) else {
             return interp_ok(false);
         };
@@ -405,7 +408,7 @@ impl VirtioCore {
         }
         let max = slot.max_size();
         let ring = std::mem::replace(slot, virtio_queue::Queue::new(max).unwrap());
-        let mut queue = Queue::new(ring, indirect);
+        let mut queue = Queue::new(ring, driver_features);
         let result = self.device.notify(this, index, &mut queue).report_err();
         if let Some(pending) = self.device.pending_queue()
             && let Some(due) = self.due.get_mut(pending)

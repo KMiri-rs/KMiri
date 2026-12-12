@@ -32,6 +32,7 @@ mod virtio_console;
 mod virtio_gpu;
 mod virtio_mmio;
 mod virtio_mmio_empty;
+mod virtio_net;
 mod virtio_pci;
 mod virtio_rng;
 
@@ -61,5 +62,6 @@ pub use self::virtio_console::*;
 pub use self::virtio_gpu::*;
 pub use self::virtio_mmio::*;
 pub use self::virtio_mmio_empty::*;
+pub use self::virtio_net::*;
 pub use self::virtio_pci::*;
 pub use self::virtio_rng::*;

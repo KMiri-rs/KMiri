@@ -56,16 +56,28 @@ pub unsafe fn init_device(features: u64) {
 
 /// `init_device` with the queues `queues` (numbers below 3) ready.
 pub unsafe fn init_device_queues(features: u64, queues: &[usize]) {
+    unsafe { init_queues(3, features, queues) }
+}
+
+/// `init_device_queues` for the device with virtio device ID `device`.
+pub unsafe fn init_queues(device: u32, features: u64, queues: &[usize]) {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 3);
-        kern_miri_zero(SRC, 3);
         kern_miri_alloc_pages(BUFFERS, 1);
         kern_miri_zero(BUFFERS, 1);
+        reset_queues(device, features, queues);
+    }
+}
 
+/// Resets the device, and sets it up again with empty rings.
+pub unsafe fn reset_queues(device: u32, features: u64, queues: &[usize]) {
+    unsafe {
+        reg_write(0x070, 4, 0);
+        kern_miri_zero(SRC, 3);
         assert_eq!(reg_read(0x000, 4), 0x7472_6976);
         assert_eq!(reg_read(0x004, 4), 2);
-        assert_eq!(reg_read(0x008, 4), 3, "console device");
+        assert_eq!(reg_read(0x008, 4), device, "the device ID");
         reg_write(0x070, 4, 0);
         reg_write(0x070, 4, 1);
         reg_write(0x070, 4, 1 | 2);

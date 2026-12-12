@@ -92,6 +92,22 @@ impl<'a, 'tcx> Guest<'a, 'tcx> {
     }
 }
 
+/// Reads `len` bytes at `paddr` through `vm-memory`, as a device library does.
+pub fn guest_read<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    paddr: u64,
+    len: usize,
+) -> InterpResult<'tcx, Vec<u8>> {
+    let mut bytes = vec![0u8; len];
+    let guest = Guest::new(this);
+    let result = guest.read_slice(&mut bytes, GuestAddress(paddr));
+    guest.finish()?;
+    if let Err(error) = result {
+        throw_unsup_format!("a device read of {len} bytes at {paddr:#x}: {error}");
+    }
+    interp_ok(bytes)
+}
+
 /// Writes `bytes` at `paddr` through `vm-memory`, as a device library does.
 pub fn guest_write<'tcx>(
     this: &mut MiriInterpCx<'tcx>,

@@ -1,0 +1,21 @@
+error: unsupported operation: virtio-net: the packet at 0 asks for a checksum or segmentation offload (flags 0x1, gso_type 0x0), which the device does not offer
+  --> tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), size, value.into()) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: utils::driver::reg_write
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
+           1: utils::driver::offer
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
+           2: utils::transmit
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_net.rs:LL:CC
+           3: main
+               at tests/fail/kmiri/virtio-net-offload-header.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
