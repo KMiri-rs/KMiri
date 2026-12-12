@@ -22,7 +22,7 @@ fn main() {
     let [_, ebx, ecx, edx] = cpuid(1);
     assert_eq!(ebx >> 24, 0, "APIC ID of CPU 0");
     assert_eq!(ecx & 1 << 31, 0, "no hypervisor");
-    assert_eq!(edx & 1 << 5, 0, "no MSRs");
+    assert_eq!(edx & 1 << 5, 1 << 5, "MSRs (cpu-reg-file)");
     assert_eq!(edx & 1 << 26, 1 << 26, "SSE2");
 
     assert_eq!(cpuid(0x4000_0000), [0; 4], "no hypervisor leaves");
