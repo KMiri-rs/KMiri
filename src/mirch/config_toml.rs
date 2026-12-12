@@ -12,6 +12,7 @@ use super::virtio_pci::{MAX_VECTORS, VirtioBlkPciConfigToml, VirtioRngPciConfigT
 use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
 use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
+use super::hpet::{HPET_MAX_TIMERS, HPET_WINDOW, HpetConfigToml};
 use super::lapic::{LAPIC_WINDOW, LapicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
 use super::virtio_blk::VirtioBlkConfigToml;
@@ -93,6 +94,9 @@ pub struct KMiriConfigToml {
     /// The local APICs of the CPUs, in xAPIC mode (`lapic.rs`).
     #[serde(default)]
     lapic: Option<LapicConfigToml>,
+    /// The high precision event timer (`hpet.rs`).
+    #[serde(default)]
+    hpet: Option<HpetConfigToml>,
     /// The ACPI tables of the machine (`acpi.rs`).
     #[serde(default)]
     acpi: Option<AcpiConfigToml>,
@@ -587,6 +591,16 @@ impl KMiriConfigToml {
                 ));
             }
         }
+        if let Some(hpet) = &config.hpet
+            && (!(3..=HPET_MAX_TIMERS).contains(&hpet.timers)
+                || hpet.intcap >> IOAPIC_NUM_PINS != 0
+                || hpet.base_addr.checked_add(HPET_WINDOW).is_none())
+        {
+            return Err(format!(
+                "invalid `[hpet]` in `{}`: `timers` must be 3 to {HPET_MAX_TIMERS}, `intcap` can only name I/O APIC pins below {IOAPIC_NUM_PINS}, and the register window must fit in the address space",
+                path.display()
+            ));
+        }
         if let Some(acpi) = &config.acpi
             && (config.ioapic.is_none()
                 || acpi.base_addr.is_some_and(|base| base % ACPI_BLOCK_SIZE as u64 != 0))
@@ -703,6 +717,9 @@ impl KMiriConfigToml {
         }
         if let Some(lapic) = &config.lapic {
             windows.push((lapic.base_addr, LAPIC_WINDOW, "[lapic]"));
+        }
+        if let Some(hpet) = &config.hpet {
+            windows.push((hpet.base_addr, HPET_WINDOW, "[hpet]"));
         }
         for transport in &config.virtio_mmio_empty {
             windows.push((transport.base_addr, VIRTIO_MMIO_EMPTY_WINDOW, "[[virtio_mmio_empty]]"));
@@ -905,6 +922,10 @@ impl KMiriConfigToml {
 
     pub fn lapic(&self) -> Option<&LapicConfigToml> {
         self.lapic.as_ref()
+    }
+
+    pub fn hpet(&self) -> Option<&HpetConfigToml> {
+        self.hpet.as_ref()
     }
     pub fn acpi(&self) -> Option<&AcpiConfigToml> {
         self.acpi.as_ref()

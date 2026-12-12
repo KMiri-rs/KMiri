@@ -143,6 +143,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             this.machine.threads.num_cpus(),
             &ioapic,
             this.machine.kmiri_toml.as_ref().and_then(|toml| toml.pci()),
+            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.hpet()),
         );
         // SAFETY: the page lies in a region of the memory map, which lies in
         // the simulated physical memory.
