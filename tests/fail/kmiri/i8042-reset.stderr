@@ -1,0 +1,17 @@
+error: unsupported operation: i8042: the kernel reset the machine (command 0xfe); KMiri does not model a reset
+  --> tests/fail/kmiri/../../../dev/test_utils/i8042.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_port_write(0x64, 1, command.into()) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: i8042::command
+               at tests/fail/kmiri/../../../dev/test_utils/i8042.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/i8042-reset.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

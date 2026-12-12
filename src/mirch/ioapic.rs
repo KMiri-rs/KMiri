@@ -15,7 +15,7 @@
 //! QEMU. All RTEs start masked.
 //!
 //! An edge-triggered pin delivers one interrupt each time its device asserts
-//! the line (`Device::irq_asserts`), whether or not the line was already high:
+//! the line (`Device::irq_lines`), whether or not the line was already high:
 //! QEMU sends a message for every `qemu_set_irq(line, 1)` of the device.
 //! Assertions while the pin is masked are dropped, as the 82093AA manual says
 //! and QEMU does. The message goes to the local APIC of the CPU whose ID is
@@ -31,6 +31,7 @@
 //! fixed and lowest priority (SMI, NMI, INIT, ExtINT), and the remappable
 //! format of interrupt remapping (bit 48), which needs an IOMMU.
 
+use rustc_data_structures::fx::FxHashMap;
 use serde::Deserialize;
 
 use super::bus::{Device, DeviceAccess};
@@ -80,9 +81,9 @@ pub struct IoApic {
     id: u8,
     ioregsel: u8,
     rte: [u64; IOAPIC_NUM_PINS as usize],
-    /// The assertions of each device (by its index in `MiriMachine::devices`)
-    /// that the I/O APIC has seen.
-    seen_asserts: Vec<u64>,
+    /// The assertions of each line of each device (by the device's index in
+    /// `MiriMachine::devices`) that the I/O APIC has seen.
+    seen_asserts: FxHashMap<(usize, u32), u64>,
 }
 
 impl IoApic {
@@ -92,7 +93,7 @@ impl IoApic {
             id: config.id & 0xf,
             ioregsel: 0,
             rte: [RTE_MASKED; IOAPIC_NUM_PINS as usize],
-            seen_asserts: Vec::new(),
+            seen_asserts: FxHashMap::default(),
         }
     }
 
@@ -165,11 +166,9 @@ impl IoApic {
     pub fn take_assertions(&mut self, lines: &[(usize, u32, u64)]) -> Vec<(u8, u8, u32)> {
         let mut messages = Vec::new();
         for &(device, line, asserts) in lines {
-            if self.seen_asserts.len() <= device {
-                self.seen_asserts.resize(device + 1, 0);
-            }
-            let new = asserts.saturating_sub(self.seen_asserts[device]);
-            self.seen_asserts[device] = asserts;
+            let seen = self.seen_asserts.entry((device, line)).or_default();
+            let new = asserts.saturating_sub(*seen);
+            *seen = asserts;
             let Some(&rte) = self.rte.get(line as usize) else { continue };
             if new == 0 || rte & RTE_MASKED != 0 {
                 continue;
