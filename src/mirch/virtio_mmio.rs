@@ -18,7 +18,15 @@
 //!   its interrupt line, to source `irq` of the PLIC (`plic.rs`) or pin `irq`
 //!   of the I/O APIC (`ioapic.rs`). Setting a bit, and acknowledging some bits
 //!   while others stay set, asserts the line again, as QEMU's
-//!   `virtio_mmio_update_irq` does.
+//!   `virtio_mmio_update_irq` does;
+//! - three things in which the library's registers differ from QEMU's
+//!   `hw/virtio/virtio-mmio.c`, found by running the same accesses on QEMU
+//!   (`dev/qemu-reference/riscv-virtio-mmio`,
+//!   `tests/pass/kmiri/qemu-ref-riscv-virtio-mmio.rs`): `VendorID` reads
+//!   "QEMU"; `QueueNumMax` reads 1024 for every queue that exists, whatever
+//!   size the device made it, and the driver may give the queue any size up
+//!   to that; and the two feature selectors have one bit, so that any value
+//!   but 0 selects the second word.
 
 use virtio_device::VirtioMmioDevice;
 
@@ -30,6 +38,13 @@ use crate::*;
 /// configuration space.
 pub const VIRTIO_MMIO_WINDOW: u64 = 0x200;
 
+const VENDOR_ID: u64 = 0x00c;
+/// "QEMU".
+const VENDOR_QEMU: u32 = 0x554d_4551;
+const DEVICE_FEATURES_SEL: u64 = 0x014;
+const DRIVER_FEATURES_SEL: u64 = 0x024;
+/// QEMU's `VIRTQUEUE_MAX_SIZE`.
+const QUEUE_NUM_MAX: u32 = 1024;
 const INTERRUPT_ACK: u64 = 0x064;
 const QUEUE_NOTIFY: u64 = 0x050;
 const STATUS: u64 = 0x070;
@@ -51,7 +66,12 @@ impl VirtioMmio {
         delay: u64,
         device: Box<dyn VirtioDevice>,
     ) -> Self {
-        let core = VirtioCore::new(format!("virtio-mmio at {base_addr:#x}"), delay, device);
+        let core = VirtioCore::new(
+            format!("virtio-mmio at {base_addr:#x}"),
+            delay,
+            device,
+            Some(QUEUE_NUM_MAX),
+        );
         VirtioMmio { base_addr, irq, core, asserts: 0 }
     }
 
@@ -94,6 +114,9 @@ impl Device for VirtioMmio {
             None => {
                 self.core.registers.read(offset, &mut data);
                 self.core.check()?;
+                if offset == VENDOR_ID && size == 4 {
+                    data.copy_from_slice(&VENDOR_QEMU.to_le_bytes());
+                }
                 let mut bytes = [0u8; 8];
                 bytes[..data.len()].copy_from_slice(&data);
                 interp_ok(u64::from_le_bytes(bytes))
@@ -107,6 +130,10 @@ impl Device for VirtioMmio {
                         registers.write(STATUS, &data);
                     })?;
                     return interp_ok(0);
+                }
+                if matches!(offset, DEVICE_FEATURES_SEL | DRIVER_FEATURES_SEL) && value != 0 {
+                    data.fill(0);
+                    data[0] = 1;
                 }
                 let before = self.core.interrupt_status();
                 self.core.registers.write(offset, &data);

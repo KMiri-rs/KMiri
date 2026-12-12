@@ -27,9 +27,9 @@ fn main() {
         reg_write(0x014, 1);
         assert_eq!(reg_read(0x010), 0x101);
         reg_write(0x030, 1);
-        assert_eq!(reg_read(0x034), 16);
+        assert_eq!(reg_read(0x034), 1024);
         reg_write(0x030, 0);
-        assert_eq!(reg_read(0x034), 64);
+        assert_eq!(reg_read(0x034), 1024);
         assert_eq!(reg_read(0x100), 0, "events_read");
         assert_eq!(reg_read(0x108), 1, "num_scanouts");
         assert_eq!(reg_read(0x10c), 0, "num_capsets");
