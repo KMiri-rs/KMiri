@@ -301,11 +301,14 @@ impl VirtioCore {
     /// The driver wrote `value`, not 0, to the status; `apply` hands one
     /// status to `virtio-device` through the transport's register.
     ///
-    /// - The driver must accept `VIRTIO_F_VERSION_1` and only offered
-    ///   features, or `FEATURES_OK` stays clear, as on QEMU (section 3.1.1);
-    ///   `virtio-device` would take a legacy driver, and would only log
-    ///   unoffered features. A feature the device offers as on QEMU but KMiri
-    ///   does not model is reported when the driver accepts it.
+    /// - The driver must accept only offered features, or `FEATURES_OK` stays
+    ///   clear (section 3.1.1); `virtio-device` would only log unoffered
+    ///   features. A driver that does not accept `VIRTIO_F_VERSION_1` is
+    ///   taken: the specification lets a device refuse it (section 6.2), but
+    ///   QEMU's virtio-pci devices do not, modern-only ones included (QEMU
+    ///   10.2 with DragonOS's block driver, which does not accept it). A
+    ///   feature the device offers as on QEMU but KMiri does not model is
+    ///   reported when the driver accepts it.
     /// - QEMU takes a status that sets several bits at once (Asterinas's test
     ///   drivers write `ACKNOWLEDGE | DRIVER`); `virtio-device` takes one step
     ///   at a time. The bits the driver adds are handed to it one by one, in
@@ -319,7 +322,7 @@ impl VirtioCore {
         if value & STATUS_FEATURES_OK != 0 && old & STATUS_FEATURES_OK == 0 {
             let accepted = self.registers.config.driver_features;
             let unmodelled = accepted & !self.device.modelled_features();
-            if accepted & !self.device.features() != 0 || accepted & F_VERSION_1 == 0 {
+            if accepted & !self.device.features() != 0 {
                 value &= !STATUS_FEATURES_OK;
             } else if unmodelled != 0 {
                 throw_unsup_format!(

@@ -12,8 +12,9 @@
 //! - A request past the end of the disk fails with an I/O error and writes
 //!   no data.
 //! - Away from the device's registers, the MMIO bus still floats.
-//! - After a reset, features without `VIRTIO_F_VERSION_1` are refused:
-//!   `FEATURES_OK` does not stick.
+//! - After a reset, a driver that does not accept `VIRTIO_F_VERSION_1` is
+//!   taken, as QEMU takes it; one that accepts a feature the device does not
+//!   offer is refused: `FEATURES_OK` does not stick.
 
 #[path = "../../../dev/test_utils/virtio_blk.rs"]
 mod utils;
@@ -57,6 +58,14 @@ fn main() {
         reg_write(0x070, 1 | 2);
         reg_write(0x024, 1);
         reg_write(0x020, 0);
+        reg_write(0x070, 1 | 2 | 8);
+        assert_eq!(reg_read(0x070), 1 | 2 | 8, "taken without VIRTIO_F_VERSION_1");
+
+        // VIRTIO_BLK_F_RO, which the device does not offer.
+        reg_write(0x070, 0);
+        reg_write(0x070, 1 | 2);
+        reg_write(0x024, 0);
+        reg_write(0x020, 1 << 5);
         reg_write(0x070, 1 | 2 | 8);
         assert_eq!(reg_read(0x070), 1 | 2, "FEATURES_OK refused");
     }
