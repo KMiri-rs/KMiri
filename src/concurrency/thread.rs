@@ -743,8 +743,14 @@ impl<'tcx> ThreadManager<'tcx> {
         self.cpu_halted[cpu] = halted;
     }
 
-    pub fn set_active_cpu(&mut self, cpu: usize) {
+    /// Moves execution to `cpu`.
+    fn execute_on_cpu(&mut self, cpu: usize) {
         self.active_cpu = cpu;
+        mirch::set_executing_cpu(cpu);
+    }
+
+    pub fn set_active_cpu(&mut self, cpu: usize) {
+        self.execute_on_cpu(cpu);
         self.active_thread = self.cpu_to_threads[cpu].unwrap();
     }
 
@@ -763,7 +769,7 @@ impl<'tcx> ThreadManager<'tcx> {
     /// The thread that CPU was running continues where it stopped.
     pub fn apply_cpu_switch(&mut self) {
         if let Some(cpu) = self.next_cpu.take() {
-            self.active_cpu = cpu;
+            self.execute_on_cpu(cpu);
             self.active_thread = self.cpu_to_threads[cpu].unwrap();
         }
     }
@@ -1018,7 +1024,7 @@ impl<'tcx> ThreadManager<'tcx> {
                     self.active_cpu,
                 );
                 if let Some(next_cpu) = self.next_cpu {
-                    self.active_cpu = next_cpu;
+                    self.execute_on_cpu(next_cpu);
                     self.active_thread = self.cpu_to_threads[next_cpu].unwrap();
                     self.next_cpu = None;
                     return Some(interp_ok(SchedulingAction::ExecuteStep));
@@ -1040,7 +1046,7 @@ impl<'tcx> ThreadManager<'tcx> {
                 self.cpu_to_threads[self.active_cpu] = None;
                 self.cpu_halted[self.active_cpu] = false;
                 let cpu = self.other_runnable_cpus().first().copied().unwrap_or(0);
-                self.active_cpu = cpu;
+                self.execute_on_cpu(cpu);
                 self.active_thread = self.cpu_to_threads[cpu].unwrap_or(ThreadId::MAIN_THREAD);
                 if self.cpu_halted[cpu] {
                     return None;
