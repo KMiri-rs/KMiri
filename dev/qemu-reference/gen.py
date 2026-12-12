@@ -333,6 +333,40 @@ def pci_virtio_rng():
     ]
     return steps
 
+def virtio_pci_identity(queues, config_words, features=True):
+    """What a driver learns of a virtio device on PCI (slot 9) before it sets
+    it up: its IDs, its features (unless `features` is false), its queues and
+    their sizes (one more than `queues` is asked for), and `config_words`
+    words of its configuration."""
+    def script():
+        cfg = lambda off: ECAM + (9 << 15) + off
+        common = lambda off: BAR4 + off
+        steps = [
+            ("#", "The function, its MSI-X capability, and addresses for its BARs."),
+            ("rd32", "id", cfg(0x00)), ("rd32", "class", cfg(0x08)), ("rd32", "subsystem", cfg(0x2c)),
+            ("rd32", "msix", cfg(0x98)),
+            ("wr16", cfg(0x04), 0),
+            ("wr32", cfg(0x14), BAR1), ("wr32", cfg(0x20), BAR4), ("wr32", cfg(0x24), 0),
+            ("wr16", cfg(0x04), 0x0006),
+            ("#", "A reset first, as a driver does: the firmware may have used the device."),
+            ("wr8", common(0x14), 0),
+        ]
+        if features:
+            steps += [
+                ("#", "The features by word."),
+                ("wr32", common(0x00), 0), ("rd32", "features.0", common(0x04)),
+                ("wr32", common(0x00), 1), ("rd32", "features.1", common(0x04)),
+            ]
+        steps += [("#", "The queues."), ("rd16", "queues", common(0x12))]
+        for q in range(queues + 1):
+            steps += [("wr16", common(0x16), q), ("rd16", f"queue{q}.size", common(0x18)),
+                      ("rd16", f"queue{q}.notify-off", common(0x1e))]
+        steps += [("#", "The device's configuration.")]
+        steps += [("rd32", f"config.{4 * i:02x}", BAR4 + 0x2000 + 4 * i) for i in range(config_words)]
+        steps += [("rd8", "config-generation", common(0x15)), ("rd8", "device-status", common(0x14))]
+        return steps
+    return script
+
 # QEMU's RISC-V `virt` machine: where its devices are.
 RV_CLINT = 0x2000000
 RV_PLIC = 0xc000000
@@ -526,6 +560,12 @@ DEVICES = {
         "the virtio handshake. The guest gives the BARs their addresses itself.",
         "qemu-ref-pci.toml", pci_virtio_rng,
         "-device virtio-rng-pci,addr=09,disable-legacy=on"),
+    "pci-virtio-net": (
+        "A virtio network device on PCI, as a driver finds it: its IDs, features,\n"
+        "queues and configuration (the MAC address, the status). QEMU's has a `user`\n"
+        "network behind it, which has no virtio-net header of its own.",
+        "qemu-ref-pci-net.toml", virtio_pci_identity(3, 6),
+        "-netdev user,id=n0,restrict=on -device virtio-net-pci,addr=09,disable-legacy=on,netdev=n0"),
     "riscv-plic": (
         "The PLIC of QEMU's RISC-V `virt` machine, context 0 (machine mode of hart 0):\n"
         "priorities, the threshold, the enable bits, and what is pending and what a\n"
