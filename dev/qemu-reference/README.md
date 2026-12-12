@@ -25,7 +25,7 @@ fails on any line where KMiri's model answers differently from QEMU.
   `i8042`, `ioapic`, `lapic`, `hpet`, `pci-virtio-rng` (the PCI host bridge
   and configuration space, the virtio PCI transport and MSI-X, seen through
   an entropy device; `NAME/qemu-args` adds the device to QEMU's machine),
-  `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`.
+  `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`, `riscv-pflash`.
 - Guests that measure behavior over time are written by hand, and so are
   their tests: `pit`, `lapic-timer`, `hpet-timer`, `riscv-interrupts`. They
   count interrupts in a stretch of time that ends well away from any expected
@@ -78,7 +78,8 @@ Differences between the models and QEMU that these tests showed, all fixed:
 No difference was found in the I/O APIC, in the HPET's registers, in the
 interrupt counts of the PIT's other modes, the local APIC timer and the HPET,
 or in the rest of the PCI configuration space, the virtio common
-configuration and the MSI-X table.
+configuration and the MSI-X table, or in the CFI flash (erase, program and
+the status register).
 
 ## Where QEMU differs from a specification
 

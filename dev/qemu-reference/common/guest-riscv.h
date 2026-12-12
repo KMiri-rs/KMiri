@@ -21,6 +21,9 @@ static inline void wr16(unsigned long addr, unsigned val) { *(volatile unsigned 
 static inline unsigned rd8(unsigned long addr) { return *(volatile unsigned char *)addr; }
 static inline void wr8(unsigned long addr, unsigned val) { *(volatile unsigned char *)addr = val; }
 
+/* A plain load of a byte of memory; what it reads is not used. */
+static inline void touch(unsigned long addr) { (void)*(volatile unsigned char *)addr; }
+
 static char output[16384];
 static unsigned output_len;
 
