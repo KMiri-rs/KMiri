@@ -2550,6 +2550,13 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
                 borrow_tracker::AccessKind::Read,
             ));
         }
+        if machine.alloc_addresses.borrow().device_allocs.contains(&alloc_id) {
+            throw_unsup_format!(
+                "a non-volatile read of {} bytes at {:#x}, in the register window of a device; KMiri models device registers only for volatile accesses",
+                range.size.bytes(),
+                ptr.addr().bytes()
+            );
+        }
         // The order of checks is deliberate, to prefer reporting a data race over a borrow tracker error.
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}
@@ -2590,6 +2597,13 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
                 range,
                 borrow_tracker::AccessKind::Write,
             ));
+        }
+        if machine.alloc_addresses.borrow().device_allocs.contains(&alloc_id) {
+            throw_unsup_format!(
+                "a non-volatile write of {} bytes at {:#x}, in the register window of a device; KMiri models device registers only for volatile accesses",
+                range.size.bytes(),
+                ptr.addr().bytes()
+            );
         }
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}

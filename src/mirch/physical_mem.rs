@@ -194,8 +194,12 @@ pub fn free_kernel_allocations(ecx: &mut MiriInterpCx<'_>, v_kernel_mem: Vec<Ker
     for kernel_mem in &v_kernel_mem {
         let KernelMem { alloc_id, size, align, buffer_ptr, .. } = kernel_mem;
         let buffer_ptr = *buffer_ptr as usize;
-        if !(physical_buffer_start <= buffer_ptr
-            && buffer_ptr + kernel_mem.size as usize <= physical_buffer_end)
+        // The register window of a device is not physical memory
+        // (`device_window_allocation`).
+        let device = ecx.machine.alloc_addresses.borrow().device_allocs.contains(alloc_id);
+        if !device
+            && !(physical_buffer_start <= buffer_ptr
+                && buffer_ptr + kernel_mem.size as usize <= physical_buffer_end)
         {
             panic!(
                 "{kernel_mem:?} doesn't belong to physical_mem {physical_buffer_start:#x}..{physical_buffer_end:#x}"

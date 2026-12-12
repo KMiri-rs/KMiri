@@ -1,0 +1,12 @@
+error: unsupported operation: a non-volatile read of 4 bytes at $HEX, in the register window of a device; KMiri models device registers only for volatile accesses
+  --> tests/fail/kmiri/device-window-plain-read.rs:LL:CC
+   |
+LL |     let _select = registers.select;
+   |                   ^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
