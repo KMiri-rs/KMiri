@@ -3,6 +3,10 @@ total_mem_size = 0x8000000
 
 [irq]
 enabled = true
+# A CPU comes out of reset with interrupts off and, as on QEMU, with its timer
+# interrupt pending (`mtimecmp` is 0): a test that wants interrupts moves
+# `mtimecmp` first (`clint::no_timer`) and turns them on itself.
+enabled_at_start = false
 
 [smp]
 num_cpus = 2

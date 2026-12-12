@@ -22,8 +22,11 @@ extern "Rust" fn handler(vector: u8) {
 
 fn main() {
     irq::register_entry(handler);
-    // No timer interrupt until the program sets one.
-    assert_eq!(clint::mtimecmp(0), u64::MAX);
+    // As the machine starts the timer interrupt is pending, as on QEMU.
+    assert_eq!(clint::mtimecmp(0), 0);
+    assert!(irq::source_is_pending(clint::TIMER));
+    clint::no_timer();
+    assert!(!irq::source_is_pending(clint::TIMER));
     let start = clint::mtime();
     for _ in 0..10 {
         std::hint::black_box(());

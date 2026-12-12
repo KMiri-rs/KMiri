@@ -25,7 +25,7 @@ fails on any line where KMiri's model answers differently from QEMU.
   `i8042`, `ioapic`, `lapic`, `hpet`, `pci-virtio-rng` (the PCI host bridge
   and configuration space, the virtio PCI transport and MSI-X, seen through
   an entropy device; `NAME/qemu-args` adds the device to QEMU's machine),
-  `riscv-plic`, `riscv-virtio-mmio`.
+  `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`.
 - Guests that measure behavior over time are written by hand, and so are
   their tests: `pit`, `lapic-timer`, `hpet-timer`. They count interrupts in a
   stretch of time that ends well away from any expected interrupt.
@@ -71,6 +71,7 @@ Differences between the models and QEMU that these tests showed, all fixed:
 | virtio PCI transport | the PCI configuration access capability names BAR 0 until the driver writes one; the model had BAR 4 there |
 | virtio MMIO transport | `VendorID` reads "QEMU", not 0; `QueueNumMax` is 1024 for every queue, not the size the device made the queue; a feature selector other than 0 selects the second word of features, not nothing |
 | PLIC | a source is pending from the moment its device asserts its line until it is claimed, also if the line falls before that, and it can become pending again while it is claimed; the model had it pending while the line was high and the source not claimed. The enable bit of source 0 can be written |
+| CLINT | `mtimecmp` is 0 as the machine starts, so the timer interrupt is pending until the program moves `mtimecmp`; the model started without a timer interrupt |
 
 No difference was found in the I/O APIC, in the HPET's registers, in the
 interrupt counts of the PIT's other modes, the local APIC timer and the HPET,
@@ -91,6 +92,9 @@ is tested on. The cases these tests showed (QEMU 10.2.1):
   even if the line has fallen by then. A handler that serves its device
   before it completes the source sees the same on both, except for such an
   interrupt with nothing to do.
+- `mtimecmp` as the machine starts. The ACLINT specification leaves it
+  unspecified; QEMU has 0.
+
 ## Differences that remain
 
 - 16550 UART: with the FIFOs on, data below the trigger level raises the

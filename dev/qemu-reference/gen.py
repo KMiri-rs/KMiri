@@ -398,6 +398,26 @@ def riscv_plic():
         ("wr8", ier, 0), ("wr32", claim, 10), ("wr32", enable, 0), ("wr32", prio(10), 0),
     ]
 
+def riscv_clint():
+    msip, cmp, mtime = RV_CLINT, RV_CLINT + 0x4000, RV_CLINT + 0xbff8
+    return [
+        ("#", "The software interrupt bit of hart 0: only bit 0 is there."),
+        ("rd32", "msip", msip),
+        ("wr32", msip, 1), ("rd32", "msip.1", msip),
+        ("wr32", msip, 0), ("rd32", "msip.0", msip),
+        ("wr32", msip, 0xffffffff), ("rd32", "msip.ones", msip),
+        ("wr32", msip, 2), ("rd32", "msip.2", msip),
+        ("wr32", msip, 0),
+        ("#", "The timer compare register of hart 0, by halves: as the machine starts,"),
+        ("#", "and written."),
+        ("rd32", "mtimecmp.low", cmp), ("rd32", "mtimecmp.high", cmp + 4),
+        ("wr32", cmp, 0x12345678), ("wr32", cmp + 4, 0x9abcdef0),
+        ("rd32", "mtimecmp.low.written", cmp), ("rd32", "mtimecmp.high.written", cmp + 4),
+        ("wr32", cmp, 0xffffffff), ("wr32", cmp + 4, 0xffffffff),
+        ("#", "The high half of the time: 0 for the first minutes."),
+        ("rd32", "mtime.high", mtime + 4),
+    ]
+
 def riscv_virtio_mmio():
     v, e = RV_VIRTIO_LAST, RV_VIRTIO_FIRST
     return [
@@ -467,6 +487,10 @@ DEVICES = {
         "claim returns while the UART (source 10) raises and lowers its line, around\n"
         "claims and completions.",
         "qemu-ref-riscv.toml", riscv_plic, RV_QEMU_ARGS),
+    "riscv-clint": (
+        "The CLINT of QEMU's RISC-V `virt` machine: the software interrupt bit and the\n"
+        "timer compare register of hart 0.",
+        "qemu-ref-riscv.toml", riscv_clint, RV_QEMU_ARGS),
     "riscv-virtio-mmio": (
         "The virtio MMIO transport (version 2) on QEMU's RISC-V `virt` machine: a slot\n"
         "with no device, and an entropy device in the last slot, up to the start of\n"

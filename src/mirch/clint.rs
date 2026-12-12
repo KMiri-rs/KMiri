@@ -26,8 +26,10 @@
 //! waiting CPU or the earliest time a device changes by itself (input arriving
 //! at the UART, `uart16550.rs`), whichever comes first; if there is neither,
 //! nothing can wake them and the program is reported as halted. `mtimecmp` starts at
-//! `u64::MAX`, so no timer interrupt is pending until the program sets one
-//! (the specification leaves the reset value unspecified).
+//! 0, as on QEMU (the specification leaves the reset value unspecified): the
+//! timer interrupt of every CPU is pending from the start, until the program
+//! moves its `mtimecmp` past `mtime` (`dev/qemu-reference/riscv-clint` and
+//! `riscv-interrupts`, `tests/pass/kmiri/qemu-ref-riscv-clint.rs`).
 //!
 //! Each kind can be masked on its own (`kern_miri_irq_source_set_enabled`, the
 //! counterpart of a bit of the `mie` register); both start unmasked, so once
@@ -95,7 +97,7 @@ impl Clint {
         Self {
             base_addr: config.base_addr,
             msip: vec![false; num_cpus],
-            mtimecmp: vec![u64::MAX; num_cpus],
+            mtimecmp: vec![0; num_cpus],
         }
     }
 

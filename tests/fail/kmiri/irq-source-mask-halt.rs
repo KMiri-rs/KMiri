@@ -14,5 +14,6 @@ fn main() {
     irq::register_entry(handler);
     irq::set_source_enabled(clint::TIMER, false);
     clint::set_mtimecmp(0, clint::mtime() + 10);
+    irq::enable();
     irq::halt();
 }
