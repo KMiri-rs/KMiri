@@ -30,7 +30,9 @@
 //! reset (0xff), get type (0xf2), sample rate (0xf3, with the IntelliMouse
 //! detection sequences), resolution (0xe8), status (0xe9), scaling, stream,
 //! remote and wrap modes, poll (0xeb, an empty movement packet), enable and
-//! disable reporting. Unknown commands draw a resend (0xfe).
+//! disable reporting. An unknown command draws a resend (0xfe) from the
+//! keyboard and no answer from the mouse, as on QEMU
+//! (`dev/qemu-reference/i8042`, `tests/pass/kmiri/qemu-ref-i8042.rs`).
 //!
 //! The output buffer drives the keyboard's interrupt line (ISA IRQ 1, pin 1 of
 //! the I/O APIC) while it holds a keyboard or controller byte and the mode
@@ -368,7 +370,8 @@ impl Mouse {
                         self.queue.clear();
                         self.queue(&[REPLY_ACK, 0xaa, self.mouse_type])
                     }
-                    _ => self.queue(&[REPLY_RESEND]),
+                    // QEMU's mouse does not answer a command it does not know.
+                    _ => false,
                 }
             }
             Some(AUX_SET_SAMPLE) => {
