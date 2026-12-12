@@ -9,10 +9,15 @@
 //!
 //! - RSDP, revision 2, pointing to the XSDT (no RSDT);
 //! - XSDT listing the FADT and the MADT;
-//! - FADT, revision 6, with hardware-reduced ACPI and an empty DSDT. Unlike
-//!   microvm's, its IA-PC boot flags say that the machine has no 8042, no VGA
-//!   and no CMOS RTC, and it has no reset register: KMiri models none of them
-//!   (the 8042 of `[i8042]` is a device of a PC with a BIOS, not of microvm);
+//! - FADT, revision 6, with hardware-reduced ACPI, and the sleep control and
+//!   status registers of the Generic Event Device (`acpi_ged.rs`), through
+//!   which a kernel turns the machine off. Unlike microvm's, its IA-PC boot
+//!   flags say that the machine has no 8042, no VGA and no CMOS RTC, and it
+//!   has no reset register: KMiri models none of them (the 8042 of `[i8042]`
+//!   is a device of a PC with a BIOS, not of microvm);
+//! - DSDT: as microvm's, `\_S5`, the package of the S5 sleep type of the
+//!   Generic Event Device. Not the devices of microvm's `\_SB` scope: the
+//!   Generic Event Device itself, the power button, VirtIO MMIO transports;
 //! - MADT: the local APIC at `0xfee0_0000`, one enabled local APIC per CPU
 //!   with the CPU number as processor UID and APIC ID (KMiri's CPU numbers are
 //!   the APIC IDs), and the I/O APIC of `[ioapic]` with GSI base 0. Its flags
@@ -35,7 +40,10 @@
 
 use serde::Deserialize;
 
-use super::{HpetConfigToml, IoApicConfigToml, PciConfigToml, hpet_block_id};
+use super::{
+    ACPI_GED_REGS_BASE, ACPI_GED_SLEEP_CTL, ACPI_GED_SLEEP_STS, ACPI_GED_SLP_TYP_S5, HpetConfigToml,
+    IoApicConfigToml, PciConfigToml, hpet_block_id,
+};
 
 /// `[acpi]` in the KMiri config.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -82,8 +90,14 @@ pub fn acpi_tables(
     let mut block = vec![0u8; ACPI_BLOCK_SIZE];
     let addr = |offset: usize| base + offset as u64;
 
-    // DSDT: no AML; the machine has no device to describe in the namespace.
-    let dsdt = sdt(b"DSDT", 2, &[]);
+    // DSDT: `Scope (\) { Name (_S5, Package (4) { 5, 0, 0, 0 }) }`, as QEMU's
+    // AML builder encodes it (ACPI 6.0, section 20.2): ScopeOp, PkgLength,
+    // the root (RootChar and NullName); NameOp, `_S5_`; PackageOp, PkgLength,
+    // NumElements 4, then BytePrefix 5 and three ZeroOps.
+    let s5 = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x07, 0x04, 0x0a, ACPI_GED_SLP_TYP_S5, 0, 0, 0];
+    let mut aml = vec![0x10, u8::try_from(3 + s5.len()).unwrap(), b'\\', 0x00];
+    aml.extend_from_slice(&s5);
+    let dsdt = sdt(b"DSDT", 2, &aml);
 
     // FADT (ACPI 6.0, Table 5.9). Offsets are from the start of the table.
     let mut fadt = vec![0u8; FADT_LEN - SDT_HEADER_LEN];
@@ -95,6 +109,16 @@ pub fn acpi_tables(
     put(109, &(IAPC_NO_VGA | IAPC_NO_CMOS_RTC).to_le_bytes()); // IAPC_BOOT_ARCH
     put(112, &FADT_HW_REDUCED_ACPI.to_le_bytes()); // Flags
     put(140, &addr(DSDT_OFFSET).to_le_bytes()); // X_DSDT
+    // SLEEP_CONTROL_REG and SLEEP_STATUS_REG: generic address structures in
+    // system memory, 8 bits wide, as microvm's.
+    let gas = |addr: u64| {
+        let mut gas = [0u8; 12];
+        gas[1] = 8;
+        gas[4..].copy_from_slice(&addr.to_le_bytes());
+        gas
+    };
+    put(244, &gas(ACPI_GED_REGS_BASE + ACPI_GED_SLEEP_CTL));
+    put(256, &gas(ACPI_GED_REGS_BASE + ACPI_GED_SLEEP_STS));
     let fadt = sdt(b"FACP", 6, &fadt);
 
     // MADT (ACPI 6.0, Section 5.2.12).
