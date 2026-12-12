@@ -26,7 +26,8 @@
 //!
 //! A timer fires by asserting an I/O APIC pin (`ioapic.rs`): with legacy
 //! replacement routing, timer 0 the pin of ISA IRQ 0 (pin 2, which QEMU's
-//! I/O APIC uses for ISA IRQ 0) and timer 1 that of ISA IRQ 8 (pin 8);
+//! I/O APIC uses for ISA IRQ 0; the PIT of `[pit]`, whose pin it is, then
+//! asserts nothing) and timer 1 that of ISA IRQ 8 (pin 8);
 //! otherwise the pin in the timer's configuration (route 0 again pin 2, as on
 //! QEMU). The configuration of a timer offers the pins in `intcap` (bits
 //! 32..64; QEMU's `q35` machine: pins 2, 8 and 16 to 23); as on QEMU, a timer
@@ -324,6 +325,9 @@ impl Device for Hpet {
             None => interp_ok((self.read(reg, now) & mask) >> shift),
             Some(value) => {
                 self.write(reg, value << shift, mask, now)?;
+                // With legacy replacement routing the PIT's channel 0 asserts
+                // nothing (`pit.rs`).
+                this.machine.hpet_legacy = self.config & CFG_LEGACY != 0;
                 this.machine.next_device_event =
                     this.machine.next_device_event.min(self.next_event().unwrap_or(u64::MAX));
                 interp_ok(0)

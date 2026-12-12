@@ -19,6 +19,8 @@ use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
 use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::hpet::{HPET_MAX_TIMERS, HPET_WINDOW, HpetConfigToml};
 use super::i8042::{I8042_NUM_IRQS, I8042ConfigToml};
+use super::pit::PitConfigToml;
+use super::cpuid::CpuidConfigToml;
 use super::lapic::{LAPIC_WINDOW, LapicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
 use super::virtio_blk::VirtioBlkConfigToml;
@@ -106,6 +108,12 @@ pub struct KMiriConfigToml {
     /// The i8042 keyboard controller (`i8042.rs`).
     #[serde(default)]
     i8042: Option<I8042ConfigToml>,
+    /// The programmable interval timer (`pit.rs`).
+    #[serde(default)]
+    pit: Option<PitConfigToml>,
+    /// What the CPUID of the x86 CPUs reports (`cpuid.rs`).
+    #[serde(default)]
+    cpuid: CpuidConfigToml,
     /// The ACPI tables of the machine (`acpi.rs`).
     #[serde(default)]
     acpi: Option<AcpiConfigToml>,
@@ -1018,6 +1026,14 @@ impl KMiriConfigToml {
 
     pub fn i8042(&self) -> Option<&I8042ConfigToml> {
         self.i8042.as_ref()
+    }
+
+    pub fn pit(&self) -> Option<&PitConfigToml> {
+        self.pit.as_ref()
+    }
+
+    pub fn cpuid(&self) -> &CpuidConfigToml {
+        &self.cpuid
     }
 
     pub fn acpi(&self) -> Option<&AcpiConfigToml> {
