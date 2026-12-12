@@ -489,6 +489,25 @@ def riscv_virtio_mmio():
         ("rd32", "queue0.ready.after-reset", v + 0x044),
     ]
 
+def riscv_virtio_gpu():
+    v = RV_VIRTIO_LAST
+    steps = [
+        ("#", "Who it is; a reset; its features by word."),
+        ("rd32", "magic", v + 0x000), ("rd32", "version", v + 0x004),
+        ("rd32", "device-id", v + 0x008), ("rd32", "vendor", v + 0x00c),
+        ("wr32", v + 0x070, 0),
+        ("wr32", v + 0x014, 0), ("rd32", "features.0", v + 0x010),
+        ("wr32", v + 0x014, 1), ("rd32", "features.1", v + 0x010),
+        ("#", "Its queues (control and cursor) and its configuration."),
+    ]
+    for q in range(3):
+        steps += [("wr32", v + 0x030, q), ("rd32", f"queue{q}.max", v + 0x034)]
+    steps += [("wr32", v + 0x030, 0)]
+    steps += [("rd32", name, v + 0x100 + 4 * i)
+              for i, name in enumerate(["events-read", "events-clear", "scanouts", "capsets"])]
+    steps += [("rd32", "config-generation", v + 0x0fc), ("rd32", "status", v + 0x070)]
+    return steps
+
 def riscv_pflash():
     f = RV_FLASH
     return [
@@ -571,6 +590,13 @@ DEVICES = {
         "queues and configuration.",
         "qemu-ref-pci-console.toml", virtio_pci_identity(4, 3),
         "-device virtio-serial-pci,addr=09,disable-legacy=on"),
+    "pci-virtio-blk": (
+        "A virtio block device on PCI, as a driver finds it: its IDs, its queue and\n"
+        "the capacity (a disk of 8 sectors). Not its features: QEMU's offers many that\n"
+        "the model does not (see the README).",
+        "qemu-ref-pci-blk.toml", virtio_pci_identity(1, 3, features=False),
+        "-drive if=none,id=d0,driver=null-co,size=4096,read-zeroes=on "
+        "-device virtio-blk-pci,addr=09,disable-legacy=on,drive=d0"),
     "riscv-plic": (
         "The PLIC of QEMU's RISC-V `virt` machine, context 0 (machine mode of hart 0):\n"
         "priorities, the threshold, the enable bits, and what is pending and what a\n"
@@ -586,6 +612,11 @@ DEVICES = {
         "with no device, and an entropy device in the last slot, up to the start of\n"
         "the virtio handshake.",
         "qemu-ref-riscv.toml", riscv_virtio_mmio, RV_QEMU_ARGS),
+    "riscv-virtio-gpu": (
+        "A virtio GPU on the MMIO transport of QEMU's RISC-V `virt` machine, as a\n"
+        "driver finds it: its features, queues and configuration.",
+        "qemu-ref-riscv-gpu.toml", riscv_virtio_gpu,
+        "-global virtio-mmio.force-legacy=false -device virtio-gpu-device"),
     "riscv-pflash": (
         "The CFI flash of QEMU's RISC-V `virt` machine (the second of its two, without\n"
         "an image): erase, program with accesses of 4, 2 and 1 bytes, the status\n"
