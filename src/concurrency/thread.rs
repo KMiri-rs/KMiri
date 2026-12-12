@@ -847,6 +847,14 @@ impl<'tcx> ThreadManager<'tcx> {
             .map(|t| t.stack_bottom)
     }
 
+    /// The live stack allocations of all threads whose address lies in `range`.
+    pub fn live_stack_allocs_in(&self, range: Range<u64>) -> Vec<AllocId> {
+        self.threads
+            .iter()
+            .flat_map(|t| t.live_stack_allocs.borrow().range(range.clone()).map(|(_, &id)| id).collect::<Vec<_>>())
+            .collect()
+    }
+
     /// The threads that have not terminated and whose stack range overlaps `range`.
     pub fn threads_with_stack_in(&self, range: Range<u64>) -> Vec<ThreadId> {
         self.threads
