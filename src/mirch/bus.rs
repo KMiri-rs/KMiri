@@ -25,7 +25,7 @@
 use rustc_middle::ty::{self, Ty};
 
 use super::{
-    PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk,
+    LocalApics, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk,
     VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
@@ -195,6 +195,9 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     }
     for uart in toml.uart16550() {
         devices.push(Some(Box::new(Uart16550::new(uart))));
+    }
+    if let Some(lapic) = toml.lapic() {
+        devices.push(Some(Box::new(LocalApics::new(lapic))));
     }
     for transport in toml.virtio_mmio_empty() {
         devices.push(Some(Box::new(VirtioMmioEmpty::new(transport))));

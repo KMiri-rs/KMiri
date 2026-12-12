@@ -1,0 +1,17 @@
+error: unsupported operation: local APIC at $HEX: the TSC-deadline timer mode is not modelled (the CPUID does not offer it)
+  --> tests/fail/kmiri/../../../dev/test_utils/lapic.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_mmio_write(at(LINEAR + LAPIC + reg), 4, value.into()) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: stack backtrace:
+           0: lapic::write
+               at tests/fail/kmiri/../../../dev/test_utils/lapic.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/lapic-tsc-deadline.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

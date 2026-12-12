@@ -1,0 +1,16 @@
+total_mem_size = 0x08000000
+
+[smp]
+num_cpus = 2
+switch_rate = 0.0
+seed = 0
+
+[irq]
+enabled = true
+tick_interval_basic_blocks = 0
+inject_at_basic_blocks = []
+random_injection_rate = 0.0
+random_seed = 0
+trace = false
+
+[lapic]
