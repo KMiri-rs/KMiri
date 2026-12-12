@@ -163,6 +163,134 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(base)
     }
 
+    /// `kern_miri_initrd`: the physical address and length of the `[initrd]`,
+    /// or `(0, 0)` without one. The first call puts the file in
+    /// firmware-reserved memory, as a boot loader does before the kernel
+    /// starts (`boot_blob`).
+    fn initrd(&mut self) -> InterpResult<'tcx, (u64, u64)> {
+        let this = self.eval_context_mut();
+        let Some(initrd) = this.machine.kmiri_toml.as_ref().and_then(|toml| toml.initrd()).cloned()
+        else {
+            return interp_ok((0, 0));
+        };
+        let len = initrd.contents.len() as u64;
+        if let Some(base) = this.machine.initrd_base.get() {
+            return interp_ok((base, len));
+        }
+        let base = this.boot_blob(&initrd.contents, initrd.base_addr, "`[initrd]`")?;
+        this.machine.initrd_base.set(Some(base));
+        interp_ok((base, len))
+    }
+
+    /// `kern_miri_cmdline`: the physical address and length of the kernel
+    /// command line (`cmdline`), a string that a NUL byte ends, or `(0, 0)`
+    /// without one. The first call puts it in firmware-reserved memory, as a
+    /// boot loader does (`boot_blob`).
+    fn cmdline(&mut self) -> InterpResult<'tcx, (u64, u64)> {
+        let this = self.eval_context_mut();
+        let Some(cmdline) =
+            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.cmdline()).map(str::to_owned)
+        else {
+            return interp_ok((0, 0));
+        };
+        let len = cmdline.len() as u64;
+        if let Some(base) = this.machine.cmdline_base.get() {
+            return interp_ok((base, len));
+        }
+        if cmdline.contains('\0') {
+            throw_unsup_format!("the `cmdline` of the KMiri config contains a NUL byte");
+        }
+        let mut contents = cmdline.into_bytes();
+        contents.push(0);
+        let base = this.boot_blob(&contents, None, "`cmdline`")?;
+        this.machine.cmdline_base.set(Some(base));
+        interp_ok((base, len))
+    }
+
+    /// Puts `contents` in firmware-reserved memory of the memory map, at
+    /// `base_addr` if given, else at the end of the first reserved region it
+    /// fits in, page-aligned and clear of the ACPI tables and the earlier boot
+    /// blobs; returns where. The pages are one exposed allocation that the
+    /// kernel reads through any address mapping to it.
+    fn boot_blob(
+        &mut self,
+        contents: &[u8],
+        base_addr: Option<u64>,
+        what: &str,
+    ) -> InterpResult<'tcx, u64> {
+        let this = self.eval_context_mut();
+        let len = contents.len() as u64;
+        let page = mirch::page_size() as u64;
+        let size = len.next_multiple_of(page).max(page);
+        // The ACPI tables take the start of the first reserved region, unless
+        // `[acpi] base_addr` puts them elsewhere.
+        let acpi = this.machine.kmiri_toml.as_ref().and_then(|toml| toml.acpi()).map(|acpi| {
+            acpi.base_addr.unwrap_or_else(|| {
+                mirch::memory_map()
+                    .iter()
+                    .find(|entry| {
+                        entry.kind == mirch::MemoryMapKind::Reserved
+                            && entry.len >= mirch::ACPI_BLOCK_SIZE as u64
+                    })
+                    .map_or(u64::MAX, |entry| entry.base)
+            })
+        });
+        let mut taken: Vec<(u64, u64)> = this.machine.boot_blobs.borrow().clone();
+        if let Some(acpi) = acpi {
+            taken.push((acpi, mirch::ACPI_BLOCK_SIZE as u64));
+        }
+        let clear = |base: u64| {
+            taken.iter().all(|&(start, len)| base + size <= start || start.saturating_add(len) <= base)
+        };
+        let base = base_addr.or_else(|| {
+            mirch::memory_map()
+                .iter()
+                .filter(|entry| entry.kind == mirch::MemoryMapKind::Reserved && entry.len >= size)
+                .find_map(|entry| {
+                    // The highest page-aligned place in the region that is clear.
+                    let mut base = (entry.base + entry.len - size) / page * page;
+                    while base >= entry.base {
+                        if clear(base) {
+                            return Some(base);
+                        }
+                        base = base.checked_sub(page)?;
+                    }
+                    None
+                })
+        });
+        let fits = |base: u64| {
+            base % page == 0
+                && clear(base)
+                && mirch::memory_map().iter().any(|entry| {
+                    entry.kind == mirch::MemoryMapKind::Reserved
+                        && entry.base <= base
+                        && base + size <= entry.base + entry.len
+                })
+        };
+        let Some(base) = base.filter(|&base| fits(base)) else {
+            throw_unsup_format!(
+                "the {what} ({len} bytes) needs page-aligned reserved memory of the memory map, clear of the ACPI tables and the other boot data, at its `base_addr` if given"
+            );
+        };
+        // SAFETY: the range lies in a region of the memory map, which lies in
+        // the simulated physical memory.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                contents.as_ptr(),
+                mirch::paddr_to_mem(base as usize),
+                contents.len(),
+            );
+        }
+        let allocation = mirch::create_allocation_at(
+            base as usize,
+            Layout::from_size_align(size as usize, page as usize).unwrap(),
+            this.machine.get_default_alloc_params(),
+        );
+        this.insert_kernel_allocation(base as usize, base as usize, allocation, None);
+        this.machine.boot_blobs.borrow_mut().push((base, size));
+        interp_ok(base)
+    }
+
     /// The live object that holds `paddr`: its base, size and allocation.
     fn live_object_at(&self, paddr: u64) -> Option<(u64, u64, AllocId)> {
         let global_state = self.eval_context_ref().machine.alloc_addresses.borrow();
