@@ -38,6 +38,8 @@
 //! FSB (message) delivery, 32-bit timer mode, and interrupts of two timers on
 //! different pins at once: the model drives one line.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use super::bus::{Device, DeviceAccess};
@@ -128,10 +130,12 @@ pub struct Hpet {
     counter: u64,
     start: u64,
     timers: Vec<Timer>,
-    /// The pin that the timers with an enabled interrupt route to, and how
-    /// many times it has been asserted.
+    /// The pin that the timers with an enabled interrupt route to.
     line: Option<u32>,
-    asserts: u64,
+    /// How many times each pin has been asserted. The count is per pin: when
+    /// the timers move to another pin (legacy replacement routing, a new
+    /// route), what they did on the old one is not the new one's.
+    asserts: BTreeMap<u32, u64>,
 }
 
 impl Hpet {
@@ -147,7 +151,7 @@ impl Hpet {
                 .map(|_| Timer { config: timer_config, cmp: u64::MAX, period: 0, fsb: 0, due: None })
                 .collect(),
             line: None,
-            asserts: 0,
+            asserts: BTreeMap::new(),
         }
     }
 
@@ -335,12 +339,8 @@ impl Device for Hpet {
         }
     }
 
-    fn irq_line(&self) -> Option<u32> {
-        self.line
-    }
-
-    fn irq_asserts(&self) -> u64 {
-        self.asserts
+    fn irq_lines(&self) -> Vec<(u32, u64)> {
+        self.asserts.iter().map(|(&pin, &asserts)| (pin, asserts)).collect()
     }
 
     fn next_event(&self) -> Option<u64> {
@@ -353,7 +353,7 @@ impl Device for Hpet {
                 continue;
             }
             // Edge-triggered: a pulse on the pin.
-            self.asserts += 1;
+            *self.asserts.entry(self.route(n)).or_default() += 1;
             let cur = self.ticks(now);
             let timer = &mut self.timers[n];
             if timer.config & TN_PERIODIC != 0 && timer.period != 0 {
