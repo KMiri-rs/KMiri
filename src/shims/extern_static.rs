@@ -61,7 +61,17 @@ impl<'tcx> MiriMachine<'tcx> {
         let sections = toml.link_sections().to_vec();
         let tcx = ecx.tcx.tcx;
         for section in sections {
-            let items = helpers::link_section_statics(tcx, &section.name)?;
+            // A zero-sized static takes no room in the section, as with a linker;
+            // linkme declares its slices with one (`LINKME_PLEASE`).
+            let mut items = helpers::link_section_statics(tcx, &section.name)?;
+            let mut sized = Vec::with_capacity(items.len());
+            for &def_id in &items {
+                let ty = tcx.type_of(def_id).instantiate_identity().skip_norm_wip();
+                if !ecx.layout_of(ty)?.is_zst() {
+                    sized.push(def_id);
+                }
+            }
+            items = sized;
             let mut elem: Option<(Size, Align)> = None;
             for &def_id in &items {
                 let ty = tcx.type_of(def_id).instantiate_identity().skip_norm_wip();
@@ -76,10 +86,18 @@ impl<'tcx> MiriMachine<'tcx> {
                     Some((size, align)) => elem = Some((size, align.max(layout.align))),
                 }
             }
-            // An empty section still needs an allocation for its symbols; it is
-            // pointer-sized so that a declaration of a pointer type fits.
-            let (size, align) =
-                elem.unwrap_or((ecx.pointer_size(), ecx.tcx.data_layout.pointer_align()));
+            // An empty section still needs an allocation for its symbols: one that
+            // any declaration of them fits (a linker gives them only an address),
+            // and at least pointer-sized.
+            let (size, align) = elem.unwrap_or_else(|| {
+                let mut size = ecx.pointer_size();
+                let mut align = ecx.tcx.data_layout.pointer_align();
+                for (s, a) in declared_static_layouts(ecx, &[&section.start, &section.end]) {
+                    size = size.max(s);
+                    align = align.max(a);
+                }
+                (size, align)
+            });
             let count = u64::try_from(items.len()).unwrap();
             let total = if items.is_empty() { size } else { size * count };
             let base = ecx.allocate_ptr(
@@ -162,4 +180,35 @@ impl<'tcx> MiriMachine<'tcx> {
 
         interp_ok(())
     }
+}
+
+/// The sizes and alignments of the `extern` statics of the crate graph that are
+/// declared with one of the link names `names`.
+fn declared_static_layouts<'tcx>(
+    ecx: &MiriInterpCx<'tcx>,
+    names: &[&str],
+) -> Vec<(Size, Align)> {
+    let tcx = ecx.tcx.tcx;
+    let mut out = vec![];
+    for &cnum in tcx.crates(()).iter().chain([&rustc_span::def_id::LOCAL_CRATE]) {
+        for module in tcx.foreign_modules(cnum).values() {
+            for &def_id in &module.foreign_items {
+                if !matches!(tcx.def_kind(def_id), rustc_hir::def::DefKind::Static { .. }) {
+                    continue;
+                }
+                let name = tcx
+                    .codegen_fn_attrs(def_id)
+                    .symbol_name
+                    .unwrap_or_else(|| tcx.item_name(def_id));
+                if !names.contains(&name.as_str()) {
+                    continue;
+                }
+                let ty = tcx.type_of(def_id).instantiate_identity().skip_norm_wip();
+                if let Ok(layout) = ecx.layout_of(ty) {
+                    out.push((layout.size, layout.align));
+                }
+            }
+        }
+    }
+    out
 }
