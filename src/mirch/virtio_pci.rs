@@ -420,7 +420,9 @@ fn virtio_cap(cfg_type: u8, offset: u64, length: u64, extra: &[u8]) -> PciCapabi
     bytes[0] = 0x09;
     bytes[2] = cap_len as u8;
     bytes[3] = cfg_type;
-    bytes[4] = BAR_VIRTIO;
+    // The PCI configuration access capability names no BAR until the driver
+    // writes one.
+    bytes[4] = if cfg_type == CAP_PCI { 0 } else { BAR_VIRTIO };
     bytes[8..12].copy_from_slice(&(offset as u32).to_le_bytes());
     bytes[12..16].copy_from_slice(&(length as u32).to_le_bytes());
     bytes[16..].copy_from_slice(extra);

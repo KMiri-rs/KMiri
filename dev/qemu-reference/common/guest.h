@@ -48,8 +48,22 @@ static inline unsigned char inb(unsigned short port) {
     return val;
 }
 
+static inline void outl(unsigned short port, unsigned val) {
+    __asm__ volatile("outl %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline unsigned inl(unsigned short port) {
+    unsigned val;
+    __asm__ volatile("inl %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
 static inline unsigned rd32(unsigned addr) { return *(volatile unsigned *)addr; }
 static inline void wr32(unsigned addr, unsigned val) { *(volatile unsigned *)addr = val; }
+static inline unsigned rd16(unsigned addr) { return *(volatile unsigned short *)addr; }
+static inline void wr16(unsigned addr, unsigned val) { *(volatile unsigned short *)addr = val; }
+static inline unsigned rd8(unsigned addr) { return *(volatile unsigned char *)addr; }
+static inline void wr8(unsigned addr, unsigned val) { *(volatile unsigned char *)addr = val; }
 
 static void put(char c) { outb(0xe9, c); }
 
