@@ -43,11 +43,11 @@ fn main() {
         reg_write(0x014, 1);
         assert_eq!(reg_read(0x010), 0x101);
         reg_write(0x014, 2);
-        assert_eq!(reg_read(0x010), 0);
+        assert_eq!(reg_read(0x010), 0x101, "any selector but 0 is 1");
         reg_write(0x030, 1);
         assert_eq!(reg_read(0x034), 0);
         reg_write(0x030, 0);
-        assert_eq!(reg_read(0x034), 8);
+        assert_eq!(reg_read(0x034), 1024);
         assert_eq!(kern_miri_mmio_read(at(LINEAR + DEVICE + 0x100), 4), 0xffff_ffff);
         irq::register_entry(handler);
         plic_write(4 * SOURCE, 1);

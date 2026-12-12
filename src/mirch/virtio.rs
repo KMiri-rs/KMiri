@@ -205,22 +205,30 @@ pub struct Registers {
     device_id: u32,
     /// The queues the driver notified during the last MMIO register write.
     pub notified: Vec<u16>,
-    /// The fresh state a reset returns to.
-    initial: (u64, Vec<u32>, Vec<u8>),
+    /// The fresh state a reset returns to: the features, each queue's size
+    /// and maximum size, the configuration space.
+    initial: (u64, Vec<(u32, u32)>, Vec<u8>),
 }
 
 impl Registers {
-    fn new(device: &dyn VirtioDevice) -> Self {
-        let initial = (device.features(), device.queue_sizes().to_vec(), device.config_space());
+    fn new(device: &dyn VirtioDevice, queue_max: Option<u32>) -> Self {
+        let sizes = device.queue_sizes().iter().map(|&size| (size, queue_max.unwrap_or(size))).collect();
+        let initial = (device.features(), sizes, device.config_space());
         Registers { config: Self::fresh(&initial), device_id: device.device_id(), notified: Vec::new(), initial }
     }
 
-    fn fresh((features, sizes, space): &(u64, Vec<u32>, Vec<u8>)) -> VirtioConfig<virtio_queue::Queue> {
+    /// The fresh state: each queue with its size and the largest size the
+    /// driver may give it.
+    fn fresh(
+        (features, sizes, space): &(u64, Vec<(u32, u32)>, Vec<u8>),
+    ) -> VirtioConfig<virtio_queue::Queue> {
         let queues = sizes
             .iter()
-            .map(|&max| {
-                virtio_queue::Queue::new(max as u16)
-                    .expect("the maximum size of a virtqueue is a power of 2 up to 32768")
+            .map(|&(size, max)| {
+                let mut queue = virtio_queue::Queue::new(max as u16)
+                    .expect("the maximum size of a virtqueue is a power of 2 up to 32768");
+                queue.set_size(size as u16);
+                queue
             })
             .collect();
         VirtioConfig::new(*features, queues, space.clone())
@@ -279,9 +287,16 @@ pub struct VirtioCore {
 }
 
 impl VirtioCore {
-    pub fn new(label: String, delay: u64, device: Box<dyn VirtioDevice>) -> Self {
+    /// `queue_max`: the largest size the driver may give a queue, where the
+    /// transport says it and not the device (the MMIO transport).
+    pub fn new(
+        label: String,
+        delay: u64,
+        device: Box<dyn VirtioDevice>,
+        queue_max: Option<u32>,
+    ) -> Self {
         rvmm_log::install();
-        let registers = Registers::new(&*device);
+        let registers = Registers::new(&*device, queue_max);
         let due = vec![None; registers.config.queues.len()];
         VirtioCore { label, delay, registers, device, due }
     }

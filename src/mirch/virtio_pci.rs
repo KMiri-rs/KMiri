@@ -198,7 +198,7 @@ pub struct VirtioPci {
 
 impl VirtioPci {
     pub fn new(class: u32, delay: u64, vectors: usize, device: Box<dyn VirtioDevice>) -> Self {
-        let core = VirtioCore::new("virtio-pci".to_string(), delay, device);
+        let core = VirtioCore::new("virtio-pci".to_string(), delay, device, None);
         let queue_vectors = vec![NO_VECTOR; core.registers.config.queues.len()];
         VirtioPci {
             class,
