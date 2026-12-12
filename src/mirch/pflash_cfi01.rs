@@ -28,6 +28,10 @@
 //!   the address. A reference the kernel holds to the array is therefore
 //!   invalidated by the write, as by any write it does not come from.
 //!
+//! Erase, program (with accesses of 4, 2 and 1 bytes), the status register
+//! and the ways back to read-array mode are checked against QEMU 10.2.1
+//! (`dev/qemu-reference/riscv-pflash`, `tests/pass/kmiri/qemu-ref-riscv-pflash.rs`).
+//!
 //! Not modelled, and reported as unsupported: the device identifier (0x90),
 //! the CFI query (0x98), block lock (0x60) and buffered program (0xe8). The
 //! array is not written back to the file, which QEMU does.

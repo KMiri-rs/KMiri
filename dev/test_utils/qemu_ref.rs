@@ -104,6 +104,12 @@ pub fn wr8(addr: usize, value: u8) {
     store(addr, 1, value.into())
 }
 
+/// A plain load of a byte of memory at physical address `addr` (on a machine
+/// without page tables); what it reads is not used.
+pub fn touch(addr: usize) {
+    let _byte = unsafe { std::ptr::with_exposed_provenance::<u8>(addr).read() };
+}
+
 /// The I/O APIC's register `reg`, through IOREGSEL and IOWIN.
 pub fn ioapic_read(reg: u32) -> u32 {
     wr32(0xfec0_0000, reg);

@@ -21,6 +21,9 @@ import os, sys
 #   ("inl", name, port)              prints name
 #   ("wr32", addr, value)            also wr16 and wr8
 #   ("rd32", name, addr)             prints name; also rd16 and rd8
+#   ("touch", addr)                  a plain load of a byte of memory, as a
+#                                    kernel that looks at what a flash holds
+#                                    makes; nothing is printed
 #   ("ioapic_w", reg, value)         the I/O APIC's register `reg`, through
 #   ("ioapic_r", name, reg)          IOREGSEL and IOWIN; the read prints name
 #   ("drain", name, max)             i8042: while the status (port 0x64) has
@@ -337,6 +340,10 @@ RV_UART = 0x10000000
 RV_VIRTIO_FIRST = 0x10001000
 RV_VIRTIO_LAST = 0x10008000
 RV_QEMU_ARGS = "-global virtio-mmio.force-legacy=false -device virtio-rng-device"
+# The second of the machine's two flashes; the first is where the machine
+# would start from if it had an image.
+RV_FLASH = 0x22000000
+RV_FLASH_SECTOR = 0x40000
 
 def riscv(name):
     """Whether the guest `name` is for the RISC-V `virt` machine (no page
@@ -448,6 +455,44 @@ def riscv_virtio_mmio():
         ("rd32", "queue0.ready.after-reset", v + 0x044),
     ]
 
+def riscv_pflash():
+    f = RV_FLASH
+    return [
+        ("#", "The array is memory to the kernel, which looks at it before anything else."),
+        ("touch", f),
+        ("#", "Erase the first sector: whatever it held, it is all ones afterwards."),
+        ("#", "After a command a load reads the status, until a read-array command."),
+        ("wr32", f, 0x20), ("wr32", f, 0xd0), ("rd32", "erase.status", f),
+        ("wr32", f, 0xff),
+        ("rd32", "erased.first", f), ("rd32", "erased.last", f + RV_FLASH_SECTOR - 4),
+        ("#", "Program a word: the command, then the data, at the word's address."),
+        ("wr32", f + 8, 0x40), ("wr32", f + 8, 0x12345678),
+        ("rd32", "program.status", f + 8), ("rd32", "program.status.elsewhere", f + 0x100),
+        ("wr32", f, 0xff),
+        ("rd32", "programmed", f + 8), ("rd32", "programmed.next", f + 0xc),
+        ("#", "Programming it again replaces what was there."),
+        ("wr32", f + 8, 0x10), ("wr32", f + 8, 0xffff0000), ("wr32", f, 0xff),
+        ("rd32", "programmed-again", f + 8),
+        ("#", "Narrower accesses."),
+        ("wr16", f + 0x10, 0x40), ("wr16", f + 0x10, 0xbeef), ("rd16", "program16.status", f + 0x10),
+        ("wr16", f, 0xff),
+        ("rd16", "programmed16", f + 0x10), ("rd32", "programmed16.word", f + 0x10),
+        ("rd8", "programmed16.byte1", f + 0x11),
+        ("wr8", f + 0x20, 0x40), ("wr8", f + 0x20, 0x5a), ("rd8", "program8.status", f + 0x20),
+        ("wr8", f, 0xff),
+        ("rd8", "programmed8", f + 0x20), ("rd32", "programmed8.word", f + 0x20),
+        ("#", "The status register by its command; clearing it goes back to the array."),
+        ("wr32", f, 0x70), ("rd32", "status", f + 8), ("rd16", "status16", f + 8), ("rd8", "status8", f + 8),
+        ("wr32", f, 0x50), ("rd32", "status-cleared", f + 8),
+        ("#", "A code that is no command, and the AMD probe, select the array."),
+        ("wr32", f, 0x70), ("wr32", f, 0x33), ("rd32", "no-command", f + 8),
+        ("wr32", f, 0x70), ("wr32", f, 0xf0), ("rd32", "amd-probe", f + 8),
+        ("#", "An erase is done by its first store; read-array instead of the"),
+        ("#", "confirmation ends it too."),
+        ("wr32", f + 8, 0x20), ("wr32", f, 0xff),
+        ("rd32", "erased-without-confirm", f + 8), ("rd32", "erased-without-confirm.16", f + 0x10),
+    ]
+
 DEVICES = {
     "uart16550": (
         "The 16550 UART at COM1 (ports 0x3f8 to 0x3ff): its registers as a driver finds\n"
@@ -496,6 +541,11 @@ DEVICES = {
         "with no device, and an entropy device in the last slot, up to the start of\n"
         "the virtio handshake.",
         "qemu-ref-riscv.toml", riscv_virtio_mmio, RV_QEMU_ARGS),
+    "riscv-pflash": (
+        "The CFI flash of QEMU's RISC-V `virt` machine (the second of its two, without\n"
+        "an image): erase, program with accesses of 4, 2 and 1 bytes, the status\n"
+        "register, and the ways back to the array.",
+        "qemu-ref-riscv-pflash.toml", riscv_pflash, RV_QEMU_ARGS),
 }
 
 def c_guest(name, doc, steps):
@@ -529,6 +579,8 @@ def c_guest(name, doc, steps):
             out.append(f"    {s[0]}({s[1]:#x}u, {s[2]:#x}u);")
         elif s[0] in ("rd32", "rd16", "rd8"):
             out.append(f'    line("{s[1]}", {s[0]}({s[2]:#x}u));')
+        elif s[0] == "touch":
+            out.append(f"    touch({s[1]:#x}u);")
         elif s[0] == "ioapic_w":
             out.append(f"    ioapic_write({s[1]:#x}, {s[2]:#x}u);")
         elif s[0] == "ioapic_r":
@@ -567,6 +619,8 @@ def rust_test(name, doc, toml, steps):
             out.append(f'    line("{s[1]}", rd32({s[2]:#x}));')
         elif s[0] in ("rd16", "rd8"):
             out.append(f'    line("{s[1]}", {s[0]}({s[2]:#x}).into());')
+        elif s[0] == "touch":
+            out.append(f"    touch({s[1]:#x});")
         elif s[0] == "ioapic_w":
             out.append(f"    ioapic_write({s[1]:#x}, {s[2]:#x});")
         elif s[0] == "ioapic_r":
