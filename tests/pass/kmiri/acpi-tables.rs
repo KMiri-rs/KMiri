@@ -5,7 +5,9 @@
 //! plain loads through any mapping, as a native kernel reads a firmware's.
 //! The RSDP (revision 2) leads through the XSDT to the FADT and the MADT. The
 //! FADT says the machine is hardware-reduced and has no 8042, VGA or CMOS
-//! RTC; the MADT lists the local APIC of each of the 2 CPUs and the I/O APIC
+//! RTC, and where its sleep control and status registers are (those of the
+//! generic event device, see acpi-shutdown); the DSDT holds the sleep type of
+//! S5; the MADT lists the local APIC of each of the 2 CPUs and the I/O APIC
 //! with GSI base 0, and no 8259.
 
 #[path = "../../../dev/test_utils/physical_copy.rs"]
@@ -65,7 +67,13 @@ fn main() {
     assert_eq!(&fadt[116..129], &[0; 13], "no reset register");
     let dsdt = sdt(u64_at(fadt, 140) as usize, b"DSDT");
     assert_eq!(u32_at(fadt, 40) as u64, u64_at(fadt, 140));
-    assert_eq!(dsdt.len(), 36);
+    // Generic addresses in system memory, 8 bits wide: 0xfea0_0200 and the byte after it.
+    assert_eq!(fadt[244..256], [0, 8, 0, 0, 0x00, 0x02, 0xa0, 0xfe, 0, 0, 0, 0], "sleep control");
+    assert_eq!(fadt[256..268], [0, 8, 0, 0, 0x01, 0x02, 0xa0, 0xfe, 0, 0, 0, 0], "sleep status");
+    // `Scope (\) { Name (_S5, Package (4) { 5, 0, 0, 0 }) }`
+    let s5 = [0x08, b'_', b'S', b'5', b'_', 0x12, 7, 4, 0x0a, 5, 0, 0, 0];
+    assert_eq!(dsdt[36..40], [0x10, 3 + s5.len() as u8, b'\\', 0]);
+    assert_eq!(dsdt[40..], s5);
 
     assert_eq!(u32_at(madt, 36), 0xfee0_0000, "local APIC address");
     assert_eq!(u32_at(madt, 40), 0, "no PCAT_COMPAT");
