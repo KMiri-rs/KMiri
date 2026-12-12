@@ -96,6 +96,8 @@ const NO_VECTOR: u16 = 0xffff;
 /// device (SCSI storage), as QEMU sets them.
 pub const PCI_CLASS_OTHERS: u32 = 0x00_ff_00;
 pub const PCI_CLASS_SCSI: u32 = 0x01_00_00;
+/// A virtio console (another communication device), as QEMU sets it.
+pub const PCI_CLASS_COMMUNICATION_OTHER: u32 = 0x07_80_00;
 
 /// `[[virtio_rng_pci]]` in the KMiri config: an entropy device (`virtio_rng.rs`)
 /// in slot `slot` (1 to 31) of bus 0.
@@ -106,6 +108,29 @@ pub struct VirtioRngPciConfigToml {
     /// The number of MSI-X vectors (QEMU's `vectors` property).
     #[serde(default = "default_vectors")]
     pub vectors: usize,
+}
+
+/// `[[virtio_console_pci]]` in the KMiri config: a console
+/// (`virtio_console.rs`) in slot `slot` of bus 0.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VirtioConsolePciConfigToml {
+    pub slot: u8,
+    /// The bytes the console receives.
+    #[serde(default)]
+    pub input: String,
+    /// The input arrives once the driver has transmitted this text; at once
+    /// if it is empty.
+    #[serde(default)]
+    pub input_after: String,
+    /// The number of MSI-X vectors (QEMU's `vectors` property; QEMU's default
+    /// for a console is one for each of its 31 ports and one more).
+    #[serde(default = "default_console_vectors")]
+    pub vectors: usize,
+}
+
+fn default_console_vectors() -> usize {
+    32
 }
 
 /// `[[virtio_blk_pci]]` in the KMiri config: a block device (`virtio_blk.rs`)
@@ -340,6 +365,10 @@ impl VirtioPci {
                 bytes[..data.len()].copy_from_slice(&data);
                 interp_ok(u64::from_le_bytes(bytes))
             }
+            (DEVICE_OFFSET, Some(value)) => {
+                self.core.write_config(within, &value.to_le_bytes()[..size as usize]);
+                interp_ok(0)
+            }
             (NOTIFY_OFFSET, None) => interp_ok(0),
             (NOTIFY_OFFSET, Some(_)) => {
                 let queue = (within / u64::from(NOTIFY_MULTIPLIER)) as usize;
@@ -353,7 +382,7 @@ impl VirtioPci {
                 }
                 interp_ok(0)
             }
-            // Writes to the ISR status and the device-specific configuration.
+            // Writes to the ISR status.
             _ => interp_ok(0),
         };
         result.map(|value| value & mask)

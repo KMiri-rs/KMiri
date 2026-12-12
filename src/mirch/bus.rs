@@ -25,7 +25,7 @@
 use rustc_middle::ty::{self, Ty};
 
 use super::{
-    AcpiGed, Hpet, I8042, LocalApics, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk,
+    AcpiGed, Hpet, I8042, LocalApics, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole,
     VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
@@ -230,6 +230,10 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     for rng in toml.virtio_rng() {
         devices.push(Some(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, 0, Box::new(VirtioRng)))));
     }
+    for console in toml.virtio_console() {
+        let device = Box::new(VirtioConsole::new(&console.input, &console.input_after));
+        devices.push(Some(Box::new(VirtioMmio::new(console.base_addr, console.irq, 0, device))));
+    }
     for gpu in toml.virtio_gpu() {
         let device = Box::new(VirtioGpu::new(gpu));
         devices.push(Some(Box::new(VirtioMmio::new(gpu.base_addr, gpu.irq, 0, device))));
@@ -245,6 +249,10 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
         for blk in toml.virtio_blk_pci() {
             let device = Box::new(VirtioBlk::with_disk(blk.capacity_sectors, blk.image.as_deref()));
             functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, blk.vectors, device))));
+        }
+        for console in toml.virtio_console_pci() {
+            let device = Box::new(VirtioConsole::new(&console.input, &console.input_after));
+            functions.push((console.slot, Box::new(VirtioPci::new(PCI_CLASS_COMMUNICATION_OTHER, 0, console.vectors, device))));
         }
         devices.push(Some(Box::new(PciHost::new(pci, functions))));
     }

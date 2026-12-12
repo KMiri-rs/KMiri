@@ -1526,6 +1526,7 @@ dependencies = [
  "tui-overlay",
  "ui_test",
  "virtio-blk",
+ "virtio-console",
  "virtio-device",
  "virtio-queue",
  "vm-memory",
@@ -2876,6 +2877,16 @@ dependencies = [
  "virtio-queue",
  "vm-memory",
  "vmm-sys-util",
+]
+
+[[package]]
+name = "virtio-console"
+version = "0.1.0"
+source = "git+https://github.com/rust-vmm/vm-virtio?rev=87bf424736548126983c278b0d49a7b061e38b12#87bf424736548126983c278b0d49a7b061e38b12"
+dependencies = [
+ "virtio-bindings",
+ "virtio-queue",
+ "vm-memory",
 ]
 
 [[package]]

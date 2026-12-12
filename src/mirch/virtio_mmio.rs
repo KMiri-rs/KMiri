@@ -33,6 +33,8 @@ pub const VIRTIO_MMIO_WINDOW: u64 = 0x200;
 const INTERRUPT_ACK: u64 = 0x064;
 const QUEUE_NOTIFY: u64 = 0x050;
 const STATUS: u64 = 0x070;
+/// The start of the configuration space.
+const CONFIG: u64 = 0x100;
 
 pub struct VirtioMmio {
     base_addr: u64,
@@ -109,6 +111,9 @@ impl Device for VirtioMmio {
                 let before = self.core.interrupt_status();
                 self.core.registers.write(offset, &data);
                 self.core.check()?;
+                if offset >= CONFIG {
+                    self.core.write_config(offset - CONFIG, &data);
+                }
                 if offset == INTERRUPT_ACK && before != 0 && self.core.interrupt_status() != 0 {
                     // QEMU sets the line to whether a bit is still set: a bit
                     // left set asserts it again.
