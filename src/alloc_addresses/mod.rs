@@ -367,8 +367,23 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let thread = ecx.machine.threads.active_thread_ref();
                 let mut next_stack_vaddr = thread.next_stack_vaddr.borrow_mut();
 
-                let base_vaddr =
+                let mut base_vaddr =
                     adjust_stack_addr(info.size.bytes(), info.align.bytes(), *next_stack_vaddr);
+                // While a frame is being popped the stack pointer is back at the slot
+                // reserved for its return value, and the frame's locals below that slot
+                // are still live. A return value fits in the slot. A local of the caller
+                // that the return value is a field of (`_0.0 = f()`) is made live at this
+                // point too and is larger than the slot: it goes below the live locals.
+                let live = thread.live_stack_allocs.borrow();
+                if let Some((&below, &below_id)) = live.range(..*next_stack_vaddr).next_back() {
+                    let below_end = below + ecx.get_alloc_info(below_id).size.bytes().max(1);
+                    if base_vaddr < below_end {
+                        let lowest = *live.first_key_value().unwrap().0;
+                        base_vaddr =
+                            adjust_stack_addr(info.size.bytes(), info.align.bytes(), lowest);
+                    }
+                }
+                drop(live);
 
                 if base_vaddr < thread.stack_bottom {
                     log!(
