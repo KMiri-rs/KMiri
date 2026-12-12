@@ -227,6 +227,7 @@ pub struct UserStepToml {
     pub write: Option<String>,
     pub check: Option<String>,
     pub data: Option<String>,
+    pub run: Option<String>,
 }
 
 /// Kind of a firmware memory map entry in `kmiri.toml`.

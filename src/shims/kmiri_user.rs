@@ -10,6 +10,10 @@
 //! - 1, a page fault on a user access: `out[0]` is the address, `out[1]` is 1
 //!   for a write, and `out[2]` is 1 if the page was present (a protection
 //!   fault). After the kernel handled it, the next call retries the access.
+//! - 2, the program ran for a while without entering the kernel. The CPU is
+//!   in user mode all that time, with interrupts on: the port layer lets the
+//!   interrupts that became pending in (they enter the kernel from user mode)
+//!   and calls again.
 //!
 //! The process, its threads, its file table and its address space are the
 //! kernel's own objects. Only what the user program itself would compute is
@@ -23,6 +27,9 @@
 //!   memory.
 //! - `check = "<addr>", data = "<bytes>"`: the program reads its memory and
 //!   compares it with `data`.
+//! - `run = "<nanoseconds>"`: the program computes for that long: the
+//!   machine's time moves on by it. Without such a step the program takes no
+//!   time, and a timer never fires while the CPU is in user mode.
 //!
 //! A user access goes through the current page table with the permissions of
 //! user mode (`PageTable::user_walk`); without them the step is a page fault
@@ -65,6 +72,7 @@ enum Pending {
 pub enum UserEvent {
     Syscall([u64; 7]),
     PageFault { addr: u64, write: bool, present: bool },
+    Ran,
 }
 
 fn parse_int(s: &str) -> Result<i64, String> {
@@ -147,6 +155,23 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     "the kernel returned to user mode after the last step of the user script, which must end with the program's exit"
                 );
             };
+            if let Some(run) = &step.run {
+                if step.nr.is_some() || step.write.is_some() || step.check.is_some() {
+                    throw_unsup_format!(
+                        "user script step {i}: a step has exactly one of `nr`, `write`, `check` and `run`"
+                    );
+                }
+                let nanos = eval_step(run, &st.values)?;
+                let now = this.machine.time_now();
+                let blocks = this.machine.basic_block_count;
+                this.machine.clock.set(now.saturating_add(nanos), blocks);
+                // A device whose time has come acts before the next basic block.
+                this.machine.next_device_event = 0;
+                eprintln!("[kmiri user] step {i}: ran for {nanos} ns");
+                st.next = i + 1;
+                *this.machine.user_script.borrow_mut() = st;
+                return interp_ok(UserEvent::Ran);
+            }
             if let Some(nr) = step.nr {
                 if step.args.len() > 6 || step.write.is_some() || step.check.is_some() {
                     throw_unsup_format!(
@@ -171,7 +196,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 (Some(addr), None) => (addr, true),
                 (None, Some(addr)) => (addr, false),
                 _ => throw_unsup_format!(
-                    "user script step {i}: a step has exactly one of `nr`, `write` and `check`"
+                    "user script step {i}: a step has exactly one of `nr`, `write`, `check` and `run`"
                 ),
             };
             let addr = eval_step(addr, &st.values)?;

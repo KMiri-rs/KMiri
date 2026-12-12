@@ -1290,6 +1290,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     crate::shims::kmiri_user::UserEvent::Syscall(regs) => (0, regs),
                     crate::shims::kmiri_user::UserEvent::PageFault { addr, write, present } =>
                         (1, [addr, write as u64, present as u64, 0, 0, 0, 0]),
+                    crate::shims::kmiri_user::UserEvent::Ran => (2, [0; 7]),
                 };
                 for (i, value) in values.into_iter().enumerate() {
                     let ptr = out.wrapping_offset(Size::from_bytes(8 * i as u64), ecx);
