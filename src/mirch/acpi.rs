@@ -21,8 +21,10 @@
 //! - MADT: the local APIC at `0xfee0_0000`, one enabled local APIC per CPU
 //!   with the CPU number as processor UID and APIC ID (KMiri's CPU numbers are
 //!   the APIC IDs), and the I/O APIC of `[ioapic]` with GSI base 0. Its flags
-//!   say there is no 8259 PIC, and like microvm's it has no interrupt source
-//!   overrides. It has no local APIC NMI entry: KMiri models no NMI;
+//!   say there is no 8259 PIC. Like microvm's it has no interrupt source
+//!   overrides, except with `[pit]` the one that QEMU's PC machines have for
+//!   the PIT: ISA IRQ 0 is global system interrupt 2. It has no local APIC
+//!   NMI entry: KMiri models no NMI;
 //! - with `[pci]`, an MCFG table (PCI Firmware Specification, section 4.1.2)
 //!   with the one allocation of the memory-mapped configuration space,
 //!   segment 0, buses 0 to `buses` - 1 of `[pci]` (QEMU's `q35`: 0 to 255);
@@ -42,7 +44,7 @@ use serde::Deserialize;
 
 use super::{
     ACPI_GED_REGS_BASE, ACPI_GED_SLEEP_CTL, ACPI_GED_SLEEP_STS, ACPI_GED_SLP_TYP_S5, HpetConfigToml,
-    IoApicConfigToml, PciConfigToml, hpet_block_id,
+    IoApicConfigToml, PIT_IOAPIC_PIN, PciConfigToml, hpet_block_id,
 };
 
 /// `[acpi]` in the KMiri config.
@@ -78,14 +80,15 @@ const IAPC_NO_VGA: u16 = 1 << 2;
 const IAPC_NO_CMOS_RTC: u16 = 1 << 5;
 
 /// The ACPI tables of a machine with `num_cpus` CPUs and the I/O APIC
-/// `ioapic` (and the PCI host bridge `pci` and the HPET `hpet`, if it has
-/// them), to be placed at `base`. The block is `ACPI_BLOCK_SIZE` bytes.
+/// `ioapic` (and the PCI host bridge `pci`, the HPET `hpet` and the PIT, if
+/// it has them), to be placed at `base`. The block is `ACPI_BLOCK_SIZE` bytes.
 pub fn acpi_tables(
     base: u64,
     num_cpus: usize,
     ioapic: &IoApicConfigToml,
     pci: Option<&PciConfigToml>,
     hpet: Option<&HpetConfigToml>,
+    pit: bool,
 ) -> Vec<u8> {
     let mut block = vec![0u8; ACPI_BLOCK_SIZE];
     let addr = |offset: usize| base + offset as u64;
@@ -135,6 +138,13 @@ pub fn acpi_tables(
     madt.extend_from_slice(&[1, 12, ioapic.id, 0]);
     madt.extend_from_slice(&(ioapic.base_addr as u32).to_le_bytes());
     madt.extend_from_slice(&0u32.to_le_bytes());
+    if pit {
+        // Interrupt Source Override: type 2, length 10, bus 0 (ISA), source
+        // IRQ 0, its global system interrupt, flags 0 (as the bus defines).
+        madt.extend_from_slice(&[2, 10, 0, 0]);
+        madt.extend_from_slice(&PIT_IOAPIC_PIN.to_le_bytes());
+        madt.extend_from_slice(&0u16.to_le_bytes());
+    }
     let madt = sdt(b"APIC", 3, &madt);
 
     // MCFG: 8 reserved bytes, then one allocation structure: the base

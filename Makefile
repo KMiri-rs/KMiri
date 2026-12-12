@@ -378,6 +378,19 @@ else \
 fi
 endef
 
+# Asterinas measures the TSC against the PIT, as on a CPU whose CPUID does not
+# give the TSC frequency.
+define RUN_PIT_TSC_CALIBRATION_TEST
+log=$$(mktemp); \
+(cd $(PROJ)/tests/pit-tsc-calibration && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/pit-tsc-calibration/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "pit-tsc-calibration: ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+	echo "Observed the kernel measuring the TSC frequency against the PIT."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "pit-tsc-calibration failed to measure the TSC frequency against the PIT"; exit 1; \
+fi
+endef
+
 define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
@@ -427,6 +440,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    virtio-rng-q35 \
                    virtio-console-q35 \
                    virtio-net-q35 \
+                   pit-tsc-calibration \
                    iomem-podonce-size \
                    task-stack-reuse \
                    kernel-task-entry-private \
@@ -483,6 +497,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_VIRTIO_CONSOLE_Q35_TEST); \
 		elif [ "$${test}" = virtio-net-q35 ]; then \
 			$(RUN_VIRTIO_NET_Q35_TEST); \
+		elif [ "$${test}" = pit-tsc-calibration ]; then \
+			$(RUN_PIT_TSC_CALIBRATION_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \

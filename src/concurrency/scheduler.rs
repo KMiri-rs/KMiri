@@ -165,6 +165,12 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 })
                 .collect();
             let mut woken: Vec<usize> = Vec::new();
+            // A device may change by itself forever without waking a CPU (a
+            // running timer whose interrupt is masked). When device changes
+            // have woken none for this long (an hour, in nanoseconds on x86),
+            // nothing is taken to wake one.
+            const MAX_IDLE_TICKS: u64 = 3_600_000_000_000;
+            let give_up = ecx.machine.time_now().saturating_add(MAX_IDLE_TICKS);
             loop {
                 let now = ecx.machine.time_now();
                 let clint = ecx.machine.clint.as_ref();
@@ -180,7 +186,7 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 ecx.machine.clock.set(next, block_count);
                 crate::mirch::advance_devices(ecx)?;
                 woken = halted.iter().copied().filter(|&c| ecx.machine.irq_pending(c)).collect();
-                if !woken.is_empty() {
+                if !woken.is_empty() || next >= give_up {
                     break;
                 }
             }

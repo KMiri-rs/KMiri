@@ -855,6 +855,9 @@ pub struct MiriMachine<'tcx> {
     /// The earliest time (`clock`) at which one of `devices` changes by itself
     /// (`Device::next_event`); `u64::MAX` if none will.
     pub(crate) next_device_event: u64,
+    /// The HPET (`mirch/hpet.rs`) has legacy replacement routing on: its
+    /// timer 0 has the interrupt of the PIT (`mirch/pit.rs`).
+    pub(crate) hpet_legacy: bool,
     /// The machine's virtual time (`mirch/clock.rs`).
     pub(crate) clock: mirch::Clock,
     /// The device of `devices` that is acting, by the base of its window, and
@@ -1374,6 +1377,7 @@ impl<'tcx> MiriMachine<'tcx> {
             // The first basic block brings the devices up to time 0 and finds
             // their first event.
             next_device_event: 0,
+            hpet_legacy: false,
             clock: mirch::Clock::new(
                 config
                     .kmiri_toml

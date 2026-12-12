@@ -16,13 +16,38 @@
 //!   KMiri does not model, and the hypervisor bit is clear: no hypervisor
 //!   runs the CPU;
 //! - leaf 0x15: the TSC frequency, [`TSC_HZ`], as a crystal clock of that
-//!   frequency with a TSC/crystal ratio of 1/1;
+//!   frequency with a TSC/crystal ratio of 1/1. With `tsc_frequency = false`
+//!   in `[cpuid]` of the KMiri config the leaf reads as zeros, as on a CPU
+//!   that does not enumerate the frequency (QEMU's default CPU models, whose
+//!   highest leaf is below 0x15, do not): a kernel then measures the TSC
+//!   against a timer;
 //! - leaf 0x8000_0000: the highest extended leaf (0x8000_0001);
 //! - leaf 0x8000_0001: long mode;
 //! - every other leaf up to 0x15 reads as zeros: it has nothing the kernel
 //!   needs to know;
 //! - every other leaf, including the hypervisor leaves 0x4000_0000 and up,
 //!   reads as zeros, as on AMD CPUs past the highest leaf.
+
+use serde::Deserialize;
+
+/// `[cpuid]` in the KMiri config.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuidConfigToml {
+    /// Whether leaf 0x15 gives the TSC frequency (the default).
+    #[serde(default = "default_tsc_frequency")]
+    pub tsc_frequency: bool,
+}
+
+fn default_tsc_frequency() -> bool {
+    true
+}
+
+impl Default for CpuidConfigToml {
+    fn default() -> Self {
+        CpuidConfigToml { tsc_frequency: true }
+    }
+}
 
 /// The vendor string, as the CPU returns it in EBX, EDX and ECX.
 const VENDOR: &[u8; 12] = b"KMiriMachine";
@@ -60,8 +85,9 @@ const LEAF1_EDX: u32 = 1 << 0 // FPU
 /// EDX of leaf 0x8000_0001: LM (long mode).
 const EXT1_EDX: u32 = 1 << 29;
 
-/// EAX, EBX, ECX and EDX of `cpuid` with `leaf` and `subleaf` on CPU `cpu`.
-pub fn cpuid(leaf: u32, _subleaf: u32, cpu: usize) -> [u32; 4] {
+/// EAX, EBX, ECX and EDX of `cpuid` with `leaf` and `subleaf` on CPU `cpu`
+/// of a machine with `config`.
+pub fn cpuid(leaf: u32, _subleaf: u32, cpu: usize, config: &CpuidConfigToml) -> [u32; 4] {
     let vendor = |at: usize| u32::from_le_bytes(VENDOR[at..at + 4].try_into().unwrap());
     match leaf {
         0 => [MAX_LEAF, vendor(0), vendor(8), vendor(4)],
@@ -69,7 +95,7 @@ pub fn cpuid(leaf: u32, _subleaf: u32, cpu: usize) -> [u32; 4] {
             let apic_id = u32::from(u8::try_from(cpu).expect("an xAPIC ID is 8 bits"));
             [0, apic_id << 24, LEAF1_ECX, LEAF1_EDX]
         }
-        0x15 => [1, 1, TSC_HZ, 0],
+        0x15 if config.tsc_frequency => [1, 1, TSC_HZ, 0],
         0x8000_0000 => [0x8000_0001, 0, 0, 0],
         0x8000_0001 => [0, 0, 0, EXT1_EDX],
         _ => [0; 4],

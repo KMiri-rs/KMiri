@@ -1312,7 +1312,13 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let leaf = ecx.read_scalar(leaf)?.to_u32()?;
                 let subleaf = ecx.read_scalar(subleaf)?.to_u32()?;
                 let regs = ecx.read_pointer(regs)?;
-                let values = mirch::cpuid(leaf, subleaf, ecx.machine.threads.active_cpu);
+                let config = ecx.machine.kmiri_toml.as_ref().map(|toml| toml.cpuid().clone());
+                let values = mirch::cpuid(
+                    leaf,
+                    subleaf,
+                    ecx.machine.threads.active_cpu,
+                    &config.unwrap_or_default(),
+                );
                 for (i, value) in values.into_iter().enumerate() {
                     let reg = regs.wrapping_offset(Size::from_bytes(4 * i as u64), ecx);
                     let reg = ecx.ptr_to_mplace(reg, ecx.machine.layouts.u32);
