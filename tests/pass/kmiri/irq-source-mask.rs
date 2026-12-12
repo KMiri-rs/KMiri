@@ -19,6 +19,7 @@ extern "Rust" fn handler(vector: u8) {
 
 fn main() {
     irq::register_entry(handler);
+    clint::no_timer();
     irq::set_source_enabled(clint::TIMER, false);
     assert!(!irq::source_is_pending(clint::TIMER));
     clint::set_mtimecmp(0, 0);

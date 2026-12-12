@@ -30,6 +30,7 @@ fn cpu1(_: usize) {
 }
 
 fn main() {
+    clint::no_timer();
     smp::start(1, cpu1, 0);
     while !HALTING.load(Ordering::SeqCst) {
         std::hint::spin_loop();

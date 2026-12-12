@@ -21,6 +21,7 @@ fn main() {
     irq::register_entry(handler);
     let deadline = clint::mtime() + 1_000_000_000;
     clint::set_mtimecmp(0, deadline);
+    irq::enable();
     irq::halt();
     assert!(RAN.load(Ordering::SeqCst));
     assert!(clint::mtime() >= deadline);

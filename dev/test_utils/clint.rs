@@ -20,6 +20,14 @@ pub fn mtimecmp(cpu: usize) -> u64 {
     unsafe { read_volatile((BASE + 0x4000 + 8 * cpu) as *const u64) }
 }
 
+/// No timer interrupt for either CPU of `clint.toml` until the test sets
+/// one. As the machine starts `mtimecmp` is 0, so both are pending.
+pub fn no_timer() {
+    for cpu in 0..2 {
+        set_mtimecmp(cpu, u64::MAX);
+    }
+}
+
 pub fn set_msip(cpu: usize, value: u32) {
     unsafe { write_volatile((BASE + 4 * cpu) as *mut u32, value) }
 }

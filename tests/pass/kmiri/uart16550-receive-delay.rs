@@ -52,6 +52,8 @@ extern "Rust" fn handler(vector: u8) {
 
 fn main() {
     irq::register_entry(handler);
+    // As the machine starts the timer interrupt is pending.
+    clint::set_mtimecmp(0, u64::MAX);
     write32(PLIC + 4 * SOURCE as usize, 1);
     write32(ENABLE, 1 << SOURCE);
     write8(IER, IER_RDI);
