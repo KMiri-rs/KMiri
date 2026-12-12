@@ -29,7 +29,15 @@
 //!   (`after` empty: from then on), and enter the receive FIFO while it has
 //!   room;
 //! - the interrupt line: high while `Serial` has an enabled interrupt pending,
-//!   to source `irq` of the PLIC (`plic.rs`) if the config names one.
+//!   to source `irq` of the PLIC (`plic.rs`) if the config names one. The UART
+//!   asserts the line (`Device::irq_asserts`) when it rises and, while it is
+//!   high, wherever QEMU's `serial.c` works the line out anew
+//!   (`serial_update_irq`): when a byte arrives, and after a read of the
+//!   receive buffer, a write of the transmit holding register, a write that
+//!   changes the interrupt enable register, a write of the FIFO control
+//!   register, a read of the interrupt identification register that says
+//!   "transmit holding register empty", and a read of the line or modem status
+//!   that clears something.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -82,6 +90,8 @@ pub struct Uart16550InputToml {
 const IIR_PENDING: u8 = 0x06;
 /// The modem control register.
 const MCR: u8 = 4;
+/// The divisor latch access bit of the line control register.
+const LCR_DLAB: u8 = 0x80;
 
 /// The interrupt line is read from IIR, so the trigger does nothing.
 pub struct Line;
@@ -130,6 +140,8 @@ pub struct Uart16550 {
     arrived: VecDeque<u8>,
     /// The interrupt line, as of the last access or delivery.
     line: bool,
+    /// The assertions of the interrupt line so far (`Device::irq_asserts`).
+    asserts: u64,
 }
 
 impl Uart16550 {
@@ -153,8 +165,9 @@ impl Uart16550 {
             now: 0,
             arrived: VecDeque::new(),
             line: false,
+            asserts: 0,
         };
-        uart.deliver();
+        uart.deliver(false);
         uart
     }
 
@@ -179,8 +192,9 @@ impl Uart16550 {
 
     /// Schedules the entries whose `after` has been sent, lets those due by
     /// `now` arrive, and moves arrived bytes into the receive FIFO while it
-    /// has room.
-    fn deliver(&mut self) {
+    /// has room. Then the interrupt line: asserted if it rises, or if it is
+    /// high and QEMU works it out anew here (`update`, or a byte arrived).
+    fn deliver(&mut self, update: bool) {
         let now = self.now;
         loop {
             if let Some((due, _)) = &self.scheduled {
@@ -204,13 +218,19 @@ impl Uart16550 {
             let bytes: Vec<u8> = self.arrived.drain(..room).collect();
             let _taken = self.serial.enqueue_raw_bytes(&bytes);
         }
-        self.line = self.serial.state().interrupt_identification & IIR_PENDING != 0;
+        let line = self.serial.state().interrupt_identification & IIR_PENDING != 0;
+        if line && (!self.line || update || room > 0) {
+            self.asserts += 1;
+        }
+        self.line = line;
     }
 }
 
 impl Uart16550 {
     /// A load (if `value` is `None`) or a store of register `reg`.
     fn reg_access<'tcx>(&mut self, reg: u8, value: Option<u64>) -> InterpResult<'tcx, u64> {
+        let state = self.serial.state();
+        let divisor_latch = state.line_control & LCR_DLAB != 0;
         let read = match value {
             None => u64::from(self.serial.read(reg)),
             Some(value) => {
@@ -226,7 +246,18 @@ impl Uart16550 {
                 0
             }
         };
-        self.deliver();
+        // Where QEMU's `serial_ioport_read` and `serial_ioport_write` call
+        // `serial_update_irq`.
+        let update = match (reg, value) {
+            (0, _) => !divisor_latch,
+            (1, Some(value)) => !divisor_latch && (value as u8 ^ state.interrupt_enable) & 0x0f != 0,
+            (2, Some(_)) => true,
+            (2, None) => read & 0x06 == 0x02,
+            (5, None) => read & 0x12 != 0,
+            (6, None) => read & 0x0f != 0,
+            _ => false,
+        };
+        self.deliver(update);
         interp_ok(read)
     }
 }
@@ -279,9 +310,13 @@ impl Device for Uart16550 {
         self.reg_access(reg, value)
     }
 
-    /// The PLIC source of the interrupt line, if it is connected and high.
-    fn raised_irq(&self) -> Option<u32> {
-        self.irq.filter(|_| self.line)
+    /// The PLIC source of the interrupt line, if it is connected.
+    fn irq_line(&self) -> Option<u32> {
+        self.irq
+    }
+
+    fn irq_asserts(&self) -> u64 {
+        self.asserts
     }
 
     fn next_event(&self) -> Option<u64> {
@@ -290,7 +325,7 @@ impl Device for Uart16550 {
 
     fn advance<'tcx>(&mut self, _this: &mut MiriInterpCx<'tcx>, now: u64) -> InterpResult<'tcx> {
         self.now = now;
-        self.deliver();
+        self.deliver(false);
         interp_ok(())
     }
 }

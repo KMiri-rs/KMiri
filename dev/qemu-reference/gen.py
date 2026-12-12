@@ -343,6 +343,61 @@ def riscv(name):
     tables in the KMiri test: the devices are at their physical addresses)."""
     return name.startswith("riscv-")
 
+def riscv_plic():
+    prio = lambda s: RV_PLIC + 4 * s
+    pending, enable = RV_PLIC + 0x1000, RV_PLIC + 0x2000
+    threshold, claim = RV_PLIC + 0x200000, RV_PLIC + 0x200004
+    ier = RV_UART + 1
+    bit = 1 << 10
+    return [
+        ("#", "As the machine starts."),
+        ("rd32", "priority.10", prio(10)), ("rd32", "pending", pending), ("rd32", "enable", enable),
+        ("rd32", "threshold", threshold), ("rd32", "claim.idle", claim),
+        ("#", "A priority is 0 to 7; so is the threshold."),
+        ("wr32", prio(10), 7), ("rd32", "priority.10.7", prio(10)),
+        ("wr32", prio(10), 8), ("rd32", "priority.10.8", prio(10)),
+        ("wr32", prio(10), 0xffffffff), ("rd32", "priority.10.ones", prio(10)),
+        ("wr32", prio(10), 0),
+        ("wr32", prio(0), 5), ("rd32", "priority.0", prio(0)),
+        ("wr32", threshold, 7), ("rd32", "threshold.7", threshold),
+        ("wr32", threshold, 8), ("rd32", "threshold.8", threshold),
+        ("wr32", threshold, 0xffffffff), ("rd32", "threshold.ones", threshold),
+        ("wr32", threshold, 0),
+        ("wr32", enable, 0xffffffff), ("rd32", "enable.ones", enable),
+        ("wr32", enable, 0),
+        ("#", "The UART (source 10) holds its line high: \"transmit holding register"),
+        ("#", "empty\" with that interrupt enabled. Nothing to claim while the source's"),
+        ("#", "priority is 0, while it is not enabled, or while its priority is not"),
+        ("#", "above the threshold."),
+        ("wr8", ier, 2),
+        ("rd32", "pending.raised", pending), ("rd32", "claim.not-enabled.priority-0", claim),
+        ("wr32", enable, bit), ("rd32", "claim.priority-0", claim),
+        ("wr32", prio(10), 1), ("wr32", enable, 0), ("rd32", "claim.not-enabled", claim),
+        ("rd32", "pending.not-enabled", pending),
+        ("wr32", enable, bit), ("wr32", threshold, 1), ("rd32", "claim.at-threshold", claim),
+        ("wr32", threshold, 0),
+        ("#", "Claimed, the source is not pending, though the line is still high."),
+        ("rd32", "claim", claim), ("rd32", "pending.claimed", pending), ("rd32", "claim.again", claim),
+        ("#", "Completed with the line still high."),
+        ("wr32", claim, 10), ("rd32", "pending.completed.line-high", pending),
+        ("rd32", "claim.after-complete", claim),
+        ("#", "The line falls while the source is claimed."),
+        ("wr8", ier, 0), ("rd32", "pending.claimed.line-low", pending),
+        ("wr32", claim, 10), ("rd32", "pending.line-low", pending), ("rd32", "claim.line-low", claim),
+        ("#", "The line rises and falls before anything claims the source."),
+        ("wr8", ier, 2), ("wr8", ier, 0),
+        ("rd32", "pending.raised-and-dropped", pending), ("rd32", "claim.raised-and-dropped", claim),
+        ("#", "A completion of a source that is not claimed changes nothing."),
+        ("wr8", ier, 2), ("wr32", claim, 10),
+        ("rd32", "pending.completed-unclaimed", pending), ("rd32", "claim.completed-unclaimed", claim),
+        ("#", "A completion while the source is not enabled."),
+        ("wr32", enable, 0), ("wr32", claim, 10), ("wr32", enable, bit),
+        ("rd32", "pending.completed-while-disabled", pending),
+        ("rd32", "claim.completed-while-disabled", claim),
+        ("wr32", claim, 10), ("rd32", "claim.completed-again", claim),
+        ("wr8", ier, 0), ("wr32", claim, 10), ("wr32", enable, 0), ("wr32", prio(10), 0),
+    ]
+
 def riscv_virtio_mmio():
     v, e = RV_VIRTIO_LAST, RV_VIRTIO_FIRST
     return [
@@ -406,6 +461,12 @@ DEVICES = {
         "the virtio handshake. The guest gives the BARs their addresses itself.",
         "qemu-ref-pci.toml", pci_virtio_rng,
         "-device virtio-rng-pci,addr=09,disable-legacy=on"),
+    "riscv-plic": (
+        "The PLIC of QEMU's RISC-V `virt` machine, context 0 (machine mode of hart 0):\n"
+        "priorities, the threshold, the enable bits, and what is pending and what a\n"
+        "claim returns while the UART (source 10) raises and lowers its line, around\n"
+        "claims and completions.",
+        "qemu-ref-riscv.toml", riscv_plic, RV_QEMU_ARGS),
     "riscv-virtio-mmio": (
         "The virtio MMIO transport (version 2) on QEMU's RISC-V `virt` machine: a slot\n"
         "with no device, and an entropy device in the last slot, up to the start of\n"

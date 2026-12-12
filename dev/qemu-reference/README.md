@@ -25,7 +25,7 @@ fails on any line where KMiri's model answers differently from QEMU.
   `i8042`, `ioapic`, `lapic`, `hpet`, `pci-virtio-rng` (the PCI host bridge
   and configuration space, the virtio PCI transport and MSI-X, seen through
   an entropy device; `NAME/qemu-args` adds the device to QEMU's machine),
-  `riscv-virtio-mmio`.
+  `riscv-plic`, `riscv-virtio-mmio`.
 - Guests that measure behavior over time are written by hand, and so are
   their tests: `pit`, `lapic-timer`, `hpet-timer`. They count interrupts in a
   stretch of time that ends well away from any expected interrupt.
@@ -70,14 +70,32 @@ Differences between the models and QEMU that these tests showed, all fixed:
 | PCI | the command register keeps five bits (I/O, memory, bus master, SERR, INTx disable); the model kept eight |
 | virtio PCI transport | the PCI configuration access capability names BAR 0 until the driver writes one; the model had BAR 4 there |
 | virtio MMIO transport | `VendorID` reads "QEMU", not 0; `QueueNumMax` is 1024 for every queue, not the size the device made the queue; a feature selector other than 0 selects the second word of features, not nothing |
+| PLIC | a source is pending from the moment its device asserts its line until it is claimed, also if the line falls before that, and it can become pending again while it is claimed; the model had it pending while the line was high and the source not claimed. The enable bit of source 0 can be written |
 
 No difference was found in the I/O APIC, in the HPET's registers, in the
 interrupt counts of the PIT's other modes, the local APIC timer and the HPET,
 or in the rest of the PCI configuration space, the virtio common
 configuration and the MSI-X table.
 
+## Where QEMU differs from a specification
+
+The models follow QEMU also where QEMU differs from what a specification
+says, so that what a kernel does in KMiri is what it does on the machine it
+is tested on. The cases these tests showed (QEMU 10.2.1):
+
+- The PLIC after a completion. On QEMU a source whose line is still high is
+  pending again only when its device asserts the line again (QEMU's devices
+  do whenever they work out their line anew); behind the gateway of the PLIC
+  specification it is pending again at once. And an assertion that comes
+  while the source is claimed is kept, and delivered after the completion
+  even if the line has fallen by then. A handler that serves its device
+  before it completes the source sees the same on both, except for such an
+  interrupt with nothing to do.
 ## Differences that remain
 
+- 16550 UART: with the FIFOs on, data below the trigger level raises the
+  character timeout interrupt at once; QEMU raises it four character times
+  after the last byte arrived or was read.
 - HPET: a periodic timer whose comparator is set far behind the counter.
   QEMU and the model then differ in when the first interrupt comes; no
   kernel KMiri runs sets a timer up that way.

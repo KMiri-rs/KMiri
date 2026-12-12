@@ -10,26 +10,38 @@
 //! - `priority[s]` (at `base + 4 * s`): priority of source `s`, 0 to 7; a
 //!   source with priority 0 never interrupts.
 //! - `pending` (bit `s % 32` of the word at `base + 0x1000 + 4 * (s / 32)`,
-//!   read-only): source `s` waits to be claimed.
+//!   read-only): a device has asserted source `s` and no claim has taken it
+//!   since.
 //! - `enable` (the same layout at `base + 0x2000`): source `s` may interrupt
 //!   the target.
 //! - `threshold` (at `base + 0x20_0000`): only sources with a priority above
 //!   it interrupt the target.
 //! - `claim/complete` (at `base + 0x20_0004`): a read returns the pending
-//!   enabled source with the highest priority above the threshold (the lowest
-//!   number among equals), or 0, and claims it; writing a source's number
-//!   completes it.
+//!   enabled source that is not claimed and has the highest priority above
+//!   the threshold (the lowest number among equals), or 0, and claims it: the
+//!   source is not pending any more. Writing a source's number completes it.
 //!
-//! A source is pending while its device holds the line high and the source is
-//! not claimed: between claim and completion the PLIC does not forward it. The
-//! external interrupt is a level: it is raised while a read of `claim` would
-//! return a source. It is delivered as vector 11, its RISC-V `mcause` code,
-//! and goes before the CLINT's interrupts when several are pending, as on
-//! RISC-V.
+//! This is QEMU's PLIC (`hw/intc/sifive_plic.c`), checked against it
+//! (`dev/qemu-reference/riscv-plic`, `tests/pass/kmiri/qemu-ref-riscv-plic.rs`).
+//! A source becomes pending each time its device asserts its interrupt line:
+//! drives it high, whether or not it already was (`Device::irq_asserts`). It
+//! stays pending until it is claimed, also when the device lets the line fall
+//! before that, and it can become pending again while it is claimed; the PLIC
+//! forwards it only once it is completed. After a completion the source is
+//! not pending just because the line is still high, as it would be behind the
+//! gateway that the PLIC specification describes: it is pending again when
+//! the device asserts the line again, which QEMU's devices do whenever they
+//! work out their line anew. A handler that serves its device before it
+//! completes the source does not see the difference.
+//!
+//! The external interrupt is a level: it is raised while a read of `claim`
+//! would return a source. It is delivered as vector 11, its RISC-V `mcause`
+//! code.
 //!
 //! The devices with an interrupt line are the 16550 UART (`uart16550.rs`) and
 //! the virtio MMIO transport (`virtio_mmio.rs`).
 
+use rustc_data_structures::fx::FxHashMap;
 use serde::Deserialize;
 
 use super::bus::{Device, DeviceAccess};
@@ -79,7 +91,12 @@ pub struct Plic {
     priority: Vec<u32>,
     enable: Vec<u32>,
     threshold: u32,
+    /// The sources that a device has asserted and no claim has taken since.
+    pending: Vec<bool>,
     claimed: Vec<bool>,
+    /// The assertions of each line of each device (by its index and the
+    /// line) that `take_assertions` has seen.
+    seen_asserts: FxHashMap<(usize, u32), u64>,
 }
 
 impl Plic {
@@ -90,27 +107,53 @@ impl Plic {
             priority: vec![0; PLIC_MAX_SOURCES as usize],
             enable: vec![0; (PLIC_MAX_SOURCES / 32) as usize],
             threshold: 0,
+            pending: vec![false; PLIC_MAX_SOURCES as usize],
             claimed: vec![false; PLIC_MAX_SOURCES as usize],
+            seen_asserts: FxHashMap::default(),
         }
     }
 
-    /// Whether source `source` is pending, given the sources whose line is high.
-    fn pending(&self, source: u32, raised: &[u32]) -> bool {
-        source >= 1
-            && source <= self.num_sources
-            && raised.contains(&source)
-            && !self.claimed[source as usize]
+    /// The sources that the devices have asserted since `take_assertions`
+    /// last ran, given their lines: each `(device index, line, assertions so
+    /// far)`.
+    fn asserted(&self, lines: &[(usize, u32, u64)]) -> Vec<u32> {
+        lines
+            .iter()
+            .filter(|&&(device, source, asserts)| {
+                source >= 1
+                    && source <= self.num_sources
+                    && asserts > self.seen_asserts.get(&(device, source)).copied().unwrap_or(0)
+            })
+            .map(|&(_, source, _)| source)
+            .collect()
     }
 
-    /// The source a read of `claim` returns, given the sources whose line is
-    /// high.
-    pub fn best(&self, raised: &[u32]) -> Option<u32> {
+    /// Makes the sources pending that the devices have asserted since the
+    /// last call.
+    fn take_assertions(&mut self, lines: &[(usize, u32, u64)]) {
+        for source in self.asserted(lines) {
+            self.pending[source as usize] = true;
+        }
+        for &(device, source, asserts) in lines {
+            self.seen_asserts.insert((device, source), asserts);
+        }
+    }
+
+    /// Whether the PLIC raises the external interrupt, given the devices'
+    /// lines: whether a read of `claim` would return a source.
+    pub fn interrupts(&self, lines: &[(usize, u32, u64)]) -> bool {
+        let asserted = self.asserted(lines);
+        self.best(|source| self.pending[source as usize] || asserted.contains(&source)).is_some()
+    }
+
+    /// The source a read of `claim` returns, given which sources are pending.
+    fn best(&self, pending: impl Fn(u32) -> bool) -> Option<u32> {
         let mut best: Option<(u32, u32)> = None;
-        for &source in raised {
-            if !self.pending(source, raised) {
+        for source in 1..=self.num_sources {
+            let index = source as usize;
+            if !pending(source) || self.claimed[index] {
                 continue;
             }
-            let index = source as usize;
             if self.enable[index / 32] & (1 << (index % 32)) == 0 {
                 continue;
             }
@@ -159,13 +202,13 @@ impl Plic {
         interp_ok(Some(register))
     }
 
-    fn read(&mut self, register: Register, raised: &[u32]) -> u32 {
+    fn read(&mut self, register: Register) -> u32 {
         match register {
             Register::Priority(source) => self.priority[source],
             Register::Pending(word) => {
                 let mut bits = 0;
                 for bit in 0..32 {
-                    if self.pending(word as u32 * 32 + bit, raised) {
+                    if self.pending[word * 32 + bit] {
                         bits |= 1 << bit;
                     }
                 }
@@ -174,8 +217,9 @@ impl Plic {
             Register::Enable(word) => self.enable[word],
             Register::Threshold => self.threshold,
             Register::Claim => {
-                let source = self.best(raised).unwrap_or(0);
+                let source = self.best(|source| self.pending[source as usize]).unwrap_or(0);
                 if source != 0 {
+                    self.pending[source as usize] = false;
                     self.claimed[source as usize] = true;
                 }
                 source
@@ -191,10 +235,8 @@ impl Plic {
                 }
             }
             Register::Pending(_) => {} // read-only
-            Register::Enable(word) => {
-                // Source 0 does not exist: its bit is hardwired to 0.
-                self.enable[word] = if word == 0 { value & !1 } else { value };
-            }
+            // Source 0 does not exist; its bit can be written all the same.
+            Register::Enable(word) => self.enable[word] = value,
             Register::Threshold => self.threshold = value & PRIORITY_MASK,
             Register::Claim => {
                 if value >= 1 && value <= self.num_sources {
@@ -226,11 +268,9 @@ impl Device for Plic {
                 self.base_addr
             );
         }
+        self.take_assertions(&this.machine.device_irq_lines());
         match value {
-            None => {
-                let raised = this.machine.plic_raised_sources();
-                interp_ok(u64::from(self.read(register, &raised)))
-            }
+            None => interp_ok(u64::from(self.read(register))),
             Some(value) => {
                 self.write(register, u32::try_from(value).unwrap());
                 interp_ok(0)
