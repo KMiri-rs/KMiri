@@ -2,7 +2,10 @@
 //! The 16550 UART's receive interrupts reach the CPU through the PLIC. With
 //! the FIFO at trigger level 4, fourteen bytes raise "received data
 //! available" three times, four bytes each, and then the character timeout
-//! for the last two.
+//! for the last two. Then the handler is entered once more and finds nothing
+//! to do: the UART asserted its line again while the handler took the first
+//! of the last two bytes, the source was claimed then, and the PLIC keeps
+//! such an assertion until the source is completed, as QEMU's does.
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -22,6 +25,7 @@ const IER_RDI: u8 = 0x01;
 const LSR_DATA_READY: u8 = 0x01;
 const IIR_RDI: u8 = 0x04;
 const IIR_TIMEOUT: u8 = 0x0c;
+const IIR_NONE: u8 = 0x01;
 
 const PLIC: usize = 0xc00_0000;
 const ENABLE: usize = PLIC + 0x2000;
@@ -64,6 +68,7 @@ extern "Rust" fn handler(vector: u8) {
             while read8(LSR) & LSR_DATA_READY != 0 {
                 received.push(read8(RBR));
             },
+        IIR_NONE => {}
         _ => panic!("unexpected IIR {iir:#x}"),
     }
     IDS.lock().unwrap().push(id);
@@ -82,11 +87,14 @@ fn main() {
     // Nothing has arrived yet.
     assert_eq!(read8(LSR) & LSR_DATA_READY, 0);
     write8(THR, b'?');
-    while ENTRIES.load(Ordering::SeqCst) < 4 {
+    while ENTRIES.load(Ordering::SeqCst) < 5 {
+        std::hint::black_box(());
+    }
+    for _ in 0..100 {
         std::hint::black_box(());
     }
     irq::disable();
-    assert_eq!(*IDS.lock().unwrap(), [IIR_RDI, IIR_RDI, IIR_RDI, IIR_TIMEOUT]);
+    assert_eq!(*IDS.lock().unwrap(), [IIR_RDI, IIR_RDI, IIR_RDI, IIR_TIMEOUT, IIR_NONE]);
     assert_eq!(*RECEIVED.lock().unwrap(), b"hello, world!\n");
     // No more interrupts: the FIFO is empty.
     assert_eq!(read8(IIR), 0xc1);

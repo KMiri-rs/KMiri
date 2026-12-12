@@ -103,20 +103,16 @@ pub trait Device {
         false
     }
 
-    /// The interrupt line of the device, if it is connected and high: a source
-    /// of the PLIC (`plic.rs`) or a pin of the I/O APIC (`ioapic.rs`).
-    fn raised_irq(&self) -> Option<u32> {
-        None
-    }
-
-    /// The interrupt line of the device, if it is connected, high or not.
+    /// The interrupt line of the device, if it is connected, high or not: a
+    /// source of the PLIC (`plic.rs`) or a pin of the I/O APIC (`ioapic.rs`).
     fn irq_line(&self) -> Option<u32> {
         None
     }
 
     /// How many times the device has asserted its line so far: driven it high,
     /// whether or not it already was, as QEMU's `qemu_set_irq(line, 1)` does.
-    /// An edge-triggered pin of the I/O APIC delivers one interrupt for each.
+    /// An edge-triggered pin of the I/O APIC delivers one interrupt for each,
+    /// and each makes the source of the PLIC pending.
     fn irq_asserts(&self) -> u64 {
         0
     }

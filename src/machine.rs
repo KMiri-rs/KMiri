@@ -1030,9 +1030,18 @@ impl<'tcx> MiriMachine<'tcx> {
         }
     }
 
-    /// The PLIC sources whose device holds the interrupt line high.
-    pub(crate) fn plic_raised_sources(&self) -> Vec<u32> {
-        self.devices.iter().flatten().filter_map(|device| device.raised_irq()).collect()
+    /// The interrupt lines of the devices: for each, the device's index, the
+    /// line and how many times the device has asserted it so far
+    /// (`Device::irq_lines`).
+    pub(crate) fn device_irq_lines(&self) -> Vec<(usize, u32, u64)> {
+        self.devices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| Some((index, device.as_ref()?)))
+            .flat_map(|(index, device)| {
+                device.irq_lines().into_iter().map(move |(line, asserts)| (index, line, asserts))
+            })
+            .collect()
     }
 
     /// Whether a device raises the level interrupt `vector` of CPU `cpu`,
@@ -1042,7 +1051,7 @@ impl<'tcx> MiriMachine<'tcx> {
             && let Some(plic) = &self.plic
         {
             // The PLIC model has one target, CPU 0.
-            return cpu == 0 && plic.best(&self.plic_raised_sources()).is_some();
+            return cpu == 0 && plic.interrupts(&self.device_irq_lines());
         }
         self.clint
             .as_ref()

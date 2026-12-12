@@ -161,11 +161,6 @@ impl Device for VirtioMmio {
         }
     }
 
-    /// The interrupt line, if it is connected and high.
-    fn raised_irq(&self) -> Option<u32> {
-        self.irq.filter(|_| self.core.interrupt_status() != 0)
-    }
-
     fn irq_line(&self) -> Option<u32> {
         self.irq
     }
