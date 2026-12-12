@@ -15,6 +15,11 @@
 //! below which received data raises the character timeout interrupt. A byte
 //! written to THR goes to standard output at once. KMiri adds:
 //!
+//! - two more things in which `Serial` differs from QEMU's `hw/char/serial.c`,
+//!   found by running the same accesses on QEMU (`dev/qemu-reference/uart16550`,
+//!   `tests/pass/kmiri/qemu-ref-uart16550.rs`): the line control register is
+//!   0 at reset (`Serial` starts with 8N1, 0x03), and the modem control
+//!   register keeps only its low five bits;
 //! - the bus: register `n` is at offset `n << reg_shift`; an access may be up
 //!   to `1 << reg_shift` bytes wide, of an integer type, and uses its low 8
 //!   bits;
@@ -32,6 +37,7 @@ use std::io::Write;
 use std::rc::Rc;
 
 use serde::Deserialize;
+use vm_superio::serial::{NoEvents, SerialState};
 use vm_superio::{Serial, Trigger};
 
 use super::bus::{Device, DeviceAccess};
@@ -74,6 +80,8 @@ pub struct Uart16550InputToml {
 /// character timeout) and transmit holding register empty. It keeps only
 /// enabled ones.
 const IIR_PENDING: u8 = 0x06;
+/// The modem control register.
+const MCR: u8 = 4;
 
 /// The interrupt line is read from IIR, so the trigger does nothing.
 pub struct Line;
@@ -108,7 +116,7 @@ pub struct Uart16550 {
     port_base: Option<u16>,
     reg_shift: u32,
     irq: Option<u32>,
-    serial: Serial<Line, vm_superio::serial::NoEvents, Out>,
+    serial: Serial<Line, NoEvents, Out>,
     /// The input entries whose bytes have not arrived.
     input: VecDeque<Uart16550InputToml>,
     /// The bytes sent since the previous entry arrived.
@@ -132,7 +140,13 @@ impl Uart16550 {
             port_base: config.port_base,
             reg_shift: config.reg_shift,
             irq: config.irq,
-            serial: Serial::new(Line, Out { sent: sent.clone() }),
+            serial: Serial::from_state(
+                &SerialState { line_control: 0, ..SerialState::default() },
+                Line,
+                NoEvents,
+                Out { sent: sent.clone() },
+            )
+            .expect("the state is the default one but for the line control register"),
             input: config.input.iter().cloned().collect(),
             sent,
             scheduled: None,
@@ -200,6 +214,8 @@ impl Uart16550 {
         let read = match value {
             None => u64::from(self.serial.read(reg)),
             Some(value) => {
+                // The modem control register has five bits.
+                let value = if reg == MCR { value & 0x1f } else { value };
                 if let Err(error) = self.serial.write(reg, value as u8) {
                     throw_unsup_format!("16550 UART at {:#x}: {error:?}", self.base_addr);
                 }

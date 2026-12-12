@@ -1,0 +1,26 @@
+# Builds the bare-metal reference guest NAME (NAME/NAME_guest.c) and runs it on
+# QEMU (q35, TCG, user-space interrupt controllers). What the guest printed
+# goes to NAME/result-qemu-<version>.txt.
+# Usage: run.sh NAME [extra QEMU arguments]
+here=$(cd "$(dirname "$0")/.." && pwd)
+name=$1; shift
+build=${TMPDIR:-/tmp}/kmiri-qemu-reference-$name
+mkdir -p $build
+cat > $build/link.ld <<'LD'
+ENTRY(_start)
+SECTIONS {
+  . = 1M;
+  .text : { *(.multiboot) *(.text*) }
+  .rodata : { *(.rodata*) }
+  .data : { *(.data*) }
+  .bss : { *(.bss*) *(COMMON) }
+}
+LD
+gcc -m32 -ffreestanding -fno-pic -fno-pie -no-pie -fno-stack-protector -mgeneral-regs-only -nostdlib -static -O1 \
+    -I$here/common -Wl,-T,$build/link.ld -Wl,--build-id=none -o $build/guest.elf $here/$name/${name}_guest.c 2> $build/cc.log || { cat $build/cc.log; exit 1; }
+version=$(qemu-system-x86_64 --version | sed -n 's/^QEMU emulator version \([0-9.]*\).*/\1/p')
+out=$here/$name/result-qemu-$version.txt
+timeout 60 qemu-system-x86_64 -machine q35 -accel tcg -m 64 -display none -nic none -serial null \
+    -debugcon file:$out -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel $build/guest.elf "$@"
+echo "QEMU $version, exit $?: $out"
+cat $out
