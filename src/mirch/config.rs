@@ -123,6 +123,9 @@ impl PhysConfig {
             cpu_local_size,
             ..Self::default()
         };
+        if toml.kernel_code_in_linear_map() {
+            config.kernel_code_base_vaddr = config.boot_pt_linear_mapping_base_vaddr;
+        }
         if !toml.page_table_enabled() {
             // Allocation lookup uses physical addresses without page tables. Give
             // interpreter-created Rust allocations matching identity addresses too.

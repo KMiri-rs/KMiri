@@ -23,6 +23,11 @@ use super::virtio_rng::VirtioRngConfigToml;
 pub struct KMiriConfigToml {
     #[serde(default = "config_page_table")]
     page_table: bool,
+    /// Whether the kernel image lies in the linear mapping of physical memory
+    /// (its virtual address is the linear mapping base plus its physical one),
+    /// as with DragonOS, rather than at `0xffff_ffff_8000_0000`.
+    #[serde(default)]
+    kernel_code_in_linear_map: bool,
     /// The upper limit of physical memory for the kernel.
     total_mem_size: u64,
     /// The upper limit of a spawned non-main thread.
@@ -769,6 +774,10 @@ impl KMiriConfigToml {
 
     pub fn page_table_enabled(&self) -> bool {
         self.page_table
+    }
+
+    pub fn kernel_code_in_linear_map(&self) -> bool {
+        self.kernel_code_in_linear_map
     }
 
     pub fn symbol_addr(&self, symbol: &str) -> Option<u64> {
