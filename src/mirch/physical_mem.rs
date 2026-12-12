@@ -284,6 +284,13 @@ pub fn dealloc_pages<'tcx>(
         this.free_object(Pointer::new(None, Size::from_bytes(addr)), alloc_id, len)?;
     }
 
+    // So does a pool of `kern_miri_pool_born` that starts on the freed pages.
+    let pools: Vec<u64> =
+        this.machine.alloc_addresses.borrow().dyn_pools.range(start..end).map(|(&base, _)| base).collect();
+    for base in pools {
+        this.end_dyn_pool(base)?;
+    }
+
     let mut global_state = this.machine.alloc_addresses.borrow_mut();
     let physical_mem = physical_mem_mut();
 

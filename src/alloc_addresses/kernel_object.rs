@@ -31,8 +31,26 @@
 //!   (`new` is null) the old object stays. Only objects in a pool can be
 //!   reallocated.
 //!
+//! A kernel whose allocators are layered, a page allocator below an allocator
+//! of smaller objects, announces a block of the lower one as a pool of its
+//! own:
+//!
+//! - `kern_miri_pool_born(ptr, size, align)`, after the lower allocator handed
+//!   out a block: the block is a pool from now on, of `size` uninitialized
+//!   bytes. Its owner uses it through addresses, as a whole, or as the memory
+//!   of another allocator, which hands out objects from it as from a
+//!   `[[pool]]`. Pools do not overlap each other.
+//! - `kern_miri_pool_died(ptr)`, before the block goes back to the lower
+//!   allocator: the pool ends, and so does every object still in it, as if
+//!   freed. A later access to the block is a use-after-free, and a second
+//!   `kern_miri_pool_died` a double free.
+//!
 //! An address resolves to the innermost live allocation: a local variable, the
-//! object holding it, and only then the pool.
+//! object holding it, and only then the pool. An access by address that starts
+//! where an object starts but reaches past its end, and fits in the pool, is to
+//! the pool: an allocator that keeps its bookkeeping in the block it carves
+//! objects from (a slab page with a header) reaches the whole block that way
+//! while the first object is handed out.
 //!
 //! The memory of an object may hold the stack of a thread. When that memory is
 //! freed, the thread ends without running again; freeing it while the thread
@@ -53,6 +71,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// The allocation that stands for the pool holding `paddr`, made on first use.
     fn pool_alloc_at(&self, paddr: u64) -> Option<AllocId> {
         let ecx = self.eval_context_ref();
+        if let Some((_, _, id)) = ecx.dyn_pool_at(paddr) {
+            return Some(id);
+        }
         let pool = ecx.machine.kmiri_toml.as_ref()?.pool_containing(paddr as usize)?;
         let base = pool.base_addr as u64;
         if let Some(id) = ecx.machine.alloc_addresses.borrow().pool_allocs.get(&base) {
@@ -156,6 +177,135 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return Some(id);
         }
         self.pool_alloc_at(paddr)
+    }
+
+    /// The live pool of `kern_miri_pool_born` that holds `paddr`: its base,
+    /// size and allocation.
+    fn dyn_pool_at(&self, paddr: u64) -> Option<(u64, u64, AllocId)> {
+        let global_state = self.eval_context_ref().machine.alloc_addresses.borrow();
+        let (&base, &(size, id, _)) = global_state.dyn_pools.range(..=paddr).next_back()?;
+        (paddr - base < size).then_some((base, size, id))
+    }
+
+    /// The pool that an access of `size` bytes by address at `paddr` is to,
+    /// when `alloc_id`, which the address resolves to, is an object that
+    /// starts there and is smaller, and the access fits in the pool holding it.
+    fn pool_for_access_past_object(
+        &self,
+        alloc_id: AllocId,
+        paddr: u64,
+        size: u64,
+    ) -> Option<AllocId> {
+        let ecx = self.eval_context_ref();
+        let (object_size, object_id) =
+            ecx.machine.alloc_addresses.borrow().objects.get(&paddr).copied()?;
+        if object_id != alloc_id || size <= object_size {
+            return None;
+        }
+        let pool_id = ecx.pool_alloc_at(paddr)?;
+        let base = ecx.machine.alloc_addresses.borrow().base_paddr[&pool_id];
+        let pool_size = ecx.get_alloc_info(pool_id).size.bytes();
+        (paddr + size <= base + pool_size).then_some(pool_id)
+    }
+
+    /// `kern_miri_pool_born`: a lower allocator handed out `size` bytes at
+    /// `ptr`, which are a pool from now on.
+    fn kernel_pool_born(&mut self, ptr: Pointer, size: u64, align: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let addr = ptr.addr().bytes();
+        let paddr = this.object_paddr(addr)?;
+        if size == 0 {
+            throw_unsup_format!("KMiri: a pool of 0 bytes at {addr:#x}");
+        }
+        if let Some((base, len)) = this.dyn_pool_overlapping(paddr, paddr.saturating_add(size)) {
+            throw_ub_format!(
+                "the allocator handed out the block {addr:#x}..{:#x}, which overlaps the live pool at physical address {base:#x}..{:#x}",
+                addr.saturating_add(size),
+                base + len
+            );
+        }
+        this.check_new_object(addr, paddr, size, align)?;
+        let allocation = this.new_object_allocation(paddr, size, align);
+        let alloc_id = this.tcx.reserve_alloc_id();
+        let kind = MemoryKind::Machine(MiriMemoryKind::Pool);
+        let extra =
+            MiriMachine::init_allocation(this, alloc_id, kind, allocation.size(), allocation.align)
+                .unwrap();
+        this.memory.alloc_map().insert(alloc_id, (kind, allocation.with_extra(extra)));
+        {
+            let mut global_state = this.machine.alloc_addresses.borrow_mut();
+            // Not in `int_to_ptr_map`, as a `[[pool]]`.
+            global_state.base_paddr.insert(alloc_id, paddr);
+            global_state.exposed.insert(alloc_id);
+            global_state.dyn_pools.insert(paddr, (size, alloc_id, addr));
+        }
+        expose_tag(paddr as usize, alloc_id, this);
+        interp_ok(())
+    }
+
+    /// `kern_miri_pool_died`: the pool that starts at `ptr` goes back to the
+    /// lower allocator.
+    fn kernel_pool_died(&mut self, ptr: Pointer) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let addr = ptr.addr().bytes();
+        let paddr = this.object_paddr(addr)?;
+        if !this.machine.alloc_addresses.borrow().dyn_pools.contains_key(&paddr) {
+            if let Some((base, size, _)) = this.dyn_pool_at(paddr) {
+                throw_ub_format!(
+                    "freeing {addr:#x}, which is inside the pool at physical address {base:#x}..{:#x} but not at its start",
+                    base + size
+                );
+            }
+            throw_ub_format!(
+                "freeing the pool at {addr:#x}, which is not a live pool: it was already freed, or never handed out"
+            );
+        }
+        this.end_dyn_pool(paddr)
+    }
+
+    /// Ends the live pool that starts at `paddr`, and every object still in it.
+    fn end_dyn_pool(&mut self, paddr: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let (size, pool_id, addr) =
+            this.machine.alloc_addresses.borrow_mut().dyn_pools.remove(&paddr).unwrap();
+        // An object still in the pool ends with it, as if freed: a later
+        // access through it is a use-after-free, a later free a double free.
+        let ended: Vec<(u64, AllocId, u64)> = {
+            let global_state = this.machine.alloc_addresses.borrow();
+            global_state
+                .objects
+                .range(paddr..paddr + size)
+                .map(|(&base, &(len, id))| (base, id, len))
+                .collect()
+        };
+        for (base, alloc_id, len) in ended {
+            let object_addr = {
+                let mut global_state = this.machine.alloc_addresses.borrow_mut();
+                global_state.objects.remove(&base);
+                global_state.object_addrs[&alloc_id]
+            };
+            this.free_object(Pointer::new(None, Size::from_bytes(object_addr)), alloc_id, len)?;
+        }
+        this.end_threads_on_stack(addr..addr + size)?;
+        let tag = this.object_root_tag(pool_id);
+        let align = this.get_alloc_info(pool_id).align;
+        this.deallocate_ptr(
+            Pointer::new(
+                Some(Provenance::Concrete { alloc_id: pool_id, tag }),
+                Size::from_bytes(addr),
+            ),
+            Some((Size::from_bytes(size), align)),
+            MemoryKind::Machine(MiriMemoryKind::Pool),
+        )
+    }
+
+    /// A live pool of `kern_miri_pool_born` that overlaps the physical range
+    /// `start..end`: its base and size.
+    fn dyn_pool_overlapping(&self, start: u64, end: u64) -> Option<(u64, u64)> {
+        let global_state = self.eval_context_ref().machine.alloc_addresses.borrow();
+        let (&base, &(size, _, _)) =
+            global_state.dyn_pools.range(..end.max(start + 1)).next_back()?;
+        (base + size > start).then_some((base, size))
     }
 
     /// `kern_miri_object_born`: the allocator handed out `size` bytes at `ptr`.
@@ -368,7 +518,15 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let paddr_end = paddr + size;
         let pool =
             ecx.machine.kmiri_toml.as_ref().and_then(|toml| toml.pool_containing(paddr as usize));
-        if pool.is_none() && ecx.machine.is_page_table_enabled() {
+        if let Some((base, len)) = ecx.dyn_pool_overlapping(paddr, paddr_end) {
+            // In a pool of `kern_miri_pool_born`.
+            if paddr < base || paddr_end > base + len {
+                throw_ub_format!(
+                    "the allocator handed out the block {addr:#x}..{end:#x}, which is not inside the pool at physical address {base:#x}..{:#x}",
+                    base + len
+                );
+            }
+        } else if pool.is_none() && ecx.machine.is_page_table_enabled() {
             ecx.check_object_on_heap_pages(addr, end, paddr, size)?;
         } else {
             if ecx.machine.kmiri_toml.is_none() {

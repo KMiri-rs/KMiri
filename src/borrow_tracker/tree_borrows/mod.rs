@@ -273,7 +273,11 @@ trait EvalContextPrivExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         trace!("Reborrow of size {:?}", ptr_size);
         // Unlike SB, we *do* a proper retag for size 0 if can identify the allocation.
         // After all, the pointer may be lazily initialized outside this initial range.
-        let Ok((alloc_id, base_offset, parent_prov)) = ecx.ptr_try_get_alloc_id(place.ptr(), 0)
+        // kmiri: the lookup is told the size, as the deref check above was: a reference
+        // made from an address resolves by what it covers (to the pool rather than to an
+        // object that starts at the address and is smaller, `kernel_object.rs`).
+        let Ok((alloc_id, base_offset, parent_prov)) =
+            ecx.ptr_try_get_alloc_id(place.ptr(), ptr_size.bytes().try_into().unwrap())
         else {
             assert_eq!(ptr_size, Size::ZERO); // we did the deref check above, size has to be 0 here
             // This pointer doesn't come with an AllocId, so there's no

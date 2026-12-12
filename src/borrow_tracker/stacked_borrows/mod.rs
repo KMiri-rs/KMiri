@@ -755,7 +755,11 @@ trait EvalContextPrivExt<'tcx, 'ecx>: crate::MiriInterpCxExt<'tcx> {
 
         // The pointer *must* have a valid AllocId to continue, so we want to resolve this to
         // a concrete ID even for wildcard pointers.
-        let (alloc_id, base_offset, orig_tag) = ecx.ptr_get_alloc_id(place.ptr(), 0)?;
+        // kmiri: the lookup is told the size: a reference made from an address resolves by
+        // what it covers (to the pool rather than to an object that starts at the address
+        // and is smaller, `kernel_object.rs`).
+        let (alloc_id, base_offset, orig_tag) =
+            ecx.ptr_get_alloc_id(place.ptr(), size.bytes().try_into().unwrap())?;
         log_creation(ecx, Some((alloc_id, base_offset, orig_tag)))?;
 
         trace!(

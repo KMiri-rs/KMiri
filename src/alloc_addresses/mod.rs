@@ -106,6 +106,10 @@ pub struct GlobalStateInner {
     /// kmiri: the allocation of each `[[pool]]`, by base physical address,
     /// made on first use (`kernel_object.rs`).
     pub pool_allocs: FxHashMap<u64, AllocId>,
+    /// kmiri: the live pools that the kernel announced with
+    /// `kern_miri_pool_born`, by base physical address: size, allocation and
+    /// the kernel address it was handed out at (`kernel_object.rs`).
+    pub dyn_pools: std::collections::BTreeMap<u64, (u64, AllocId, u64)>,
     /// kmiri: the live objects a kernel allocator handed out, by base physical
     /// address: size and allocation (`kernel_object.rs`).
     pub objects: std::collections::BTreeMap<u64, (u64, AllocId)>,
@@ -132,6 +136,7 @@ impl VisitProvenance for GlobalStateInner {
             next_dyn_vaddr: _,
             layout_fn_vaddr: _,
             pool_allocs: _,
+            dyn_pools: _,
             objects: _,
             suspended_objects: _,
             object_addrs: _,
@@ -167,6 +172,7 @@ impl GlobalStateInner {
             next_dyn_vaddr: kernel_code_paddr_to_vaddr(mirch::total_mem_size()) as u64,
             layout_fn_vaddr: FxHashMap::default(),
             pool_allocs: FxHashMap::default(),
+            dyn_pools: Default::default(),
             objects: Default::default(),
             suspended_objects: FxHashMap::default(),
             object_addrs: FxHashMap::default(),
@@ -820,7 +826,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     Some(copy) => copy,
                     None =>
                         self.eval_context_ref()
-                            .kernel_object_or_pool_at(paddr as u64)
+                            .kernel_object_or_pool_at(addr)
                             .or_else(|| self.lazy_alloc_typed_slot_allocation(paddr)),
                 }
             }
@@ -849,7 +855,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     if let Some(copy) = self.cpu_local_copy_at(paddr) {
                         copy
                     } else if let Some(alloc_id) =
-                        self.eval_context_ref().kernel_object_or_pool_at(paddr as u64)
+                        self.eval_context_ref().kernel_object_or_pool_at(addr)
                     {
                         Some(alloc_id)
                     } else if page_table_enabled {
@@ -865,6 +871,13 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 }
             }
         }?;
+
+        // kmiri: an access that starts where an object starts and reaches past its end is
+        // to the pool that holds the object, if it fits there (`kernel_object.rs`).
+        let alloc_id = (size > 0)
+            .then(|| ecx.pool_for_access_past_object(alloc_id, paddr, size as u64))
+            .flatten()
+            .unwrap_or(alloc_id);
 
         // We only use this provenance if it has been exposed.
         if ecx.machine.alloc_addresses.borrow().exposed.contains(&alloc_id) {
@@ -1288,10 +1301,13 @@ impl<'tcx> MiriMachine<'tcx> {
         // To avoid a linear scan we first look up the address in `base_addr`, and then find it in
         // `int_to_ptr_map`.
         let paddr = *global_state.base_paddr.get(&dead_id).unwrap();
-        let Some(pos) = global_state.int_to_ptr_pos(paddr, dead_id) else {
-            panic!("paddr={paddr:#x} {dead_id:?} is not in int_to_ptr_map");
-        };
-        global_state.int_to_ptr_map.remove(pos);
+        // kmiri: a pool is not in `int_to_ptr_map` (`kernel_object.rs`).
+        if kind != MemoryKind::Machine(MiriMemoryKind::Pool) {
+            let Some(pos) = global_state.int_to_ptr_pos(paddr, dead_id) else {
+                panic!("paddr={paddr:#x} {dead_id:?} is not in int_to_ptr_map");
+            };
+            global_state.int_to_ptr_map.remove(pos);
+        }
         // We can also remove it from `exposed`, since this allocation can anyway not be returned by
         // `alloc_id_from_addr` any more.
         global_state.exposed.remove(&dead_id);
