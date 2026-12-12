@@ -18,9 +18,10 @@ else \
 fi
 endef
 
-# `vmspace-activate-irq` needs injected timer interrupts, so it and its control
-# run with that test's own kmiri.toml.
+# `vmspace-activate-irq` needs an injected timer interrupt and its control
+# injected timer interrupts, so each runs with its own kmiri.toml.
 VMSPACE_IRQ_ENV_VARS := OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/vmspace-activate-irq/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows"
+VMSPACE_IRQ_CONTROL_ENV_VARS := OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/vmspace-activate-irq-control/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows"
 
 define RUN_VMSPACE_ACTIVATE_IRQ_TEST
 log=$$(mktemp); \
@@ -38,7 +39,7 @@ fi
 endef
 
 define RUN_VMSPACE_ACTIVATE_IRQ_CONTROL_TEST
-cd $(PROJ)/tests/vmspace-activate-irq-control && $(VMSPACE_IRQ_ENV_VARS) cargo osdk miri test
+cd $(PROJ)/tests/vmspace-activate-irq-control && $(VMSPACE_IRQ_CONTROL_ENV_VARS) cargo osdk miri test
 endef
 
 # The SMP tests run with three CPUs, set in `tests/smp-ap-tasks/kmiri.toml`.
