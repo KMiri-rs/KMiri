@@ -104,6 +104,9 @@ pub struct KMiriConfigToml {
     /// The ACPI tables of the machine (`acpi.rs`).
     #[serde(default)]
     acpi: Option<AcpiConfigToml>,
+    /// A TLB for every CPU (`tlb.rs`).
+    #[serde(default)]
+    tlb: Option<super::TlbConfigToml>,
     /// VirtIO MMIO transports without a device (`virtio_mmio_empty.rs`).
     #[serde(default)]
     virtio_mmio_empty: Vec<VirtioMmioEmptyConfigToml>,
@@ -962,6 +965,10 @@ impl KMiriConfigToml {
 
     pub fn cpu_regs(&self) -> &[CpuRegToml] {
         &self.cpu_reg
+    }
+
+    pub fn tlb_enabled(&self) -> bool {
+        self.tlb.is_some()
     }
 
     pub fn virtio_mmio_empty(&self) -> &[VirtioMmioEmptyConfigToml] {

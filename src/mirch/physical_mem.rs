@@ -5,7 +5,7 @@ use rustc_abi::{Align, Size};
 use rustc_middle::mir::interpret::{CheckInAllocMsg, alloc_range};
 use rustc_middle::ty::{self, Mutability, Ty};
 
-use super::{PageFaultCause, PageTable};
+use super::{PageFaultCause, PageTable, StaleTlbUse, TlbState};
 use super::config::*;
 use crate::alloc::MiriAllocParams;
 use crate::concurrency::VClock;
@@ -297,6 +297,9 @@ pub fn dealloc_pages<'tcx>(
 
     let mut global_state = this.machine.alloc_addresses.borrow_mut();
     let physical_mem = physical_mem_mut();
+    if let Some(tlb) = &physical_mem.tlb {
+        tlb.borrow_mut().frames_freed(paddr, count);
+    }
 
     for page_index in 0..count {
         let page_paddr = paddr + page_size() * page_index;
@@ -693,7 +696,7 @@ pub fn first_page_fault(ptr: Pointer, len: usize, write: bool) -> Option<PageFau
     let mut page = start - start % page_size;
     while page < end {
         let vaddr = page.max(start);
-        match page_table.translate(vaddr, write) {
+        match cpu_translate(page_table, vaddr, write) {
             Ok(_) => {}
             Err(PageFaultCause::NotPresent)
                 if super::try_kernel_code_vaddr_to_paddr(vaddr)
@@ -862,6 +865,75 @@ pub fn set_page_table(page_table: PageTable) {
     mem.page_tables.insert(mem.cpu, page_table);
 }
 
+/// Gives every CPU a TLB (`[tlb]` in the KMiri config, see `tlb.rs`).
+pub fn enable_tlb() {
+    physical_mem_mut().tlb = Some(std::cell::RefCell::new(TlbState::default()));
+}
+
+/// `page_table.page_walk(vaddr)` as the CPU that executes does it: through its
+/// TLB, if the CPUs have one.
+pub fn cpu_page_walk(page_table: &PageTable, vaddr: usize) -> Option<usize> {
+    let walked = page_table.page_walk(vaddr);
+    let mem = physical_mem();
+    match &mem.tlb {
+        Some(tlb) => tlb.borrow_mut().translate(mem.cpu, page_table, vaddr, false, walked),
+        None => walked,
+    }
+}
+
+/// `page_table.translate(vaddr, write)` as the CPU that executes does it:
+/// through its TLB, if the CPUs have one.
+fn cpu_translate(
+    page_table: &PageTable,
+    vaddr: usize,
+    write: bool,
+) -> Result<usize, PageFaultCause> {
+    let walked = page_table.translate(vaddr, write);
+    let mem = physical_mem();
+    let Some(tlb) = &mem.tlb else { return walked };
+    match tlb.borrow_mut().translate(mem.cpu, page_table, vaddr, write, walked.ok()) {
+        Some(paddr) => Ok(paddr),
+        None => walked,
+    }
+}
+
+/// Drops what the TLB of the CPU that executes holds for the page at `vaddr`.
+pub fn tlb_flush_addr(vaddr: usize) {
+    let mem = physical_mem();
+    if let Some(tlb) = &mem.tlb {
+        tlb.borrow_mut().flush_addr(mem.cpu, vaddr);
+    }
+}
+
+/// Drops what the TLB of the CPU that executes holds; the entries of global
+/// pages only with `global`.
+pub fn tlb_flush_all(global: bool) {
+    let mem = physical_mem();
+    if let Some(tlb) = &mem.tlb {
+        tlb.borrow_mut().flush_all(mem.cpu, global);
+    }
+}
+
+/// Reports an access through a stale TLB entry, if one happened since the last
+/// call (see `tlb.rs`): Undefined Behavior if the frame it reached was freed
+/// after the CPU cached the entry, else a warning.
+pub fn check_stale_tlb_use<'tcx>(machine: &MiriMachine<'tcx>) -> InterpResult<'tcx> {
+    let Some(tlb) = &physical_mem().tlb else { return interp_ok(()) };
+    let Some(stale) = tlb.borrow_mut().take_stale() else { return interp_ok(()) };
+    let StaleTlbUse { cpu, vaddr, paddr, now, frame_freed } = stale;
+    if frame_freed {
+        let now = match now {
+            Some(now) => format!("maps the address to {now:#x}"),
+            None => "does not map the address".to_string(),
+        };
+        throw_ub_format!(
+            "access through a stale TLB entry: CPU {cpu} translates {vaddr:#x} to {paddr:#x}, in a frame that was freed after the CPU cached the translation; its page table now {now}"
+        );
+    }
+    machine.emit_diagnostic(NonHaltingDiagnostic::StaleTlbEntry { cpu, vaddr, paddr, now });
+    interp_ok(())
+}
+
 /// Makes `cpu` the CPU that executes: its page table translates the accesses
 /// from now on.
 pub fn set_executing_cpu(cpu: usize) {
@@ -885,7 +957,7 @@ where
     F: FnOnce() -> usize,
 {
     if let Some(page_table) = physical_mem().page_table() {
-        page_table.page_walk(vaddr)
+        cpu_page_walk(page_table, vaddr)
     } else {
         Some(func())
     }
@@ -917,6 +989,8 @@ pub struct PhysicalMemory {
     page_tables: BTreeMap<usize, PageTable>,
     /// The CPU that executes.
     cpu: usize,
+    /// The TLBs of the CPUs, if they have one (`enable_tlb`).
+    tlb: Option<std::cell::RefCell<TlbState>>,
     /// For each physical address of untyped memory that an atomic access
     /// (`kernel_atomic_u32`) has written, the clock its writers released, so
     /// that later atomic accesses there synchronize with them as on hardware.
@@ -933,6 +1007,7 @@ impl PhysicalMemory {
             free_slab_slots: BTreeSet::new(),
             page_tables: BTreeMap::new(),
             cpu: 0,
+            tlb: None,
             untyped_atomic_clocks: BTreeMap::new(),
         }
     }
@@ -980,6 +1055,7 @@ impl PhysicalMemory {
             free_slab_slots: BTreeSet::new(),
             page_tables: BTreeMap::new(),
             cpu: 0,
+            tlb: None,
             untyped_atomic_clocks: BTreeMap::new(),
         }
     }
@@ -1224,5 +1300,5 @@ pub fn kernel_atomic_u32<'tcx>(
 /// maps to through the current page table, if it maps to one.
 pub fn outside_ram_paddr(vaddr: usize) -> Option<usize> {
     let page_table = physical_mem().page_table()?;
-    page_table.page_walk(vaddr).filter(|&paddr| !is_ram_paddr(paddr))
+    cpu_page_walk(page_table, vaddr).filter(|&paddr| !is_ram_paddr(paddr))
 }

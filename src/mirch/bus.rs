@@ -378,7 +378,7 @@ pub fn device_port_access<'tcx>(
 /// current page table if there is one, else `addr` itself.
 fn device_paddr(addr: u64) -> Option<u64> {
     match physical_mem().page_table() {
-        Some(page_table) => page_table.page_walk(addr as usize).map(|paddr| paddr as u64),
+        Some(page_table) => super::cpu_page_walk(page_table, addr as usize).map(|paddr| paddr as u64),
         None => Some(addr),
     }
 }

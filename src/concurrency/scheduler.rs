@@ -514,7 +514,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         ecx.machine.pt_checker = None;
                     }
 
-                    ecx.step_current_thread()?;
+                    let step = ecx.step_current_thread();
+                    // An access through a stale TLB entry is reported before an
+                    // error that followed from it.
+                    if let Err(err) = mirch::check_stale_tlb_use(&ecx.machine).report_err() {
+                        step.discard_err();
+                        return Err(err).into();
+                    }
+                    step?;
                     if let Some(handle) = &ecx.machine.debugger {
                         let stack = ecx.active_thread_stack();
                         if !stack.is_empty() {

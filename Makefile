@@ -387,7 +387,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    smp-ap-tasks smp-ap-task-returns smp-data-race \
                    smp-ipi-call smp-tlb-shootdown smp-halt-idle smp-vmspace-per-cpu \
                    cpu-local-large-section \
-                   frame-atomic-fallible frame-atomic-uninit \
+                   frame-atomic-fallible frame-atomic-uninit dma-kva-reuse \
                    segment-wrapped-size \
                    ram-size-small \
                    mmio-floating-bus \
