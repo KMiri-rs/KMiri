@@ -1,0 +1,6 @@
+total_mem_size = 0x08000000
+
+# A user program that makes one system call and never exits.
+[[user.step]]
+nr = 39
+expect = "7"

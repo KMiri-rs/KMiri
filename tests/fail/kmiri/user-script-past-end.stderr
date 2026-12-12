@@ -1,0 +1,14 @@
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: returned 7
+error: unsupported operation: the kernel returned to user mode after the last step of the user script, which must end with the program's exit
+  --> tests/fail/kmiri/user-script-past-end.rs:LL:CC
+   |
+LL |         kern_miri_user_step(7, &mut out);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

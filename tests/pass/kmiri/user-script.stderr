@@ -1,0 +1,16 @@
+[kmiri user] step 0: syscall ID(0x0, $HEX, 0x3)
+[kmiri user] step 0: returned 1073741824
+[kmiri user] step 1: page fault at $HEX (write, not present)
+[kmiri user] step 1: page fault at $HEX (write, present)
+[kmiri user] step 1: wrote 5 bytes at $HEX
+[kmiri user] step 2: syscall ID(0x1, $HEX, 0x5)
+[kmiri user] step 2: returned 5
+[kmiri user] step 3: syscall ID(0x0, $HEX, 0x3)
+[kmiri user] step 3: returned 3
+[kmiri user] step 4: checked 3 bytes at $HEX
+[kmiri user] step 5: wrote 4 bytes at $HEX
+[kmiri user] step 6: syscall ID(0x1, $HEX, 0x4)
+[kmiri user] step 6: returned 4
+[kmiri user] step 7: syscall ID(0x7, $HEX, 0x5)
+[kmiri user] step 7: returned -9
+[kmiri user] step 8: syscall ID(0x0)

@@ -463,7 +463,7 @@ pub fn physical_copy<'tcx>(
 /// Returns the physical address of the `len` bytes at `vaddr`, after checking
 /// that they lie on an untyped page and overlap no interpreter allocation.
 /// `len` does not cross a page boundary.
-fn untyped_paddr<'tcx>(
+pub fn untyped_paddr<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
     vaddr: usize,
     len: usize,

@@ -878,6 +878,8 @@ pub struct MiriMachine<'tcx> {
     /// The ranges of reserved memory that `kern_miri_initrd` and
     /// `kern_miri_cmdline` filled, as `(base, size)`.
     pub(crate) boot_blobs: RefCell<Vec<(u64, u64)>>,
+    /// The position in the `[[user.step]]` script (`shims/kmiri_user.rs`).
+    pub(crate) user_script: RefCell<crate::shims::kmiri_user::UserScript>,
     /// The CPU registers that have been written (`mirch/cpu_regs.rs`), by
     /// CPU, kind and index.
     pub(crate) cpu_regs: RefCell<FxHashMap<(usize, mirch::CpuRegKind, u32), u64>>,
@@ -1392,6 +1394,7 @@ impl<'tcx> MiriMachine<'tcx> {
             initrd_base: std::cell::Cell::new(None),
             cmdline_base: std::cell::Cell::new(None),
             boot_blobs: Default::default(),
+            user_script: Default::default(),
             cpu_regs: Default::default(),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,

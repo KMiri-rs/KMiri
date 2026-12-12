@@ -1,0 +1,12 @@
+error: unsupported operation: the kernel entered user mode, but the KMiri config has no `[[user.step]]` script
+  --> tests/fail/kmiri/user-script-absent.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(0, &mut out) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
