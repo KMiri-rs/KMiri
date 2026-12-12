@@ -2482,7 +2482,31 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             && (final_paddr >= mirch::kernel_static_start_addr() as u64)
             && alloc_size_usize > 0
         {
+            // A thread may already run on a stack inside this static (a boot stack
+            // declared as a `static`): its live locals lie in the same physical memory
+            // and were written after the static's initial image. Keep their bytes.
+            let saved: Vec<(usize, Vec<u8>)> = ecx
+                .machine
+                .threads
+                .live_stack_allocs_in(_original_addr.._original_addr + alloc_size_usize as u64)
+                .into_iter()
+                .filter_map(|local| {
+                    let paddr = *ecx.machine.alloc_addresses.borrow().base_paddr.get(&local)?;
+                    let size = ecx.get_alloc_info(local).size.bytes_usize();
+                    // SAFETY: the local lies in the static, which lies in physical memory.
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(mirch::paddr_to_mem(paddr as usize), size)
+                    };
+                    Some((paddr as usize, bytes.to_vec()))
+                })
+                .collect();
             let mut new_allocation = place_allocation_at(ecx, final_paddr as usize, &origin_alloc);
+            for (paddr, bytes) in saved {
+                // SAFETY: as above.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), mirch::paddr_to_mem(paddr), bytes.len())
+                };
+            }
 
             // The allocation in the pseudo physical memory is created writable. Keep the
             // mutability of the static: a `static` without interior mutability is read-only,
