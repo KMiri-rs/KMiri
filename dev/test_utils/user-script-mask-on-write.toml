@@ -1,0 +1,7 @@
+total_mem_size = 0x08000000
+
+# A mask on a write: only a check compares.
+[[user.step]]
+write = "0x1000"
+hex = "00"
+mask = "ff"

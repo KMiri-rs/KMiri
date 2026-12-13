@@ -40,6 +40,21 @@ nr = 1
 args = ["7", "$buf", "5"]
 expect = "-9"
 
+# Bytes that are no text, as a structure the kernel fills in: written in hex,
+# and checked under a mask (only the file type bits of a mode, and one byte).
+[[user.step]]
+write = "$buf+0x200010"
+hex = "ed 41 00 00 ff"
+
+[[user.step]]
+check = "$buf+0x200010"
+hex = "00 40 00 00 ff"
+mask = "00 f0 00 00 ff"
+
+[[user.step]]
+check = "$buf+0x200010"
+hex = "ed410000ff"
+
 [[user.step]]
 nr = 60
 args = ["0"]
