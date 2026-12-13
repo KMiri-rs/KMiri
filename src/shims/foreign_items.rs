@@ -8,7 +8,7 @@ use rustc_abi::{Align, CanonAbi, ExternAbi, Size};
 use rustc_ast::expand::allocator::NO_ALLOC_SHIM_IS_UNSTABLE;
 use rustc_attr_ir::Linkage;
 use rustc_data_structures::either::Either;
-use rustc_hir::def::DefKind;
+use rustc_hir::def::{DefKind, Namespace};
 use rustc_hir::def_id::CrateNum;
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use rustc_middle::mir::interpret::AllocInit;
@@ -43,6 +43,55 @@ impl DynSym {
 
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
 pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
+    /// KMiri: the CPUID of the current CPU for `leaf` and `subleaf` (`mirch/cpuid.rs`),
+    /// as EAX, EBX, ECX and EDX.
+    fn kmiri_cpuid_values(&self, leaf: u32, subleaf: u32) -> [u32; 4] {
+        let this = self.eval_context_ref();
+        let config = this.machine.kmiri_toml.as_ref().map(|toml| toml.cpuid().clone());
+        mirch::cpuid(leaf, subleaf, this.machine.threads.active_cpu, &config.unwrap_or_default())
+    }
+
+    /// KMiri: whether `instance` is `core::arch::x86_64::__cpuid_count`. Its body is the
+    /// `cpuid` instruction in inline asm, which cannot run here. Kernels reach it directly or
+    /// through crates such as `raw-cpuid`.
+    fn is_kmiri_cpuid_count(&mut self, instance: ty::Instance<'tcx>) -> bool {
+        let this = self.eval_context_mut();
+        let tcx = this.tcx.tcx;
+        let def_id = *this.machine.kmiri_cpuid_count.get_or_insert_with(|| {
+            crate::helpers::try_resolve_did(
+                tcx,
+                &["core", "arch", "x86_64", "__cpuid_count"],
+                Some(Namespace::ValueNS),
+            )
+        });
+        def_id == Some(instance.def_id())
+    }
+
+    /// KMiri: `core::arch::x86_64::__cpuid_count(leaf, sub_leaf) -> CpuidResult`, answered
+    /// from KMiri's CPUID table like `kern_miri_cpuid`. `__cpuid(leaf)` calls it with
+    /// `sub_leaf` 0.
+    fn kmiri_cpuid_count(
+        &mut self,
+        abi: &FnAbi<'tcx, Ty<'tcx>>,
+        args: &[OpTy<'tcx>],
+        dest: &PlaceTy<'tcx>,
+    ) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let [leaf, subleaf] = this.check_shim_sig_lenient(
+            abi,
+            CanonAbi::Rust,
+            Symbol::intern("__cpuid_count"),
+            args,
+        )?;
+        let leaf = this.read_scalar(leaf)?.to_u32()?;
+        let subleaf = this.read_scalar(subleaf)?.to_u32()?;
+        let [eax, ebx, ecx, edx] = this.kmiri_cpuid_values(leaf, subleaf);
+        this.write_int_fields_named(
+            &[("eax", eax.into()), ("ebx", ebx.into()), ("ecx", ecx.into()), ("edx", edx.into())],
+            dest,
+        )
+    }
+
     /// Emulates calling a foreign item, failing if the item is not supported.
     /// This function will handle `goto_block` if needed.
     /// Returns Ok(None) if the foreign item was completely handled
@@ -1312,13 +1361,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let leaf = ecx.read_scalar(leaf)?.to_u32()?;
                 let subleaf = ecx.read_scalar(subleaf)?.to_u32()?;
                 let regs = ecx.read_pointer(regs)?;
-                let config = ecx.machine.kmiri_toml.as_ref().map(|toml| toml.cpuid().clone());
-                let values = mirch::cpuid(
-                    leaf,
-                    subleaf,
-                    ecx.machine.threads.active_cpu,
-                    &config.unwrap_or_default(),
-                );
+                let values = ecx.kmiri_cpuid_values(leaf, subleaf);
                 for (i, value) in values.into_iter().enumerate() {
                     let reg = regs.wrapping_offset(Size::from_bytes(4 * i as u64), ecx);
                     let reg = ecx.ptr_to_mplace(reg, ecx.machine.layouts.u32);
