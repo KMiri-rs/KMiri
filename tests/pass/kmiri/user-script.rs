@@ -11,6 +11,11 @@
 //! that is read-only. They reach a frame that is raw memory, and also one
 //! that a kernel allocator announced (`kern_miri_pool_born`).
 //!
+//! The bytes of a write or a check are text, or hex digits for bytes that are
+//! no text; a check can compare under a mask. A value, such as an earlier
+//! result, can be written as bytes, and bytes can be read back as a value.
+//! An `expect` can bound a result instead of naming it.
+//!
 //! The kernel here maps the buffer lazily, first read-only and on the next
 //! fault writable, and has two system calls that use the user's buffer.
 

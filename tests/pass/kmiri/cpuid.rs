@@ -27,5 +27,5 @@ fn main() {
 
     assert_eq!(cpuid(0x4000_0000), [0; 4], "no hypervisor leaves");
     assert_eq!(cpuid(0x8000_0000)[0], 0x8000_0001);
-    assert_eq!(cpuid(0x8000_0001)[3], 1 << 29, "long mode");
+    assert_eq!(cpuid(0x8000_0001)[3], 1 << 20 | 1 << 29, "NX and long mode");
 }

@@ -350,6 +350,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn kernel_pool_born(&mut self, ptr: Pointer, size: u64, align: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
+        this.no_object_in_vmap(addr)?;
         let paddr = this.object_paddr(addr)?;
         if size == 0 {
             throw_unsup_format!("KMiri: a pool of 0 bytes at {addr:#x}");
@@ -458,6 +459,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// allocation of the block ends with the last of them.
     fn end_dyn_pool(&mut self, paddr: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
+        let size = this.machine.alloc_addresses.borrow().dyn_pools[&paddr].0;
+        if let Some((frame, vmap)) =
+            this.machine.alloc_addresses.borrow().vmap_frame_in(paddr, paddr + size)
+        {
+            throw_ub_format!(
+                "the frame at physical address {frame:#x} goes back to the page allocator while the vmap object at {vmap:#x} maps it"
+            );
+        }
         let (size, pool_id, addr) =
             this.machine.alloc_addresses.borrow_mut().dyn_pools.remove(&paddr).unwrap();
         // An object still in the pool ends with it, as if freed: a later
@@ -524,6 +533,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     ) -> InterpResult<'tcx, Pointer> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
+        this.no_object_in_vmap(addr)?;
         let paddr = this.object_paddr(addr)?;
         this.end_free_slot(addr, paddr)?;
         this.check_new_object(addr, paddr, size, align)?;
@@ -866,6 +876,18 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         let tag = this.object_root_tag(alloc_id);
         Pointer::new(Some(Provenance::Concrete { alloc_id, tag }), Size::from_bytes(addr))
+    }
+
+    /// Objects of an allocator inside a vmap object (`vmap.rs`) are not
+    /// supported yet.
+    fn no_object_in_vmap(&self, addr: u64) -> InterpResult<'tcx> {
+        if let Some(id) = self.eval_context_ref().machine.alloc_addresses.borrow().vmap_at(addr) {
+            let base = self.eval_context_ref().machine.alloc_addresses.borrow().vmap_objects[&id].addr;
+            throw_unsup_format!(
+                "KMiri: an object of an allocator at {addr:#x}, inside the vmap object at {base:#x}, is not supported yet"
+            );
+        }
+        interp_ok(())
     }
 
     /// The root tag of `alloc_id`.

@@ -122,12 +122,81 @@ pub fn paddr_to_mem(paddr: usize) -> *mut u8 {
     unsafe { physical_mem().mem.add(paddr) }
 }
 
-/// Checks whether a pointer points to the simulated physical memory.
+/// Checks whether a pointer points to the simulated physical memory, or to a
+/// second mapping of some of its frames (`map_frames`).
 pub fn is_in_physical_mem(ptr: *const ()) -> bool {
     let physical_mem = physical_mem();
     #[allow(clippy::as_conversions)]
-    (physical_mem.mem as usize..physical_mem.mem as usize + total_mem_size())
-        .contains(&(ptr as usize))
+    let addr = ptr as usize;
+    (physical_mem.mem as usize..physical_mem.mem as usize + total_mem_size()).contains(&addr)
+        || FRAME_MAPPINGS.lock().unwrap().iter().any(|&(base, len)| (base..base + len).contains(&addr))
+}
+
+/// The host ranges of `map_frames`: start and length.
+static FRAME_MAPPINGS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Maps the frames at the physical addresses `frames` once more on the host,
+/// one after the other, and returns where: the bytes there are the bytes of
+/// the frames, as through two virtual mappings of the same frames. `None` if
+/// the host cannot: the physical memory is no shared file, or a host page is
+/// not a page of the machine.
+pub fn map_frames(frames: &[u64]) -> Option<*mut u8> {
+    let fd = physical_mem().mem_fd;
+    let page = page_size();
+    if fd < 0 || frames.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    // SAFETY: a fresh reservation, whose pages are replaced one by one by
+    // mappings of the physical memory file; every failure is checked.
+    unsafe {
+        if libc::sysconf(libc::_SC_PAGESIZE) != page as libc::c_long {
+            return None;
+        }
+        let len = frames.len() * page;
+        let base = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+        );
+        if base == libc::MAP_FAILED {
+            return None;
+        }
+        for (i, &frame) in frames.iter().enumerate() {
+            let at = libc::mmap(
+                base.cast::<u8>().add(i * page).cast(),
+                page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                fd,
+                frame as libc::off_t,
+            );
+            if at == libc::MAP_FAILED {
+                libc::munmap(base, len);
+                return None;
+            }
+        }
+        FRAME_MAPPINGS.lock().unwrap().push((base as usize, len));
+        return Some(base.cast());
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Undoes `map_frames` for the `pages` frames mapped at `base`.
+///
+/// # Safety
+/// Nothing uses the bytes at `base` any more.
+pub unsafe fn unmap_frames(base: *mut u8, pages: usize) {
+    let len = pages * page_size();
+    FRAME_MAPPINGS.lock().unwrap().retain(|&(b, _)| b != base as usize);
+    #[cfg(unix)]
+    unsafe {
+        libc::munmap(base.cast(), len);
+    }
 }
 
 pub fn is_in_cpu_local_section(paddr: usize) -> bool {
@@ -195,8 +264,10 @@ pub fn free_kernel_allocations(ecx: &mut MiriInterpCx<'_>, v_kernel_mem: Vec<Ker
         let KernelMem { alloc_id, size, align, buffer_ptr, .. } = kernel_mem;
         let buffer_ptr = *buffer_ptr as usize;
         // The register window of a device is not physical memory
-        // (`device_window_allocation`).
-        let device = ecx.machine.alloc_addresses.borrow().device_allocs.contains(alloc_id);
+        // (`device_window_allocation`), and a vmap object lies in a second
+        // mapping of its frames (`vmap.rs`).
+        let device = ecx.machine.alloc_addresses.borrow().device_allocs.contains(alloc_id)
+            || ecx.machine.alloc_addresses.borrow().vmap_objects.contains_key(alloc_id);
         if !device
             && !(physical_buffer_start <= buffer_ptr
                 && buffer_ptr + kernel_mem.size as usize <= physical_buffer_end)
