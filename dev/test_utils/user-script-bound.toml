@@ -1,0 +1,6 @@
+total_mem_size = 0x08000000
+
+# A user program whose one system call must return a valid file descriptor.
+[[user.step]]
+nr = 2
+expect = ">= 0"

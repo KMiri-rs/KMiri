@@ -1,0 +1,6 @@
+total_mem_size = 0x08000000
+
+# A load whose value no later step can refer to.
+[[user.step]]
+load = "0x1000"
+size = 4

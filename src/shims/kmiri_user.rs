@@ -22,7 +22,9 @@
 //! - `nr = N, args = [...]`: a system call. An argument is an integer
 //!   (decimal, `0x`, `0o`, maybe negative) or `$name`, `$name+off`,
 //!   `$name-off`: the return value of the earlier step called `name`.
-//!   `expect`, in the same syntax, checks the return value.
+//!   `expect`, in the same syntax, checks the return value; it may start
+//!   with `>=`, `>`, `<=`, `<` or `!=` (signed) for a test that only bounds
+//!   the result (a file descriptor is `>= 0`).
 //! - `write = "<addr>", data = "<bytes>"`: the program writes `data` to its
 //!   memory.
 //! - `check = "<addr>", data = "<bytes>"`: the program reads its memory and
@@ -31,7 +33,13 @@
 //!   The bytes of a `write` or `check` are the text `data`, or
 //!   `hex = "<hex digits>"` for bytes that are no text (a structure). A
 //!   `check` can have `mask = "<hex digits>"`, as long as the bytes: only the
-//!   bits set in it are compared (the file type bits of a mode).
+//!   bits set in it are compared (the file type bits of a mode). Or they are
+//!   `value = "<integer or $name>"` with `size = 1, 2, 4 or 8`: a value in
+//!   little endian, such as a pid the program puts into a structure.
+//! - `load = "<addr>", size = N, name = "<name>"`: the program reads an
+//!   integer of N bytes (little endian, zero-extended) from its memory and
+//!   later steps use it as `$name`: a file descriptor that `pipe` wrote to
+//!   memory. An `expect` checks it as it checks a return value.
 //! - `run = "<nanoseconds>"`: the program computes for that long: the
 //!   machine's time moves on by it. Without such a step the program takes no
 //!   time, and a timer never fires while the CPU is in user mode.
@@ -111,6 +119,45 @@ fn eval(expr: &str, values: &BTreeMap<String, u64>) -> Result<u64, String> {
     Ok(base.wrapping_add(off as u64))
 }
 
+/// `expect`: an optional comparison, then a value.
+fn eval_expect(expr: &str, values: &BTreeMap<String, u64>) -> Result<(&'static str, u64), String> {
+    let expr = expr.trim();
+    for op in [">=", "<=", "!=", "==", ">", "<"] {
+        if let Some(rest) = expr.strip_prefix(op) {
+            return Ok((op, eval(rest, values)?));
+        }
+    }
+    Ok(("==", eval(expr, values)?))
+}
+
+/// Whether `got` passes `expect`.
+fn expect_holds<'tcx>(
+    expect: &str,
+    got: u64,
+    values: &BTreeMap<String, u64>,
+) -> InterpResult<'tcx, Result<(), String>> {
+    let (op, want) = match eval_expect(expect, values) {
+        Ok(v) => v,
+        Err(err) => throw_unsup_format!("{err}"),
+    };
+    let (g, w) = (got as i64, want as i64);
+    let ok = match op {
+        "==" => g == w,
+        "!=" => g != w,
+        ">=" => g >= w,
+        "<=" => g <= w,
+        ">" => g > w,
+        _ => g < w,
+    };
+    interp_ok(if ok {
+        Ok(())
+    } else if op == "==" {
+        Err(format!("{w}"))
+    } else {
+        Err(format!("{op} {w}"))
+    })
+}
+
 fn eval_step<'tcx>(expr: &str, values: &BTreeMap<String, u64>) -> InterpResult<'tcx, u64> {
     match eval(expr, values) {
         Ok(value) => interp_ok(value),
@@ -139,13 +186,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     st.values.insert(name.clone(), prev_ret);
                 }
                 if let Some(expect) = &step.expect {
-                    let want = eval_step(expect, &st.values)?;
-                    if want != prev_ret {
+                    if let Err(want) = expect_holds(expect, prev_ret, &st.values)? {
                         throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script step {i}: system call {} returned {}, expected {}",
+                            "user script step {i}: system call {} returned {}, expected {want}",
                             step.nr.unwrap_or(0),
                             prev_ret as i64,
-                            want as i64
                         )));
                     }
                 }
@@ -161,9 +206,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 );
             };
             if let Some(run) = &step.run {
-                if step.nr.is_some() || step.write.is_some() || step.check.is_some() {
+                if step.nr.is_some() || step.write.is_some() || step.check.is_some() || step.load.is_some() {
                     throw_unsup_format!(
-                        "user script step {i}: a step has exactly one of `nr`, `write`, `check` and `run`"
+                        "user script step {i}: a step has exactly one of `nr`, `write`, `check`, `load` and `run`"
                     );
                 }
                 let nanos = eval_step(run, &st.values)?;
@@ -178,9 +223,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 return interp_ok(UserEvent::Ran);
             }
             if let Some(nr) = step.nr {
-                if step.args.len() > 6 || step.write.is_some() || step.check.is_some() {
+                if step.args.len() > 6 || step.write.is_some() || step.check.is_some() || step.load.is_some() {
                     throw_unsup_format!(
-                        "user script step {i}: a system call has at most 6 arguments and no `write` or `check`"
+                        "user script step {i}: a system call has at most 6 arguments and no `write`, `check` or `load`"
                     );
                 }
                 let mut regs = [0u64; 7];
@@ -197,13 +242,34 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 *this.machine.user_script.borrow_mut() = st;
                 return interp_ok(UserEvent::Syscall(regs));
             }
-            let (addr, write) = match (&step.write, &step.check) {
-                (Some(addr), None) => (addr, true),
-                (None, Some(addr)) => (addr, false),
+            let (addr, write, load) = match (&step.write, &step.check, &step.load) {
+                (Some(addr), None, None) => (addr, true, false),
+                (None, Some(addr), None) => (addr, false, false),
+                (None, None, Some(addr)) => (addr, false, true),
                 _ => throw_unsup_format!(
-                    "user script step {i}: a step has exactly one of `nr`, `write`, `check` and `run`"
+                    "user script step {i}: a step has exactly one of `nr`, `write`, `check`, `load` and `run`"
                 ),
             };
+            let size = match step.size {
+                None => None,
+                Some(n @ (1 | 2 | 4 | 8)) => Some(n as usize),
+                Some(n) => throw_unsup_format!("user script step {i}: `size` is 1, 2, 4 or 8, not {n}"),
+            };
+            if load && (step.data.is_some() || step.hex.is_some() || step.value.is_some() || step.mask.is_some() || size.is_none() || step.name.is_none()) {
+                throw_unsup_format!(
+                    "user script step {i}: a `load` has a `size` and a `name`, and no bytes of its own"
+                );
+            }
+            if !load && (step.value.is_some() != size.is_some()) {
+                throw_unsup_format!(
+                    "user script step {i}: `value` and `size` go together"
+                );
+            }
+            if !load && (step.name.is_some() || step.expect.is_some()) {
+                throw_unsup_format!(
+                    "user script step {i}: `name` and `expect` belong to a system call or a `load`"
+                );
+            }
             let addr = eval_step(addr, &st.values)?;
             let unhex = |what: &str, digits: &str| -> Result<Vec<u8>, String> {
                 let digits: Vec<u8> = digits.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
@@ -218,6 +284,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     .collect())
             };
             let data: Vec<u8> = match (&step.data, &step.hex) {
+                _ if load => vec![0; size.unwrap()],
+                (None, None) if step.value.is_some() => {
+                    let value = eval_step(step.value.as_ref().unwrap(), &st.values)?;
+                    value.to_le_bytes()[..size.unwrap()].to_vec()
+                }
+                _ if step.value.is_some() => throw_unsup_format!(
+                    "user script step {i}: the bytes are one of `data`, `hex` and `value`"
+                ),
                 (Some(_), Some(_)) => throw_unsup_format!(
                     "user script step {i}: the bytes are either `data` or `hex`, not both"
                 ),
@@ -277,6 +351,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 chunks.push((done as usize, at, n as usize));
                 done += n;
             }
+            let mut loaded = Vec::new();
             for (off, at, n) in chunks {
                 if write {
                     match at {
@@ -294,6 +369,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         UserBytes::Physical(paddr) =>
                             unsafe { std::slice::from_raw_parts(mirch::paddr_to_mem(paddr), n) }.to_vec(),
                     };
+                    if load {
+                        loaded.extend_from_slice(&got);
+                        continue;
+                    }
                     let want = &data[off..off + n];
                     let same = match &mask {
                         None => got == want,
@@ -301,7 +380,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     };
                     if !same {
                         let show = |bytes: &[u8]| {
-                            if step.hex.is_some() {
+                            if step.hex.is_some() || step.value.is_some() {
                                 bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
                             } else {
                                 format!("{:?}", String::from_utf8_lossy(bytes))
@@ -316,6 +395,23 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         )));
                     }
                 }
+            }
+            if load {
+                let mut bytes = [0u8; 8];
+                bytes[..loaded.len()].copy_from_slice(&loaded);
+                let value = u64::from_le_bytes(bytes);
+                eprintln!("[kmiri user] step {i}: loaded {} from {} bytes at {addr:#x}", value as i64, loaded.len());
+                if let Some(expect) = &step.expect {
+                    if let Err(want) = expect_holds(expect, value, &st.values)? {
+                        throw_machine_stop!(TerminationInfo::Abort(format!(
+                            "user script step {i}: memory at {addr:#x} holds {}, expected {want}",
+                            value as i64,
+                        )));
+                    }
+                }
+                st.values.insert(step.name.clone().unwrap(), value);
+                st.next = i + 1;
+                continue;
             }
             eprintln!(
                 "[kmiri user] step {i}: {} {} bytes at {addr:#x}",

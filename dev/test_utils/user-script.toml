@@ -55,6 +55,44 @@ mask = "00 f0 00 00 ff"
 check = "$buf+0x200010"
 hex = "ed410000ff"
 
+# A result put into memory, read back as a value, and bounds on results.
+[[user.step]]
+write = "$buf+0x200020"
+value = "$buf+1"
+size = 8
+
+[[user.step]]
+load = "$buf+0x200020"
+size = 8
+name = "p"
+expect = "$buf+1"
+
+[[user.step]]
+load = "$buf+0x200020"
+size = 1
+name = "low"
+expect = "< 2"
+
+[[user.step]]
+check = "$buf+0x200020"
+value = "$p"
+size = 4
+
+[[user.step]]
+nr = 1
+args = ["7", "$p", "5"]
+expect = "< 0"
+
+[[user.step]]
+nr = 1
+args = ["7", "$low", "5"]
+expect = "!= 0"
+
+[[user.step]]
+nr = 0
+args = ["0", "$p+15", "3"]
+expect = ">= 3"
+
 [[user.step]]
 nr = 60
 args = ["0"]

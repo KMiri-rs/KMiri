@@ -16,4 +16,14 @@
 [kmiri user] step 8: wrote 5 bytes at $HEX
 [kmiri user] step 9: checked 5 bytes at $HEX
 [kmiri user] step 10: checked 5 bytes at $HEX
-[kmiri user] step 11: syscall ID(0x0)
+[kmiri user] step 11: wrote 8 bytes at $HEX
+[kmiri user] step 12: loaded 1073741825 from 8 bytes at $HEX
+[kmiri user] step 13: loaded 1 from 1 bytes at $HEX
+[kmiri user] step 14: checked 4 bytes at $HEX
+[kmiri user] step 15: syscall ID(0x7, $HEX, 0x5)
+[kmiri user] step 15: returned -9
+[kmiri user] step 16: syscall ID(0x7, 0x1, 0x5)
+[kmiri user] step 16: returned -9
+[kmiri user] step 17: syscall ID(0x0, $HEX, 0x3)
+[kmiri user] step 17: returned 3
+[kmiri user] step 18: syscall ID(0x0)
