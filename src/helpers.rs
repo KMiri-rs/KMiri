@@ -22,7 +22,7 @@ use crate::*;
 /// Gets an instance for a path.
 ///
 /// A `None` namespace indicates we are looking for a module.
-fn try_resolve_did(tcx: TyCtxt<'_>, path: &[&str], namespace: Option<Namespace>) -> Option<DefId> {
+pub fn try_resolve_did(tcx: TyCtxt<'_>, path: &[&str], namespace: Option<Namespace>) -> Option<DefId> {
     let _trace = enter_trace_span!("try_resolve_did", ?path);
 
     /// Yield all children of the given item, that have the given name.

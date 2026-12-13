@@ -702,6 +702,9 @@ pub struct MiriMachine<'tcx> {
     /// KMiri: `DefId` of the `unwinding` crate's `_Unwind_RaiseException`, if it is linked.
     /// The outer `None` means it has not been looked up yet.
     pub(crate) kmiri_raise_exception: Option<Option<DefId>>,
+    /// KMiri: `DefId` of `core::arch::x86_64::__cpuid_count`, if it exists on the target.
+    /// The outer `None` means it has not been looked up yet.
+    pub(crate) kmiri_cpuid_count: Option<Option<DefId>>,
 
     /// The set of function instances discovered from the entry point.
     pub(crate) reachable_function_instances: reachability::Reachability,
@@ -1358,6 +1361,7 @@ impl<'tcx> MiriMachine<'tcx> {
             string_cache: Default::default(),
             exported_symbols_cache: RefCell::new(FxHashMap::default()),
             kmiri_raise_exception: None,
+            kmiri_cpuid_count: None,
             foreign_symbol_resolution_cache: RefCell::new(FxHashMap::default()),
             foreign_symbol_addr_map: {
                 let mut map: FxHashMap<Symbol, u64> = config
@@ -2006,6 +2010,15 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         if ecx.machine.kmiri_toml.is_some() && ecx.is_kmiri_raise_exception(instance)? {
             let args = MiriInterpCx::copy_fn_args(args);
             ecx.kmiri_raise_exception(abi, &args, dest, ret, unwind)?;
+            return interp_ok(None);
+        }
+
+        // KMiri: `core::arch::x86_64::__cpuid_count` is the `cpuid` instruction in inline asm.
+        // Answer it from KMiri's CPUID table, as `kern_miri_cpuid` does.
+        if ecx.machine.kmiri_toml.is_some() && ecx.is_kmiri_cpuid_count(instance) {
+            let args = MiriInterpCx::copy_fn_args(args);
+            ecx.kmiri_cpuid_count(abi, &args, dest)?;
+            ecx.return_to_block(ret)?;
             return interp_ok(None);
         }
 
