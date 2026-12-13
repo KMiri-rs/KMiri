@@ -219,9 +219,7 @@ pub fn free_kernel_allocations(ecx: &mut MiriInterpCx<'_>, v_kernel_mem: Vec<Ker
     }
 
     // SAFETY: free the whole physical buffer.
-    unsafe {
-        std::alloc::dealloc(physical_buffer_start as *mut u8, PhysicalMemory::mem_buffer_layout());
-    }
+    unsafe { PhysicalMemory::unmap_buffer(physical_buffer_start as *mut u8, physical_mem().mem_fd) };
 }
 
 /// Returns `(start, len, align)` of the typed object that contains `paddr`, on a
@@ -973,6 +971,10 @@ pub fn insert_init_mask(this: &MiriInterpCx<'_>, paddr: usize, params: MiriAlloc
 
 pub struct PhysicalMemory {
     pub mem: *mut u8,
+    /// The host file that holds the bytes of `mem` (a memfd mapped shared), so
+    /// that the host can map a frame a second time at another address; -1 if
+    /// `mem` is plain host memory (see `map_buffer`).
+    pub mem_fd: i32,
     /// The machine's firmware memory map entries.
     pub memory_map: Vec<super::MemoryMapEntry>,
     pub page_states: Vec<PageState>,
@@ -997,6 +999,7 @@ impl PhysicalMemory {
     pub const fn empty() -> Self {
         Self {
             mem: std::ptr::null_mut(),
+            mem_fd: -1,
             memory_map: Vec::new(),
             page_states: Vec::new(),
             init_masks: BTreeMap::new(),
@@ -1017,13 +1020,63 @@ impl PhysicalMemory {
         Layout::from_size_align(total_mem_size(), page_size()).unwrap()
     }
 
+    /// The bytes of the simulated physical memory, zeroed, and the host file
+    /// that holds them. On Linux they live in a memfd mapped shared, so that
+    /// a frame can be mapped once more elsewhere on the host and both
+    /// mappings show the same bytes, as a page mapped at two virtual
+    /// addresses does on the machine. Elsewhere, or if the host refuses, they
+    /// are plain host memory (file -1).
+    fn map_buffer() -> (*mut u8, i32) {
+        #[cfg(target_os = "linux")]
+        // SAFETY: a fresh file, sized and mapped as a whole; every failure is
+        // checked before the mapping is used.
+        unsafe {
+            let fd = libc::memfd_create(c"kmiri-physical-memory".as_ptr(), libc::MFD_CLOEXEC);
+            if fd >= 0 {
+                let len = total_mem_size();
+                if libc::ftruncate(fd, len as libc::off_t) == 0 {
+                    let mem = libc::mmap(
+                        std::ptr::null_mut(),
+                        len,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_SHARED,
+                        fd,
+                        0,
+                    );
+                    if mem != libc::MAP_FAILED {
+                        return (mem.cast(), fd);
+                    }
+                }
+                libc::close(fd);
+            }
+        }
+        // SAFETY: the layout has a nonzero size.
+        (unsafe { std::alloc::alloc_zeroed(Self::mem_buffer_layout()) }, -1)
+    }
+
+    /// Frees what `map_buffer` returned.
+    ///
+    /// # Safety
+    /// `mem` and `fd` come from `map_buffer`, and nothing uses `mem` any more.
+    unsafe fn unmap_buffer(mem: *mut u8, fd: i32) {
+        if fd < 0 {
+            unsafe { std::alloc::dealloc(mem, Self::mem_buffer_layout()) };
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::munmap(mem.cast(), total_mem_size());
+            libc::close(fd);
+        }
+    }
+
     pub fn new(
         config: PhysConfig,
         page_table_enabled: bool,
         memory_map: Vec<super::MemoryMapEntry>,
     ) -> Self {
         super::config::init(config);
-        let mem = unsafe { std::alloc::alloc_zeroed(Self::mem_buffer_layout()) };
+        let (mem, mem_fd) = Self::map_buffer();
 
         let page_states = if page_table_enabled {
             let mut states = vec![PageState::NonRam; total_page_num()];
@@ -1045,6 +1098,7 @@ impl PhysicalMemory {
 
         Self {
             mem,
+            mem_fd,
             memory_map,
             page_states,
             init_masks: BTreeMap::new(),
