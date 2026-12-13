@@ -27,6 +27,11 @@
 //!   memory.
 //! - `check = "<addr>", data = "<bytes>"`: the program reads its memory and
 //!   compares it with `data`.
+//!
+//!   The bytes of a `write` or `check` are the text `data`, or
+//!   `hex = "<hex digits>"` for bytes that are no text (a structure). A
+//!   `check` can have `mask = "<hex digits>"`, as long as the bytes: only the
+//!   bits set in it are compared (the file type bits of a mode).
 //! - `run = "<nanoseconds>"`: the program computes for that long: the
 //!   machine's time moves on by it. Without such a step the program takes no
 //!   time, and a timer never fires while the CPU is in user mode.
@@ -200,7 +205,42 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ),
             };
             let addr = eval_step(addr, &st.values)?;
-            let data = step.data.as_deref().unwrap_or("").as_bytes();
+            let unhex = |what: &str, digits: &str| -> Result<Vec<u8>, String> {
+                let digits: Vec<u8> = digits.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+                if digits.len() % 2 != 0 || !digits.iter().all(u8::is_ascii_hexdigit) {
+                    return Err(format!(
+                        "user script step {i}: `{what}` is an even number of hex digits"
+                    ));
+                }
+                Ok(digits
+                    .chunks(2)
+                    .map(|d| u8::from_str_radix(std::str::from_utf8(d).unwrap(), 16).unwrap())
+                    .collect())
+            };
+            let data: Vec<u8> = match (&step.data, &step.hex) {
+                (Some(_), Some(_)) => throw_unsup_format!(
+                    "user script step {i}: the bytes are either `data` or `hex`, not both"
+                ),
+                (_, Some(hex)) => match unhex("hex", hex) {
+                    Ok(bytes) => bytes,
+                    Err(err) => throw_unsup_format!("{err}"),
+                },
+                (data, None) => data.as_deref().unwrap_or("").as_bytes().to_vec(),
+            };
+            let mask: Option<Vec<u8>> = match &step.mask {
+                None => None,
+                Some(_) if write => throw_unsup_format!(
+                    "user script step {i}: `mask` belongs to a `check`"
+                ),
+                Some(mask) => match unhex("mask", mask) {
+                    Ok(bytes) if bytes.len() == data.len() => Some(bytes),
+                    Ok(_) => throw_unsup_format!(
+                        "user script step {i}: `mask` is as long as the bytes it masks"
+                    ),
+                    Err(err) => throw_unsup_format!("{err}"),
+                },
+            };
+            let data = &data[..];
             // Translate every page first, so that an access is all or nothing.
             let page = mirch::page_size() as u64;
             let mut chunks = Vec::new();
@@ -254,12 +294,25 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         UserBytes::Physical(paddr) =>
                             unsafe { std::slice::from_raw_parts(mirch::paddr_to_mem(paddr), n) }.to_vec(),
                     };
-                    if got != &data[off..off + n] {
+                    let want = &data[off..off + n];
+                    let same = match &mask {
+                        None => got == want,
+                        Some(mask) => (0..n).all(|k| (got[k] ^ want[k]) & mask[off + k] == 0),
+                    };
+                    if !same {
+                        let show = |bytes: &[u8]| {
+                            if step.hex.is_some() {
+                                bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                            } else {
+                                format!("{:?}", String::from_utf8_lossy(bytes))
+                            }
+                        };
                         throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script step {i}: memory at {:#x} holds {:?}, expected {:?}",
+                            "user script step {i}: memory at {:#x} holds {}, expected {}{}",
                             addr + off as u64,
-                            String::from_utf8_lossy(&got),
-                            String::from_utf8_lossy(&data[off..off + n])
+                            show(&got),
+                            show(want),
+                            if mask.is_some() { " (under the mask)" } else { "" }
                         )));
                     }
                 }

@@ -252,6 +252,8 @@ pub struct UserStepToml {
     pub write: Option<String>,
     pub check: Option<String>,
     pub data: Option<String>,
+    pub hex: Option<String>,
+    pub mask: Option<String>,
     pub run: Option<String>,
 }
 
