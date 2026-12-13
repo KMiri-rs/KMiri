@@ -623,7 +623,13 @@ fn overlapping_allocation(this: &MiriInterpCx<'_>, paddr: usize, len: usize) -> 
 ///   e.g. a freed slab slot is covered by a stand-in allocation, and an address
 ///   one past the end of an allocation is not attributed to it.
 ///
-/// If both sides are allocations, this is the interpreter's own overlapping
+/// A side reached through user mappings (no provenance, and the first page
+/// is one that user mode may read) that runs over a page boundary is taken
+/// page by page, as the MMU does: consecutive user pages are frames that need
+/// not belong to one allocation. Each page-bounded chunk of it is the
+/// allocation that holds the chunk, checked for the chunk, or untyped pages.
+///
+/// If both sides are single allocations, this is the interpreter's own overlapping
 /// copy, which also carries pointer provenance. Otherwise the copy goes in
 /// page-bounded chunks, and every chunk of the source is read before any is
 /// written, so overlapping ranges behave like `memmove`. Allocations are read
@@ -661,24 +667,50 @@ pub fn kernel_copy<'tcx>(
             this.check_ptr_access(ptr, size, CheckInAllocMsg::MemoryAccess)?;
             interp_ok(Some(ptr))
         };
-    let src_allocation = allocation(this, src)?;
-    let dst_allocation = allocation(this, dst)?;
+    let page_size = page_size();
+    let per_page = |ptr: Pointer| {
+        let addr = ptr.addr().bytes() as usize;
+        !matches!(ptr.provenance, Some(Provenance::Concrete { .. }))
+            && addr % page_size + len > page_size
+            && physical_mem().page_table().is_some_and(|pt| pt.user_walk(addr, false).is_ok())
+    };
+    let (src_pages, dst_pages) = (per_page(src), per_page(dst));
+    let src_allocation = if src_pages { None } else { allocation(this, src)? };
+    let dst_allocation = if dst_pages { None } else { allocation(this, dst)? };
     if let (Some(src), Some(dst)) = (src_allocation, dst_allocation) {
         return this.mem_copy(src, dst, size, false);
     }
+    // The allocation that holds the chunk of `n` bytes at `done` of a side.
+    let chunk_allocation = |this: &MiriInterpCx<'tcx>,
+                            whole: Option<Pointer>,
+                            pages: bool,
+                            addr: usize,
+                            done: usize,
+                            n: usize|
+     -> InterpResult<'tcx, Option<Pointer>> {
+        if !pages {
+            return interp_ok(whole.map(|ptr| ptr.wrapping_offset(Size::from_bytes(done as u64), this)));
+        }
+        let ptr = Pointer::new(Some(Provenance::Wildcard), Size::from_bytes((addr + done) as u64));
+        if this.ptr_try_get_alloc_id(ptr, n as i64).is_err() {
+            return interp_ok(None);
+        }
+        this.check_ptr_access(ptr, Size::from_bytes(n as u64), CheckInAllocMsg::MemoryAccess)?;
+        interp_ok(Some(ptr))
+    };
     if len > total_mem_size() {
         throw_unsup_format!("kernel copy larger than physical memory");
     }
 
-    let page_size = page_size();
     let mut snapshots = Vec::new();
     let mut done = 0;
     while done < len {
         let (s, d) = (src_addr + done, dst_addr + done);
         let n = (page_size - s % page_size).min(page_size - d % page_size).min(len - done);
         let chunk = Size::from_bytes(n as u64);
-        let snapshot = if let Some(ptr) = src_allocation {
-            let ptr = ptr.wrapping_offset(Size::from_bytes(done as u64), this);
+        let snapshot = if let Some(ptr) =
+            chunk_allocation(this, src_allocation, src_pages, src_addr, done, n)?
+        {
             this.get_ptr_alloc(ptr, chunk)?;
             let (alloc_id, offset, _) = this.ptr_get_alloc_id(ptr, n as i64)?;
             let alloc = this.get_alloc_raw(alloc_id)?;
@@ -697,8 +729,7 @@ pub fn kernel_copy<'tcx>(
 
     for (done, (bytes, init)) in snapshots {
         let n = bytes.len();
-        if let Some(ptr) = dst_allocation {
-            let ptr = ptr.wrapping_offset(Size::from_bytes(done as u64), this);
+        if let Some(ptr) = chunk_allocation(this, dst_allocation, dst_pages, dst_addr, done, n)? {
             this.write_bytes_ptr(ptr, bytes)?;
             let (alloc_id, offset, _) = this.ptr_get_alloc_id(ptr, n as i64)?;
             let (alloc, _) = this.get_alloc_raw_mut(alloc_id)?;
