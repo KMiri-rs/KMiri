@@ -22,7 +22,7 @@
 //!   highest leaf is below 0x15, do not): a kernel then measures the TSC
 //!   against a timer;
 //! - leaf 0x8000_0000: the highest extended leaf (0x8000_0001);
-//! - leaf 0x8000_0001: long mode;
+//! - leaf 0x8000_0001: NX and long mode;
 //! - every other leaf up to 0x15 reads as zeros: it has nothing the kernel
 //!   needs to know;
 //! - every other leaf, including the hypervisor leaves 0x4000_0000 and up,
@@ -82,8 +82,9 @@ const LEAF1_EDX: u32 = 1 << 0 // FPU
     | 1 << 25 // SSE
     | 1 << 26; // SSE2
 
-/// EDX of leaf 0x8000_0001: LM (long mode).
-const EXT1_EDX: u32 = 1 << 29;
+/// EDX of leaf 0x8000_0001: NX (the execute-disable bit of page table
+/// entries) and LM (long mode).
+const EXT1_EDX: u32 = 1 << 20 | 1 << 29;
 
 /// EAX, EBX, ECX and EDX of `cpuid` with `leaf` and `subleaf` on CPU `cpu`
 /// of a machine with `config`.
