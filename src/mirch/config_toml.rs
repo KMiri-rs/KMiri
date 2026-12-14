@@ -20,6 +20,7 @@ use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::hpet::{HPET_MAX_TIMERS, HPET_WINDOW, HpetConfigToml};
 use super::i8042::{I8042_NUM_IRQS, I8042ConfigToml};
 use super::pit::PitConfigToml;
+use super::mc146818::{RTC_MAX_BASE, RtcConfigToml};
 use super::cpuid::CpuidConfigToml;
 use super::lapic::{LAPIC_WINDOW, LapicConfigToml};
 use super::uart16550::Uart16550ConfigToml;
@@ -111,6 +112,9 @@ pub struct KMiriConfigToml {
     /// The programmable interval timer (`pit.rs`).
     #[serde(default)]
     pit: Option<PitConfigToml>,
+    /// The real-time clock and CMOS memory (`mc146818.rs`).
+    #[serde(default)]
+    rtc: Option<RtcConfigToml>,
     /// What the CPUID of the x86 CPUs reports (`cpuid.rs`).
     #[serde(default)]
     cpuid: CpuidConfigToml,
@@ -661,6 +665,14 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if let Some(rtc) = &config.rtc
+            && rtc.base.is_some_and(|base| !(0..=RTC_MAX_BASE).contains(&base))
+        {
+            return Err(format!(
+                "invalid `[rtc]` in `{}`: `base` must be 0 to {RTC_MAX_BASE} seconds since the Unix epoch",
+                path.display()
+            ));
+        }
         if let Some(i8042) = &config.i8042
             && (i8042.kbd_irq >= I8042_NUM_IRQS || i8042.mouse_irq >= I8042_NUM_IRQS)
         {
@@ -1041,6 +1053,10 @@ impl KMiriConfigToml {
 
     pub fn pit(&self) -> Option<&PitConfigToml> {
         self.pit.as_ref()
+    }
+
+    pub fn rtc(&self) -> Option<&RtcConfigToml> {
+        self.rtc.as_ref()
     }
 
     pub fn cpuid(&self) -> &CpuidConfigToml {

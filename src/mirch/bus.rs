@@ -31,7 +31,7 @@ use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
 use super::{
-    AcpiGed, AcpiPm, Hpet, I8042, LocalApics, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
+    AcpiGed, AcpiPm, Hpet, I8042, LocalApics, Mc146818Rtc, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
     VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
@@ -226,6 +226,11 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     }
     if let Some(pit) = toml.pit() {
         devices.push(Some(Box::new(Pit::new(pit))));
+    }
+    if let Some(rtc) = toml.rtc() {
+        let q35 = toml.acpi().is_some_and(|acpi| !acpi.hardware_reduced);
+        let rtc = Mc146818Rtc::new(rtc, toml.total_mem_size(), toml.smp().num_cpus(), q35);
+        devices.push(Some(Box::new(rtc)));
     }
     if let Some(acpi) = toml.acpi() {
         if acpi.hardware_reduced {

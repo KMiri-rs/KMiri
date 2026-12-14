@@ -12,9 +12,10 @@
 //! - FADT, revision 6, with hardware-reduced ACPI, and the sleep control and
 //!   status registers of the Generic Event Device (`acpi_ged.rs`), through
 //!   which a kernel turns the machine off. Unlike microvm's, its IA-PC boot
-//!   flags say that the machine has no 8042, no VGA and no CMOS RTC, and it
-//!   has no reset register: KMiri models none of them (the 8042 of `[i8042]`
-//!   is a device of a PC with a BIOS, not of microvm);
+//!   flags say that the machine has no 8042 and no VGA, and it has no reset
+//!   register: KMiri models none of them (the 8042 of `[i8042]` is a device
+//!   of a PC with a BIOS, not of microvm). Without `[rtc]` (`mc146818.rs`)
+//!   the boot flags also say that there is no CMOS RTC;
 //! - DSDT: as microvm's, `\_S5`, the package of the S5 sleep type of the
 //!   Generic Event Device. Not the devices of microvm's `\_SB` scope: the
 //!   Generic Event Device itself, the power button, VirtIO MMIO transports;
@@ -50,9 +51,10 @@
 //!   FORCE_APIC_CLUSTER_MODEL. The IA-PC boot flags have the 8042 with
 //!   `[i8042]`, as q35's. The reset register is, as q35's, the reset control
 //!   register of the chipset at port 0xcf9 with the reset value 0xf, and the
-//!   flag RESET_REG_SUP is set. Unlike q35's, as KMiri models neither a CMOS
-//!   RTC nor VGA: no RTC_S4 flag, no RTC century index, and the boot flags say
-//!   there is no VGA and no CMOS RTC;
+//!   flag RESET_REG_SUP is set. With `[rtc]` (`mc146818.rs`), as q35's, the
+//!   flag RTC_S4 and the century at CMOS byte 0x32; without it neither, and
+//!   the boot flags say there is no CMOS RTC. Unlike q35's, as KMiri models
+//!   no VGA, the boot flags say there is none;
 //! - DSDT: q35's sleep type packages, `\_S3` (1), `\_S4` (2) and `\_S5` (0),
 //!   with revision 1 as q35's. Not the devices of q35's DSDT;
 //! - MADT: as above, and, as q35's, interrupt source overrides that make ISA
@@ -76,7 +78,7 @@ use super::{
     ACPI_PM_ACPI_DISABLE, ACPI_PM_ACPI_ENABLE, ACPI_PM_GPE0_BLK, ACPI_PM_GPE0_LEN,
     ACPI_PM_PM1A_CNT, ACPI_PM_PM1A_EVT, ACPI_PM_RESET_REG, ACPI_PM_RESET_VALUE, ACPI_PM_SCI_IRQ,
     ACPI_PM_SLP_TYP_S3, ACPI_PM_SLP_TYP_S4, ACPI_PM_SLP_TYP_S5, ACPI_PM_SMI_CMD, ACPI_PM_TMR,
-    HpetConfigToml, IoApicConfigToml, PIT_IOAPIC_PIN, PciConfigToml, hpet_block_id,
+    HpetConfigToml, IoApicConfigToml, PIT_IOAPIC_PIN, PciConfigToml, RTC_CENTURY, hpet_block_id,
 };
 
 /// `[acpi]` in the KMiri config.
@@ -118,11 +120,13 @@ const FADT_Q35_LEN: usize = 244;
 const FACS_LEN: u32 = 64;
 const LOCAL_APIC_ADDR: u32 = 0xfee0_0000;
 
-/// FADT flags: "WBINVD", "PROC_C1", "SLP_BUTTON", "RESET_REG_SUP",
-/// "USE_PLATFORM_CLOCK", "FORCE_APIC_CLUSTER_MODEL" and "HW_REDUCED_ACPI".
+/// FADT flags: "WBINVD", "PROC_C1", "SLP_BUTTON", "RTC_S4",
+/// "RESET_REG_SUP", "USE_PLATFORM_CLOCK", "FORCE_APIC_CLUSTER_MODEL" and
+/// "HW_REDUCED_ACPI".
 const FADT_WBINVD: u32 = 1 << 0;
 const FADT_PROC_C1: u32 = 1 << 2;
 const FADT_SLP_BUTTON: u32 = 1 << 5;
+const FADT_RTC_S4: u32 = 1 << 7;
 const FADT_RESET_REG_SUP: u32 = 1 << 10;
 const FADT_USE_PLATFORM_CLOCK: u32 = 1 << 15;
 const FADT_FORCE_APIC_CLUSTER_MODEL: u32 = 1 << 18;
@@ -144,9 +148,9 @@ const Q35_LEVEL_IRQS: [u8; 4] = [5, 9, 10, 11];
 const INTI_ACTIVE_HIGH_LEVEL: u16 = 0xd;
 
 /// The ACPI tables of a machine with `num_cpus` CPUs and the I/O APIC
-/// `ioapic` (and the PCI host bridge `pci`, the HPET `hpet`, the PIT and the
-/// 8042, if it has them), as `acpi` asks, to be placed at `base`. The block
-/// is `ACPI_BLOCK_SIZE` bytes.
+/// `ioapic` (and the PCI host bridge `pci`, the HPET `hpet`, the PIT, the
+/// 8042 and the RTC, if it has them), as `acpi` asks, to be placed at `base`.
+/// The block is `ACPI_BLOCK_SIZE` bytes.
 pub fn acpi_tables(
     base: u64,
     num_cpus: usize,
@@ -156,6 +160,7 @@ pub fn acpi_tables(
     hpet: Option<&HpetConfigToml>,
     pit: bool,
     i8042: bool,
+    rtc: bool,
 ) -> Vec<u8> {
     let mut block = vec![0u8; ACPI_BLOCK_SIZE];
     let addr = |offset: usize| base + offset as u64;
@@ -223,6 +228,7 @@ pub fn acpi_tables(
     };
     put(40, &(addr(DSDT_OFFSET) as u32).to_le_bytes()); // DSDT
     put(140, &addr(DSDT_OFFSET).to_le_bytes()); // X_DSDT
+    let no_rtc = if rtc { 0 } else { IAPC_NO_CMOS_RTC };
     if q35 {
         put(36, &(addr(FACS_OFFSET) as u32).to_le_bytes()); // FIRMWARE_CTRL
         put(44, &[1]); // INT_MODEL: multiple APIC
@@ -237,12 +243,17 @@ pub fn acpi_tables(
         put(88, &[4, 2, 0, 4, ACPI_PM_GPE0_LEN]);
         put(96, &0xfffu16.to_le_bytes()); // P_LVL2_LAT: C2 not supported
         put(98, &0xfffu16.to_le_bytes()); // P_LVL3_LAT: C3 not supported
+        if rtc {
+            put(108, &[RTC_CENTURY]); // CENTURY
+        }
         let i8042 = if i8042 { IAPC_8042 } else { 0 };
-        put(109, &(i8042 | IAPC_NO_VGA | IAPC_NO_CMOS_RTC).to_le_bytes()); // IAPC_BOOT_ARCH
+        put(109, &(i8042 | IAPC_NO_VGA | no_rtc).to_le_bytes()); // IAPC_BOOT_ARCH
         let cluster = if num_cpus > 8 { FADT_FORCE_APIC_CLUSTER_MODEL } else { 0 };
+        let rtc_s4 = if rtc { FADT_RTC_S4 } else { 0 };
         let flags = FADT_WBINVD
             | FADT_PROC_C1
             | FADT_SLP_BUTTON
+            | rtc_s4
             | FADT_RESET_REG_SUP
             | FADT_USE_PLATFORM_CLOCK
             | cluster;
@@ -254,7 +265,7 @@ pub fn acpi_tables(
         put(208, &gas(GAS_IO, 32, ACPI_PM_TMR.into())); // X_PM_TMR_BLK
         put(220, &gas(GAS_IO, ACPI_PM_GPE0_LEN * 8, ACPI_PM_GPE0_BLK.into())); // X_GPE0_BLK
     } else {
-        put(109, &(IAPC_NO_VGA | IAPC_NO_CMOS_RTC).to_le_bytes()); // IAPC_BOOT_ARCH
+        put(109, &(IAPC_NO_VGA | no_rtc).to_le_bytes()); // IAPC_BOOT_ARCH
         put(112, &FADT_HW_REDUCED_ACPI.to_le_bytes()); // Flags
         // SLEEP_CONTROL_REG and SLEEP_STATUS_REG: in system memory, 8 bits
         // wide, as microvm's.
