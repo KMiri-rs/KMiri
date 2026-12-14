@@ -22,7 +22,11 @@
 //! A device is taken out of the machine while it acts, so that it can use the
 //! interpreter: access memory (DMA, `dma.rs`), read the time, wake a CPU.
 
+use rustc_abi::Size;
+use rustc_middle::mir::interpret::alloc_range;
+use rustc_middle::ty::layout::TyAndLayout;
 use rustc_middle::ty::{self, Ty};
+use rustc_target::spec::Arch;
 
 use super::{
     AcpiGed, Hpet, I8042, LocalApics, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
@@ -34,8 +38,9 @@ use crate::*;
 pub struct DeviceAccess<'tcx> {
     pub paddr: u64,
     pub size: u64,
-    /// The type of a volatile access; `None` for `kern_miri_mmio_*`, which
-    /// always move an integer.
+    /// The type of a volatile access; `None` for an integer: an access of
+    /// `kern_miri_mmio_*`, or a piece of one of another type that
+    /// `volatile_on_device` splits.
     pub ty: Option<Ty<'tcx>>,
 }
 
@@ -450,6 +455,10 @@ pub fn volatile_on_device<'tcx>(
             return interp_ok(false),
         Some(_) => {}
     }
+    if !integral && this.tcx.sess.target.arch == Arch::X86_64 && access.size <= 8 {
+        split_on_device(this, paddr, layout, value, dest)?;
+        return interp_ok(true);
+    }
     let value = match value {
         None => None,
         // Devices take at most 8 bytes, except a UART with wide registers,
@@ -464,4 +473,66 @@ pub fn volatile_on_device<'tcx>(
         this.write_scalar(Scalar::from_uint(read, layout.size), dest)?;
     }
     interp_ok(true)
+}
+
+/// A volatile access to a device of a type that is not an integer and has at
+/// most 8 bytes, on x86-64: virtio-net's MAC address as `ReadOnly<[u8; 6]>`,
+/// a struct, a float. rustc moves it as an integer of its size, and the backend
+/// as the accesses that make that integer up, each of the largest power of two
+/// bytes that is left: `[u8; 6]` is 4 bytes at its address and 2 after them,
+/// `[u8; 7]` is 4, 2 and 1. The device gets those accesses, at increasing
+/// addresses. LLVM may issue them in another order (it does for 7 bytes), which
+/// only a register that acts when it is read or written could tell.
+fn split_on_device<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    paddr: u64,
+    layout: TyAndLayout<'tcx>,
+    value: Option<&OpTy<'tcx>>,
+    dest: &PlaceTy<'tcx>,
+) -> InterpResult<'tcx> {
+    let size = layout.size.bytes();
+    let kind = MiriMemoryKind::Machine.into();
+    let tmp = this.allocate(layout, kind)?;
+    let mut bytes = vec![0u8; size as usize];
+    if let Some(val) = value {
+        this.copy_op(val, &tmp)?;
+        let (alloc_id, _, _) = this.ptr_get_alloc_id(tmp.ptr(), 0)?;
+        let alloc = this.get_alloc_raw(alloc_id)?;
+        let range = alloc_range(Size::ZERO, layout.size);
+        if alloc.init_mask().is_range_initialized(range).is_err() {
+            throw_unsup_format!(
+                "a volatile store of `{}` at {paddr:#x} with uninitialized bytes (padding): the device would see arbitrary values, which KMiri cannot give it",
+                layout.ty
+            );
+        }
+        bytes.copy_from_slice(alloc.get_bytes_unchecked(range));
+    }
+    let mut offset = 0;
+    while offset < size {
+        let piece = 1u64 << (size - offset).ilog2();
+        let range = offset as usize..(offset + piece) as usize;
+        let value = value.map(|_| {
+            let mut word = [0u8; 8];
+            word[..range.len()].copy_from_slice(&bytes[range.clone()]);
+            u64::from_le_bytes(word)
+        });
+        let access = DeviceAccess { paddr: paddr + offset, size: piece, ty: None };
+        let Some(read) = device_access(this, &access, value)? else {
+            throw_unsup_format!(
+                "a volatile access of `{}` at {paddr:#x}: its {piece} bytes at {:#x} are on no device",
+                layout.ty,
+                paddr + offset
+            );
+        };
+        if value.is_none() {
+            bytes[range].copy_from_slice(&read.to_le_bytes()[..piece as usize]);
+        }
+        offset += piece;
+    }
+    if value.is_none() {
+        this.write_bytes_ptr(tmp.ptr(), bytes)?;
+        this.copy_op(&tmp, dest)?;
+    }
+    this.deallocate_ptr(tmp.ptr(), None, kind)?;
+    interp_ok(())
 }

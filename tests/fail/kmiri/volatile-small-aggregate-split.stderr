@@ -1,0 +1,12 @@
+error: unsupported operation: virtio-pci: a 4-byte access at the unaligned offset $HEX of BAR 4
+  --> tests/fail/kmiri/volatile-small-aggregate-split.rs:LL:CC
+   |
+LL |         at(LINEAR + bar + DEVICE_CFG + 2).cast::<[u8; 6]>().read_volatile();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
