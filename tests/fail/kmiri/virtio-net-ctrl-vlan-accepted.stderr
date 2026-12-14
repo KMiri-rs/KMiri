@@ -15,7 +15,7 @@ LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), size, value
            3: utils::init_net
                at tests/fail/kmiri/../../../dev/test_utils/virtio_net.rs:LL:CC
            4: main
-               at tests/fail/kmiri/virtio-net-ctrl-vq-accepted.rs:LL:CC
+               at tests/fail/kmiri/virtio-net-ctrl-vlan-accepted.rs:LL:CC
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

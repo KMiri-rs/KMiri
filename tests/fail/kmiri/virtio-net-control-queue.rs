@@ -1,8 +1,9 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-net.toml -Zmiri-permissive-provenance
-//@error-in-other-file: only exists with VIRTIO_NET_F_CTRL_VQ
+//@error-in-other-file: a command needs a header of 2 bytes and a status byte
 
-//! Without VIRTIO_NET_F_CTRL_VQ there is no control queue: a notification
-//! of queue 2 is reported.
+//! A control command without a device-writable buffer for its status is
+//! reported (QEMU marks the device broken). The control queue works whether
+//! or not the driver accepted VIRTIO_NET_F_CTRL_VQ, as on QEMU.
 
 #[path = "../../../dev/test_utils/virtio_net.rs"]
 mod utils;

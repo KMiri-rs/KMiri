@@ -1,4 +1,4 @@
-error: unsupported operation: virtio-net: queue 2 is the control queue, which only exists with VIRTIO_NET_F_CTRL_VQ
+error: unsupported operation: virtio-net: the control chain at 0 has 8 device-readable bytes and 0 device-writable ones; a command needs a header of 2 bytes and a status byte
   --> tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
    |
 LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), size, value.into()) }

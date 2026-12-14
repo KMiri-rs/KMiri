@@ -140,6 +140,18 @@ impl Queue {
         interp_ok(())
     }
 
+    /// Whether the driver has made a descriptor chain available that the
+    /// device has not taken yet: QEMU's `virtio_queue_empty`, negated.
+    pub fn has_available<'tcx>(&self, this: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx, bool> {
+        let guest = Guest::new(this);
+        let avail = self.ring.avail_idx(&guest, Ordering::Acquire);
+        guest.finish()?;
+        match avail {
+            Ok(avail) => interp_ok(avail.0 != self.ring.next_avail()),
+            Err(error) => throw_unsup_format!("virtio: the available index: {error}"),
+        }
+    }
+
     /// The next available descriptor chain, if any.
     pub fn pop<'tcx>(
         &mut self,
@@ -431,6 +443,9 @@ impl VirtioCore {
         let next_avail = ring.next_avail();
         let mut queue = Queue::new(ring, driver_features);
         let result = self.device.notify(this, index, &mut queue).report_err();
+        // Acting may change the configuration space (virtio-net: the MAC
+        // address); it reads as the device has it then.
+        self.registers.config.config_space = self.device.config_space();
         if let Some(pending) = self.device.pending_queue()
             && let Some(due) = self.due.get_mut(pending)
         {
