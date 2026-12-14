@@ -163,10 +163,12 @@ impl VirtioDevice for VirtioNet {
     }
 
     /// Accepting indirect descriptors or queue reset only allows the driver
-    /// to use them; using one is reported (`Queue::pop`, the transport).
+    /// to use them; using one is reported (`Queue::pop`, the transport). The
+    /// event index is the core's (`VirtioCore::act`).
     fn modelled_features(&self) -> u64 {
         F_VERSION_1
             | F_INDIRECT_DESC
+            | F_EVENT_IDX
             | F_RING_RESET
             | 1 << VIRTIO_NET_F_MAC
             | 1 << VIRTIO_NET_F_STATUS

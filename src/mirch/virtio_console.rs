@@ -170,9 +170,10 @@ impl VirtioDevice for VirtioConsole {
     }
 
     /// Accepting indirect descriptors or queue reset only allows the driver
-    /// to use them; using one is reported (`Queue::pop`, the transport).
+    /// to use them; using one is reported (`Queue::pop`, the transport). The
+    /// event index is the core's (`VirtioCore::act`).
     fn modelled_features(&self) -> u64 {
-        F_VERSION_1 | F_INDIRECT_DESC | F_RING_RESET | F_EMERG_WRITE
+        F_VERSION_1 | F_INDIRECT_DESC | F_EVENT_IDX | F_RING_RESET | F_EMERG_WRITE
     }
 
     fn queue_sizes(&self) -> &'static [u32] {

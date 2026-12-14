@@ -22,8 +22,12 @@
 //! access it makes to the rings and the buffers is a DMA access (`dma.rs`).
 //! After using buffers the core reports that the device should interrupt,
 //! unless the driver asked for no interrupt: `VIRTQ_AVAIL_F_NO_INTERRUPT`
-//! (section 2.7.10), which `virtio-queue` does not model, or the event index,
-//! which it does.
+//! (section 2.7.10), which `virtio-queue` does not model, or, if it accepted
+//! `VIRTIO_RING_F_EVENT_IDX`, the used event, which it does. With the event
+//! index the device also writes the available event after taking buffers:
+//! the index of the next buffer it will take, as QEMU's `virtqueue_split_pop`
+//! does after each one, so that the driver notifies the queue again once it
+//! makes that buffer available.
 
 use std::borrow::{Borrow, BorrowMut};
 use std::sync::atomic::Ordering;
@@ -422,7 +426,9 @@ impl VirtioCore {
             return interp_ok(false);
         }
         let max = slot.max_size();
-        let ring = std::mem::replace(slot, virtio_queue::Queue::new(max).unwrap());
+        let mut ring = std::mem::replace(slot, virtio_queue::Queue::new(max).unwrap());
+        ring.set_event_idx(event_idx);
+        let next_avail = ring.next_avail();
         let mut queue = Queue::new(ring, driver_features);
         let result = self.device.notify(this, index, &mut queue).report_err();
         if let Some(pending) = self.device.pending_queue()
@@ -435,6 +441,15 @@ impl VirtioCore {
         if let Err(error) = result {
             self.registers.config.queues[index] = ring;
             return Err(error).into();
+        }
+        if event_idx && ring.next_avail() != next_avail {
+            // `avail_event` becomes the index of the next buffer to take.
+            let guest = Guest::new(this);
+            let written = ring.enable_notification(&guest);
+            guest.finish()?;
+            if let Err(error) = written {
+                throw_unsup_format!("{}: the available event: {error}", self.label);
+            }
         }
         let wants = if !used {
             false
