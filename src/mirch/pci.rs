@@ -523,8 +523,9 @@ impl Device for PciHost {
     }
 
     fn port_ranges(&self) -> Vec<(u16, u16)> {
-        // Not 0xcf9, where q35's chipset has its reset control register: it
-        // floats, as before this device.
+        // Not 0xcf9, where q35's chipset has its reset control register (see
+        // acpi_pm.rs; without q35's ACPI it floats). A 4-byte access at 0xcf8
+        // is still this device's: the bus goes by an access's first port.
         vec![(PORT_ADDRESS, 1), (PORT_ADDRESS + 2, 2), (PORT_DATA, 4)]
     }
 

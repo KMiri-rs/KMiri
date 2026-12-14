@@ -1,0 +1,12 @@
+error: unsupported operation: ACPI: a reset through the reset control register; KMiri cannot restart the machine
+  --> tests/fail/kmiri/acpi-pm-reset.rs:LL:CC
+   |
+LL |         kern_miri_port_write($HEX, 1, 0xf);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
