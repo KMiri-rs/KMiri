@@ -148,10 +148,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let tables = mirch::acpi_tables(
             base,
             this.machine.threads.num_cpus(),
+            &acpi,
             &ioapic,
             this.machine.kmiri_toml.as_ref().and_then(|toml| toml.pci()),
             this.machine.kmiri_toml.as_ref().and_then(|toml| toml.hpet()),
             this.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.pit().is_some()),
+            this.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.i8042().is_some()),
         );
         // SAFETY: the page lies in a region of the memory map, which lies in
         // the simulated physical memory.

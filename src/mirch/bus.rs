@@ -11,8 +11,10 @@
 //!   kernel virtual addresses that map outside RAM.
 //!
 //! A port access (`kern_miri_port_read` / `kern_miri_port_write`) goes to the
-//! device that decodes the port (`Device::port_ranges`); a port that none
-//! decodes floats, as on a PC where nothing answers.
+//! device that decodes its port (`Device::port_ranges`), the first port of an
+//! access of more than one byte, as QEMU hands an I/O access whole to the
+//! region at its address; a port that none decodes floats, as on a PC where
+//! nothing answers.
 //!
 //! An access that overlaps a device's window goes to that device, which
 //! reports one that is not exactly one of its registers. An access outside
@@ -29,7 +31,7 @@ use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
 use super::{
-    AcpiGed, Hpet, I8042, LocalApics, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
+    AcpiGed, AcpiPm, Hpet, I8042, LocalApics, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
     VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
@@ -225,8 +227,12 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     if let Some(pit) = toml.pit() {
         devices.push(Some(Box::new(Pit::new(pit))));
     }
-    if toml.acpi().is_some() {
-        devices.push(Some(Box::new(AcpiGed)));
+    if let Some(acpi) = toml.acpi() {
+        if acpi.hardware_reduced {
+            devices.push(Some(Box::new(AcpiGed)));
+        } else {
+            devices.push(Some(Box::new(AcpiPm::new())));
+        }
     }
     for transport in toml.virtio_mmio_empty() {
         devices.push(Some(Box::new(VirtioMmioEmpty::new(transport))));
@@ -379,21 +385,24 @@ fn on_device<'tcx, T>(
 }
 
 /// Performs a load (if `value` is `None`) or a store of `size` bytes at
-/// `port` on the device that decodes it, and returns the value read (0 for a
-/// store); `None` if no device decodes the port.
+/// `port` on the device that decodes `port`, and returns the value read (0
+/// for a store); `None` if no device decodes the port. The device decodes the
+/// access by its first port alone, as QEMU hands an I/O access whole to the
+/// region at its address (`address_space_translate_internal` does not clamp
+/// it, and says why with these ports): q35's 4-byte PCI configuration
+/// address at 0xcf8 goes to the PCI host bridge, not to the reset control
+/// register at 0xcf9 that it overlaps.
 pub fn device_port_access<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
     port: u16,
     size: u64,
     value: Option<u32>,
 ) -> InterpResult<'tcx, Option<u32>> {
-    let (first, end) = (u32::from(port), u32::from(port) + size as u32);
     let decodes = |device: &Option<Box<dyn Device>>| {
         device.as_ref().is_some_and(|device| {
-            device
-                .port_ranges()
-                .iter()
-                .any(|&(base, len)| end > u32::from(base) && first < u32::from(base) + u32::from(len))
+            device.port_ranges().iter().any(|&(base, len)| {
+                (u32::from(base)..u32::from(base) + u32::from(len)).contains(&u32::from(port))
+            })
         })
     };
     let Some(index) = this.machine.devices.iter().position(decodes) else {

@@ -1,5 +1,6 @@
 //! The registers of the ACPI Generic Event Device of KMiri's x86 machine,
-//! which is there whenever its ACPI tables are (`[acpi]`, `acpi.rs`).
+//! which is there whenever its ACPI tables are hardware-reduced (`[acpi]`,
+//! by default, `acpi.rs`).
 //!
 //! As on QEMU's `microvm` (`hw/acpi/generic_event_device.c`,
 //! `hw/i386/microvm.h`), three byte registers at `0xfea0_0200`: the sleep
