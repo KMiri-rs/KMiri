@@ -9,7 +9,7 @@
 //! event and control blocks, the PM timer and GPE0 at ports 0x600, 0x604,
 //! 0x608 and 0x620, the reset register at port 0xcf9 with the reset value
 //! 0xf, and q35's flags; with `[i8042]` the boot flags have the 8042, and
-//! they say there is no VGA and no CMOS RTC. The DSDT
+//! they say there is no VGA and, without `[rtc]` (see rtc), no CMOS RTC. The DSDT
 //! holds q35's sleep types of S3, S4 and S5. The MADT has, after the
 //! override for the PIT, q35's overrides that make ISA IRQs 5, 9, 10 and 11
 //! level-triggered and active high.

@@ -4,8 +4,8 @@
 //! an RSDP in reserved memory, from which the kernel reads the tables with
 //! plain loads through any mapping, as a native kernel reads a firmware's.
 //! The RSDP (revision 2) leads through the XSDT to the FADT and the MADT. The
-//! FADT says the machine is hardware-reduced and has no 8042, VGA or CMOS
-//! RTC, and where its sleep control and status registers are (those of the
+//! FADT says the machine is hardware-reduced and has no 8042, VGA or (without
+//! `[rtc]`, see rtc-microvm) CMOS RTC, and where its sleep control and status registers are (those of the
 //! generic event device, see acpi-shutdown); the DSDT holds the sleep type of
 //! S5; the MADT lists the local APIC of each of the 2 CPUs and the I/O APIC
 //! with GSI base 0, and no 8259.
