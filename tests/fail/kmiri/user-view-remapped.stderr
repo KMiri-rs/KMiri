@@ -1,0 +1,12 @@
+error: unsupported operation: KMiri: the page table changed under a reference of the kernel to user memory: $HEX maps $HEX instead of the frame at physical address $HEX, which the reference still reaches
+  --> tests/fail/kmiri/user-view-remapped.rs:LL:CC
+   |
+LL |         let _v = buf[$HEX];
+   |                  ^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

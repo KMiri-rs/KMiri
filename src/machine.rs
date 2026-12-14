@@ -2595,6 +2595,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             range.start.bytes(),
             range.size.bytes(),
         )?;
+        crate::alloc_addresses::vmap::check_user_view_access(machine, alloc_id, range)?;
         // The order of checks is deliberate, to prefer reporting a data race over a borrow tracker error.
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}
@@ -2651,6 +2652,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             range.start.bytes(),
             range.size.bytes(),
         )?;
+        crate::alloc_addresses::vmap::check_user_view_access(machine, alloc_id, range)?;
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}
             GlobalDataRaceHandler::Genmc(genmc_ctx) =>

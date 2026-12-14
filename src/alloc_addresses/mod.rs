@@ -141,6 +141,9 @@ pub struct GlobalStateInner {
     pub vmap_frames: FxHashMap<u64, (AllocId, u64)>,
     /// kmiri: the vmap objects, until the interpreter frees them.
     pub vmap_objects: FxHashMap<AllocId, vmap::Vmap>,
+    /// kmiri: the live user views (`vmap.rs`), by the root of the page table
+    /// of their address space and user virtual address: size and allocation.
+    pub user_views: std::collections::BTreeMap<(u64, u64), (u64, AllocId)>,
 }
 
 impl VisitProvenance for GlobalStateInner {
@@ -170,6 +173,7 @@ impl VisitProvenance for GlobalStateInner {
             vmaps: _,
             vmap_frames: _,
             vmap_objects: _,
+            user_views: _,
         } = self;
         // Though base_addr, int_to_ptr_map, and exposed contain AllocIds, we do not want to visit them.
         // int_to_ptr_map and exposed must contain only live allocations, and those
@@ -213,6 +217,7 @@ impl GlobalStateInner {
             vmaps: Default::default(),
             vmap_frames: FxHashMap::default(),
             vmap_objects: FxHashMap::default(),
+            user_views: Default::default(),
         }
     }
 
@@ -873,6 +878,16 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn alloc_id_from_addr(&self, vaddr: u64, size: i64) -> Option<AllocId> {
         log!("[alloc_id_from_addr] vaddr={vaddr:#x} size={size}");
         let ecx = self.eval_context_ref();
+        // kmiri: an access through user mappings that runs over a page
+        // boundary is to a user view (`vmap.rs`).
+        let page = mirch::page_size() as u64;
+        if size > 0
+            && vaddr % page + size as u64 > page
+            && ecx.machine.is_page_table_enabled()
+            && let Some(alloc_id) = ecx.user_view_for(vaddr, size as u64)
+        {
+            return Some(alloc_id);
+        }
         let global_state = ecx.machine.alloc_addresses.borrow();
         assert!(global_state.provenance_mode != ProvenanceMode::Strict);
 
