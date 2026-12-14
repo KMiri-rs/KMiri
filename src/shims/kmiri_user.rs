@@ -177,6 +177,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 "the kernel entered user mode, but the KMiri config has no `[[user.step]]` script"
             );
         };
+        // The kernel returns to user mode: its references to user memory end.
+        this.end_user_views()?;
         let mut st = std::mem::take(&mut *this.machine.user_script.borrow_mut());
         match st.pending.take() {
             Some(Pending::Syscall(i)) => {

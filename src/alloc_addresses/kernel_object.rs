@@ -460,6 +460,18 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn end_dyn_pool(&mut self, paddr: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let size = this.machine.alloc_addresses.borrow().dyn_pools[&paddr].0;
+        // A user view ends with a frame it holds (`vmap.rs`).
+        loop {
+            let view = {
+                let global_state = this.machine.alloc_addresses.borrow();
+                global_state.vmap_frame_in(paddr, paddr + size).and_then(|(frame, _)| {
+                    let id = global_state.vmap_frames[&frame].0;
+                    global_state.vmap_objects[&id].root.is_some().then_some(id)
+                })
+            };
+            let Some(id) = view else { break };
+            this.end_vmap_object(id)?;
+        }
         if let Some((frame, vmap)) =
             this.machine.alloc_addresses.borrow().vmap_frame_in(paddr, paddr + size)
         {
