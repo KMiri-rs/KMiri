@@ -1,0 +1,16 @@
+KMiri: _Unwind_Backtrace: the stack of thread ThreadId(0):
+   0: print_stack_trace
+   1: main
+   2: <fn() as std::ops::FnOnce<()>>::call_once - shim(fn())
+   3: std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+   4: std::rt::lang_start::<()>::{closure#0}
+   5: std::ops::function::impls::<impl std::ops::FnOnce<()> for &dyn std::ops::Fn() -> i32 + std::marker::Sync + std::panic::RefUnwindSafe>::call_once
+   6: std::panicking::catch_unwind::do_call::<&dyn std::ops::Fn() -> i32 + std::marker::Sync + std::panic::RefUnwindSafe, i32>
+   7: std::panicking::catch_unwind::<i32, &dyn std::ops::Fn() -> i32 + std::marker::Sync + std::panic::RefUnwindSafe>
+   8: std::panic::catch_unwind::<&dyn std::ops::Fn() -> i32 + std::marker::Sync + std::panic::RefUnwindSafe, i32>
+   9: std::rt::lang_start_internal::{closure#0}
+  10: std::panicking::catch_unwind::do_call::<{closure@std::rt::lang_start_internal::{closure#0}}, isize>
+  11: std::panicking::catch_unwind::<isize, {closure@std::rt::lang_start_internal::{closure#0}}>
+  12: std::panic::catch_unwind::<{closure@std::rt::lang_start_internal::{closure#0}}, isize>
+  13: std::rt::lang_start_internal
+  14: std::rt::lang_start::<()>
