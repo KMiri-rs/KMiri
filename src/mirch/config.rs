@@ -284,16 +284,24 @@ pub fn boot_pt_linear_mapping_base_vaddr() -> usize {
 pub const INTERPRETER_RESERVED_SIZE: usize = 0x1_0000;
 
 /// Builds the default firmware memory map for a machine with `total_mem_size` bytes
-/// and a kernel image occupying `[0, kernel_code_size)`.
+/// and a kernel image occupying `[0, kernel_code_size)`, with room for
+/// `boot_data_size` bytes of boot data in its firmware-reserved region.
 ///
 /// Mirrors the shape of a native x86 firmware map (low usable RAM, an absent
 /// non-RAM hole of 96 pages / 384 KiB like `0xa0000..0x100000`, a firmware-reserved
 /// region, and high usable RAM above the hole) placed above `kernel_code_size` so
 /// it does not overlap KMiri's kernel code/static/stack layout.
-pub fn default_memory_map(total_mem_size: usize, kernel_code_size: usize) -> Vec<MemoryMapEntry> {
+pub fn default_memory_map(
+    total_mem_size: usize,
+    kernel_code_size: usize,
+    boot_data_size: usize,
+) -> Vec<MemoryMapEntry> {
     let page = page_size();
     let hole_len = 0x6_0000usize; // 384 KiB (96 pages), same size as native 0xa0000..0x100000
-    let reserved_len = 0x2_0000usize; // 128 KiB (32 pages)
+    // 128 KiB (32 pages), or more if the boot data need it: KMiri keeps them in
+    // reserved memory (`boot_blob`), as a boot loader keeps an initial RAM disk
+    // of any size from the RAM it hands to the kernel.
+    let reserved_len = boot_data_size.next_multiple_of(page).max(0x2_0000);
     let min_headroom = 0x20_0000usize; // 2 MiB above kernel image
     // The top `INTERPRETER_RESERVED_SIZE` bytes are reserved, see there.
     let top = total_mem_size.saturating_sub(INTERPRETER_RESERVED_SIZE);
@@ -345,5 +353,13 @@ pub fn resolve_memory_map(
         entries.sort_by_key(|e| (e.base, e.len));
         return entries;
     }
-    default_memory_map(config.total_mem_size, config.kernel_code_size)
+    // The boot data that KMiri places in reserved memory, each on pages of its
+    // own: the ACPI tables, the command line with its NUL, the initial RAM disk.
+    let pages = |len: usize| len.next_multiple_of(page_size()).max(page_size());
+    let boot_data_size = toml.map_or(0, |toml| {
+        toml.acpi().map_or(0, |_| crate::mirch::ACPI_BLOCK_SIZE)
+            + toml.cmdline().map_or(0, |cmdline| pages(cmdline.len() + 1))
+            + toml.initrd().map_or(0, |initrd| pages(initrd.contents.len()))
+    });
+    default_memory_map(config.total_mem_size, config.kernel_code_size, boot_data_size)
 }
