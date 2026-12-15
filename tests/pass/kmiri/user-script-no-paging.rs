@@ -47,7 +47,8 @@ fn main() {
                         let mut bytes = vec![0u8; a1];
                         unsafe { kern_miri_copy(bytes.as_mut_ptr(), at(a0), a1) };
                         assert_eq!(bytes, b"hi");
-                        (128, [7, 8, 9])
+                        // The last one above `i64::MAX`.
+                        (128, [7, 8, 0x8000_0000_0000_0009])
                     }
                     5 => (0, [0; 3]),
                     6 => break,
@@ -67,7 +68,10 @@ fn main() {
             event => panic!("event {event}"),
         }
     }
-    assert_eq!(calls, [(4, [M, 2, 0, 0]), (5, [7, 8, 9, LEN]), (6, [0, 0, 0, 0])]);
+    assert_eq!(
+        calls,
+        [(4, [M, 2, 0, 0]), (5, [7, 8, 0x8000_0000_0000_0009, LEN]), (6, [0, 0, 0, 0])]
+    );
     assert_eq!(
         accesses,
         [(0, 2, 1), (0x1000, 1, 1), (0x1000, 1, 1), (0, 2, 0)],

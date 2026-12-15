@@ -35,11 +35,14 @@
 //! scripted. A step is one of
 //!
 //! - `nr = N, args = [...]`: a system call. An argument is an integer
-//!   (decimal, `0x`, `0o`, maybe negative) or `$name`, `$name+off`,
-//!   `$name-off`: the return value of the earlier step called `name`.
+//!   (decimal, `0x`, `0o`, maybe negative; up to 64 bits) or `$name`,
+//!   `$name+off`, `$name-off`: the return value of the earlier step called
+//!   `name`.
 //!   `expect`, in the same syntax, checks the return value; it may start
 //!   with `>=`, `>`, `<=`, `<` or `!=` (signed) for a test that only bounds
-//!   the result (a file descriptor is `>= 0`).
+//!   the result (a file descriptor is `>= 0`). Where the kernel returns in
+//!   several registers, `expect` may be a list: its checks go to the return
+//!   value and then the further registers, in order.
 //! - `write = "<addr>", data = "<bytes>"`: the program writes `data` to its
 //!   memory.
 //! - `check = "<addr>", data = "<bytes>"`: the program reads its memory and
@@ -114,15 +117,17 @@ fn parse_int(s: &str) -> Result<i64, String> {
         Some(rest) => (true, rest),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
+    // Up to 64 bits: a register of a 64-bit kernel, such as an address
+    // above `i64::MAX`.
     let value = if let Some(hex) = digits.strip_prefix("0x") {
-        i64::from_str_radix(hex, 16)
+        u64::from_str_radix(hex, 16)
     } else if let Some(oct) = digits.strip_prefix("0o") {
-        i64::from_str_radix(oct, 8)
+        u64::from_str_radix(oct, 8)
     } else {
         digits.parse()
     }
-    .map_err(|err| format!("bad integer `{s}` in the user script: {err}"))?;
-    Ok(if neg { -value } else { value })
+    .map_err(|err| format!("bad integer `{s}` in the user script: {err}"))? as i64;
+    Ok(if neg { value.wrapping_neg() } else { value })
 }
 
 fn eval(expr: &str, values: &BTreeMap<String, u64>) -> Result<u64, String> {
@@ -224,12 +229,22 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 if let Some(name) = &step.name {
                     name_regs(&mut st.values, name);
                 }
-                if let Some(expect) = &step.expect {
-                    if let Err(want) = expect_holds(expect, prev_ret, &st.values)? {
+                let checks = step.expect.as_ref().map_or(&[][..], |e| e.checks());
+                if checks.len() > 4 {
+                    throw_unsup_format!(
+                        "user script step {i}: `expect` has {} checks, for at most four registers",
+                        checks.len()
+                    );
+                }
+                let regs = [prev_ret, more[0], more[1], more[2]];
+                for (reg, (expect, got)) in checks.iter().zip(regs).enumerate() {
+                    if let Err(want) = expect_holds(expect, got, &st.values)? {
+                        let which =
+                            if reg == 0 { String::new() } else { format!(" in register {reg}") };
                         throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script step {i}: system call {} returned {}, expected {want}",
+                            "user script step {i}: system call {} returned {}{which}, expected {want}",
                             step.nr.unwrap_or(0),
-                            prev_ret as i64,
+                            got as i64,
                         )));
                     }
                 }
@@ -460,6 +475,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let value = u64::from_le_bytes(bytes);
                 eprintln!("[kmiri user] step {i}: loaded {} from {} bytes at {addr:#x}", value as i64, loaded.len());
                 if let Some(expect) = &step.expect {
+                    let [expect] = expect.checks() else {
+                        throw_unsup_format!("user script step {i}: a `load` has one value to check")
+                    };
                     if let Err(want) = expect_holds(expect, value, &st.values)? {
                         throw_machine_stop!(TerminationInfo::Abort(format!(
                             "user script step {i}: memory at {addr:#x} holds {}, expected {want}",
