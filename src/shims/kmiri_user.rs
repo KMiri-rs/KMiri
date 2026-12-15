@@ -2,8 +2,9 @@
 //!
 //! Where a kernel natively returns to user mode, its port layer calls
 //! `kern_miri_user_step(prev_ret, out)`, and KMiri takes the next step of the
-//! `[[user.step]]` script of its config. The call returns what the user program
-//! does next:
+//! `[[user.step]]` script of its config (`kern_miri_user_script()` tells
+//! whether the config has one). The call returns what the user program does
+//! next:
 //!
 //! - 0, a system call: `out[0]` is its number and `out[1..7]` are its six
 //!   arguments. `prev_ret` of the next call is its return value.
@@ -14,6 +15,20 @@
 //!   in user mode all that time, with interrupts on: the port layer lets the
 //!   interrupts that became pending in (they enter the kernel from user mode)
 //!   and calls again.
+//! - 3, on a machine without a page table: the program accesses `out[1]`
+//!   bytes at `out[0]`, a write if `out[2]` is 1. Whether user mode may is up
+//!   to the machine's memory protection, which the port layer models (a
+//!   RISC-V PMP): it calls again with `prev_ret` 1 if the access is allowed,
+//!   and KMiri makes it; if not, the access faults as the hardware's would,
+//!   and a later call retries it.
+//!
+//! `prev_ret` is the first register in which the kernel returns to user mode
+//! (the result of a system call), and when the port layer calls, `out[0..3]`
+//! hold the next three, for a kernel whose system calls return several values
+//! (Tock's `a1`..`a3`); ports with one result leave them 0. The step that
+//! made the system call names them `$name`, `$name.1`, `$name.2`, `$name.3`.
+//! The registers the program starts with, at the first call, are `$start`,
+//! `$start.1`, `$start.2`, `$start.3` (Tock's process memory layout).
 //!
 //! The process, its threads, its file table and its address space are the
 //! kernel's own objects. Only what the user program itself would compute is
@@ -46,7 +61,8 @@
 //!
 //! A user access goes through the current page table with the permissions of
 //! user mode (`PageTable::user_walk`); without them the step is a page fault
-//! for the kernel to handle. The memory must be untyped pages, as the frames
+//! for the kernel to handle. Without a page table, the port layer decides
+//! (event 3). The memory must be untyped pages, as the frames
 //! of a user address space are. The script must end with the program's exit:
 //! running past its end is an error. Only one user thread is scripted.
 
@@ -62,6 +78,8 @@ pub struct UserScript {
     next: usize,
     pending: Option<Pending>,
     values: BTreeMap<String, u64>,
+    /// The step whose access the port layer allowed (`Pending::Access`).
+    allowed: Option<usize>,
 }
 
 /// Where the bytes of one page of a user access of the script live.
@@ -79,6 +97,8 @@ enum Pending {
     Syscall(usize),
     /// The access of this step faulted; it is retried.
     Fault(usize),
+    /// The port layer decides whether the access of this step is allowed.
+    Access(usize),
 }
 
 /// What the user program does next.
@@ -86,6 +106,7 @@ pub enum UserEvent {
     Syscall([u64; 7]),
     PageFault { addr: u64, write: bool, present: bool },
     Ran,
+    Access { addr: u64, len: u64, write: bool },
 }
 
 fn parse_int(s: &str) -> Result<i64, String> {
@@ -168,7 +189,7 @@ fn eval_step<'tcx>(expr: &str, values: &BTreeMap<String, u64>) -> InterpResult<'
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
 pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// `kern_miri_user_step`: see the module documentation.
-    fn kmiri_user_step(&mut self, prev_ret: u64) -> InterpResult<'tcx, UserEvent> {
+    fn kmiri_user_step(&mut self, prev_ret: u64, more: [u64; 3]) -> InterpResult<'tcx, UserEvent> {
         let this = self.eval_context_mut();
         let Some(steps) =
             this.machine.kmiri_toml.as_ref().and_then(|toml| toml.user()).map(|u| u.step.clone())
@@ -180,12 +201,28 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         // The kernel returns to user mode: its references to user memory end.
         this.end_user_views()?;
         let mut st = std::mem::take(&mut *this.machine.user_script.borrow_mut());
+        let name_regs = |values: &mut BTreeMap<String, u64>, name: &str| {
+            values.insert(name.to_string(), prev_ret);
+            for (k, value) in more.into_iter().enumerate() {
+                values.insert(format!("{name}.{}", k + 1), value);
+            }
+        };
+        if st.next == 0 && st.pending.is_none() && !st.values.contains_key("start") {
+            name_regs(&mut st.values, "start");
+        }
         match st.pending.take() {
             Some(Pending::Syscall(i)) => {
                 let step = &steps[i];
-                eprintln!("[kmiri user] step {i}: returned {}", prev_ret as i64);
+                if more == [0; 3] {
+                    eprintln!("[kmiri user] step {i}: returned {}", prev_ret as i64);
+                } else {
+                    eprintln!(
+                        "[kmiri user] step {i}: returned {} ({:#x}, {:#x}, {:#x})",
+                        prev_ret as i64, more[0], more[1], more[2]
+                    );
+                }
                 if let Some(name) = &step.name {
-                    st.values.insert(name.clone(), prev_ret);
+                    name_regs(&mut st.values, name);
                 }
                 if let Some(expect) = &step.expect {
                     if let Err(want) = expect_holds(expect, prev_ret, &st.values)? {
@@ -198,6 +235,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 }
             }
             Some(Pending::Fault(i)) => st.next = i,
+            Some(Pending::Access(i)) => {
+                st.next = i;
+                if prev_ret != 0 {
+                    st.allowed = Some(i);
+                }
+            }
             None => {}
         }
         loop {
@@ -317,6 +360,18 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 },
             };
             let data = &data[..];
+            let paging = mirch::physical_mem().page_table().is_some();
+            if !paging && st.allowed != Some(i) {
+                eprintln!(
+                    "[kmiri user] step {i}: asks to {} {} bytes at {addr:#x}",
+                    if write { "write" } else { "read" },
+                    data.len()
+                );
+                st.pending = Some(Pending::Access(i));
+                *this.machine.user_script.borrow_mut() = st;
+                return interp_ok(UserEvent::Access { addr, len: data.len() as u64, write });
+            }
+            st.allowed = None;
             // Translate every page first, so that an access is all or nothing.
             let page = mirch::page_size() as u64;
             let mut chunks = Vec::new();
@@ -324,9 +379,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             while done < data.len() as u64 {
                 let vaddr = addr + done;
                 let n = (page - vaddr % page).min(data.len() as u64 - done);
+                // Without a page table the port layer allowed the access above.
                 let walk = match mirch::physical_mem().page_table() {
                     Some(pt) => pt.user_walk(vaddr as usize, write),
-                    None => Err(false),
+                    None => Ok(vaddr as usize),
                 };
                 if let Err(present) = walk {
                     eprintln!(

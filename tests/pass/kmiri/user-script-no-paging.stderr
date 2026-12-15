@@ -1,0 +1,12 @@
+[kmiri user] step 0: asks to write 2 bytes at $HEX
+[kmiri user] step 0: wrote 2 bytes at $HEX
+[kmiri user] step 1: syscall ID($HEX, 0x2)
+[kmiri user] step 1: returned 128 (0x7, 0x8, 0x9)
+[kmiri user] step 2: syscall ID(0x7, 0x8, 0x9, $HEX)
+[kmiri user] step 2: returned 0
+[kmiri user] step 3: asks to write 1 bytes at $HEX
+[kmiri user] step 3: asks to write 1 bytes at $HEX
+[kmiri user] step 3: wrote 1 bytes at $HEX
+[kmiri user] step 4: asks to read 2 bytes at $HEX
+[kmiri user] step 4: checked 2 bytes at $HEX
+[kmiri user] step 5: syscall ID(0x0)
