@@ -392,6 +392,26 @@ else \
 fi
 endef
 
+# Asterinas' full kernel (asterinas/kernel) with the system-call script of
+# tests/asterinas-user/kmiri.toml as its init process (init.c is the same
+# program, built natively, for the initramfs that the kernel loads): every step
+# returns what the script expects, the timer interrupt injected while the
+# program runs in user mode arrives there (between steps 6 and 7) and traps out
+# of it, and the kernel sees the init process exit with code 0, after which it
+# panics and powers off, as natively.
+define RUN_ASTERINAS_USER_TEST
+log=$$(mktemp); t=$(PROJ)/tests/asterinas-user; \
+gcc -static -nostdlib -O1 -fno-stack-protector -o $$t/init $$t/init.c && python3 $$t/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
+(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "[kmiri user] step 10: syscall 231(0x0)" "$$log" && grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log" && \
+	awk '/\[kmiri user\] step 6: ran for/ { r = 1; next } r && /action=delivered vector=33 / { d = 1 } /\[kmiri user\] step 7: / { s = 1; exit } END { exit !(d && s) }' "$$log"; then \
+	echo "Observed the init script running to exit_group(0), with a timer interrupt in user mode."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "asterinas-user failed to run its init script to exit_group(0) with a timer interrupt in user mode"; exit 1; \
+fi
+endef
+
 define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
@@ -448,7 +468,8 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    arch-fs-gs-base \
                    cpu-local-overaligned \
                    task-double-run \
-                   irq-nounwind-panic
+                   irq-nounwind-panic \
+                   asterinas-user
 .PHONY: asterinas-test-all
 asterinas-test-all: install install-osdk
 	set -eu; \
@@ -500,6 +521,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_VIRTIO_NET_Q35_TEST); \
 		elif [ "$${test}" = pit-tsc-calibration ]; then \
 			$(RUN_PIT_TSC_CALIBRATION_TEST); \
+		elif [ "$${test}" = asterinas-user ]; then \
+			$(RUN_ASTERINAS_USER_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \
