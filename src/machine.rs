@@ -1428,13 +1428,14 @@ impl<'tcx> MiriMachine<'tcx> {
             // their first event.
             next_device_event: 0,
             hpet_legacy: false,
-            clock: mirch::Clock::new(
-                config
-                    .kmiri_toml
-                    .as_ref()
-                    .and_then(|toml| toml.clint())
-                    .map_or(1, |clint| clint.basic_blocks_per_tick),
-            ),
+            clock: {
+                let clint = config.kmiri_toml.as_ref().and_then(|toml| toml.clint());
+                // Without a CLINT (x86) a tick is a nanosecond (`clock.rs`).
+                mirch::Clock::new(
+                    clint.map_or(1, |clint| clint.basic_blocks_per_tick),
+                    clint.map_or(1_000_000_000, |clint| clint.timebase_frequency),
+                )
+            },
             device_acting: None,
             in_dma: false,
             clint: config

@@ -52,10 +52,19 @@ pub struct ClintConfigToml {
     /// (`clock.rs`).
     #[serde(default = "default_basic_blocks_per_tick")]
     pub basic_blocks_per_tick: u64,
+    /// `mtime` ticks per second, as the device tree's `timebase-frequency`
+    /// tells the kernel: 10 MHz on QEMU's `virt`. Spans of real time in the
+    /// KMiri config go by it (`clock.rs`).
+    #[serde(default = "default_timebase_frequency")]
+    pub timebase_frequency: u64,
 }
 
 fn default_basic_blocks_per_tick() -> u64 {
     1
+}
+
+fn default_timebase_frequency() -> u64 {
+    10_000_000
 }
 
 /// The size of the register window.

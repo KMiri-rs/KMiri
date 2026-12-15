@@ -59,7 +59,7 @@
 //!   later steps use it as `$name`: a file descriptor that `pipe` wrote to
 //!   memory. An `expect` checks it as it checks a return value.
 //! - `run = "<nanoseconds>"`: the program computes for that long: the
-//!   machine's time moves on by it. Without such a step the program takes no
+//!   machine's time moves on by it (in the machine's ticks, `clock.rs`). Without such a step the program takes no
 //!   time, and a timer never fires while the CPU is in user mode.
 //!
 //! A user access goes through the current page table with the permissions of
@@ -274,7 +274,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let nanos = eval_step(run, &st.values)?;
                 let now = this.machine.time_now();
                 let blocks = this.machine.basic_block_count;
-                this.machine.clock.set(now.saturating_add(nanos), blocks);
+                let ticks = this.machine.clock.ticks_from_nanos(nanos);
+                this.machine.clock.set(now.saturating_add(ticks), blocks);
                 // A device whose time has come acts before the next basic block.
                 this.machine.next_device_event = 0;
                 eprintln!("[kmiri user] step {i}: ran for {nanos} ns");
