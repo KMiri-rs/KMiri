@@ -133,6 +133,56 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(def_id == Some(instance.def_id()))
     }
 
+    /// KMiri: is `instance` the `unwinding` crate's `_Unwind_Backtrace`?
+    fn is_kmiri_backtrace(&mut self, instance: ty::Instance<'tcx>) -> InterpResult<'tcx, bool> {
+        let this = self.eval_context_mut();
+        let def_id = match this.machine.kmiri_backtrace {
+            Some(def_id) => def_id,
+            None => {
+                let def_id = this
+                    .lookup_exported_symbol(Symbol::intern("_Unwind_Backtrace"))?
+                    .map(|instance| instance.def_id());
+                this.machine.kmiri_backtrace = Some(def_id);
+                def_id
+            }
+        };
+        interp_ok(def_id == Some(instance.def_id()))
+    }
+
+    /// KMiri: `_Unwind_Backtrace(trace: UnwindTraceFn, trace_argument: *mut c_void)
+    /// -> UnwindReasonCode` of the `unwinding` crate (OSTD's `print_stack_trace`).
+    ///
+    /// Natively it captures the registers with inline asm, walks the stack with the
+    /// `.eh_frame` unwind tables, and calls `trace` for each frame with a context whose
+    /// registers `_Unwind_GetIP`/`_Unwind_GetGR` read. Here there are neither machine
+    /// registers nor unwind tables: the stack is Miri's. So the walk finds no frame that it
+    /// could hand to `trace` and returns `END_OF_STACK`, as at the end of a native walk;
+    /// the frames go to stderr instead, as Miri prints them.
+    fn kmiri_backtrace(
+        &mut self,
+        abi: &FnAbi<'tcx, Ty<'tcx>>,
+        args: &[OpTy<'tcx>],
+        dest: &PlaceTy<'tcx>,
+    ) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        if abi.conv != CanonAbi::C {
+            throw_ub_format!("`_Unwind_Backtrace` called with calling convention {:?}", abi.conv);
+        }
+        if args.len() != 2 {
+            throw_ub_format!(
+                "`_Unwind_Backtrace` called with {} arguments, expected 2",
+                args.len()
+            );
+        }
+        eprintln!("KMiri: _Unwind_Backtrace: the stack of thread {:?}:", this.active_thread());
+        for (i, frame) in this.active_thread_stack().iter().rev().enumerate() {
+            eprintln!("{i:4}: {}", frame.instance());
+        }
+        const END_OF_STACK: i128 = 5; // `UnwindReasonCode::END_OF_STACK`
+        this.write_scalar(Scalar::from_int(END_OF_STACK, dest.layout.size), dest)?;
+        interp_ok(())
+    }
+
     /// KMiri: `_Unwind_RaiseException(exception: *mut UnwindException) -> UnwindReasonCode`
     /// of the `unwinding` crate (OSTD's `begin_panic` ends here).
     ///
