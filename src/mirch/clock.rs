@@ -4,8 +4,8 @@
 //! It advances by one every `basic_blocks_per_tick` basic blocks that any CPU
 //! executes. When every CPU waits for an interrupt, it jumps to the earliest
 //! event that can wake one (`concurrency/scheduler.rs`): a CLINT timer
-//! compare value or the next time a device changes by itself. A store to the
-//! CLINT's `mtime` sets it.
+//! compare value, the next periodic tick of `[irq]`, or the next time a device
+//! changes by itself. A store to the CLINT's `mtime` sets it.
 //!
 //! The rate is `basic_blocks_per_tick` of `[clint]` if the KMiri config has
 //! one, as the CLINT's `mtime` was the machine's only time before; without a

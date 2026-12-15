@@ -784,6 +784,10 @@ pub struct MiriMachine<'tcx> {
     pub(crate) next_irq_event_id: u64,
     pub(crate) irq_entry: Option<Instance<'tcx>>,
     pub(crate) timer_vector: Option<u8>,
+    /// The time that went by while every CPU was halted, which the periodic
+    /// tick of `[irq]` (`tick_interval_basic_blocks`) counts on top of
+    /// `irq_count`, as a timer counts time whether or not a CPU executes.
+    pub(crate) periodic_tick_phase: u64,
 
     /// Handle of the optional shared object file for native functions.
     #[cfg(all(feature = "native-lib", unix))]
@@ -1007,6 +1011,29 @@ impl<'tcx> MiriMachine<'tcx> {
         self.clock.now(self.basic_block_count)
     }
 
+    /// Moves the time on to `time` while every CPU is halted. The periodic
+    /// tick of `[irq]` counts this time too (`periodic_tick_phase`), so it
+    /// keeps its period across the halt.
+    pub(crate) fn skip_halted_time(&mut self, time: u64) {
+        let skipped = time.wrapping_sub(self.time_now());
+        self.periodic_tick_phase = self.periodic_tick_phase.wrapping_add(skipped);
+        self.clock.set(time, self.basic_block_count);
+    }
+
+    /// When the periodic tick of `[irq]` (`tick_interval_basic_blocks`) fires
+    /// next if every CPU stays halted until then, if it fires at all. The tick
+    /// excludes a CLINT, so the time is one tick per basic block and the tick
+    /// fires every `tick_interval_basic_blocks` ticks of it; while every CPU is
+    /// halted one count of the counter (`unit`) is one tick of time.
+    pub(crate) fn next_periodic_tick_time(&self) -> Option<u64> {
+        let interval = self.irq_config.tick_interval_basic_blocks();
+        if interval == 0 || self.irq_entry.is_none() || self.timer_vector.is_none() {
+            return None;
+        }
+        let since_last = self.irq_count().wrapping_add(self.periodic_tick_phase) % interval;
+        Some(self.time_now().saturating_add(interval - since_last))
+    }
+
     /// For an error in a DMA access (`mirch/dma.rs`): which device made the
     /// access, and what the code in the report is.
     pub(crate) fn device_acting_note(&self) -> Option<String> {
@@ -1149,7 +1176,9 @@ impl<'tcx> MiriMachine<'tcx> {
 
         let count = self.irq_count();
         let periodic = self.irq_config.tick_interval_basic_blocks() != 0
-            && count.is_multiple_of(self.irq_config.tick_interval_basic_blocks());
+            && count
+                .wrapping_add(self.periodic_tick_phase)
+                .is_multiple_of(self.irq_config.tick_interval_basic_blocks());
         let fixed = self.irq_config.inject_at_basic_blocks().contains(&count);
         let random = self.irq_config.random_injection_rate() > 0.0
             && self.irq_rng.random_bool(self.irq_config.random_injection_rate());
@@ -1452,6 +1481,7 @@ impl<'tcx> MiriMachine<'tcx> {
             next_irq_event_id: 0,
             irq_entry: None,
             timer_vector: None,
+            periodic_tick_phase: 0,
             monotonic_clock: MonotonicClock::new(config.isolated_op == IsolatedOp::Allow),
             semihosting_cmdline: config.args.join(" "),
             #[cfg(all(feature = "native-lib", unix))]
