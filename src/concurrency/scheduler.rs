@@ -148,13 +148,15 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 ecx.machine.threads.apply_cpu_switch();
                 return interp_ok(SchedulingAction::ExecuteStep);
             }
-            // Time moves on to the next CLINT timer interrupt of a halted CPU
-            // or the next time a device changes by itself, until one of them
-            // wakes a CPU; nothing else would happen before.
+            // Time moves on to the next CLINT timer interrupt of a halted CPU,
+            // the next periodic tick of `[irq]`, or the next time a device
+            // changes by itself, until one of them wakes a CPU; nothing else
+            // would happen before. A CPU halted in `hlt` on hardware likewise
+            // sleeps until its timer interrupts while the machine's clock (the
+            // TSC on x86) keeps counting.
             let halted: Vec<usize> = (0..ecx.machine.threads.num_cpus())
                 .filter(|&c| ecx.machine.threads.is_cpu_halted(c))
                 .collect();
-            let block_count = ecx.machine.basic_block_count;
             // A CPU whose timer interrupt is masked is not woken by it.
             let timer_cpus: Vec<usize> = halted
                 .iter()
@@ -171,6 +173,7 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
             // nothing is taken to wake one.
             const MAX_IDLE_TICKS: u64 = 3_600_000_000_000;
             let give_up = ecx.machine.time_now().saturating_add(MAX_IDLE_TICKS);
+            let tick_at = ecx.machine.next_periodic_tick_time();
             loop {
                 let now = ecx.machine.time_now();
                 let clint = ecx.machine.clint.as_ref();
@@ -178,18 +181,30 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                     .iter()
                     .filter_map(|&c| clint.map(|clint| clint.mtimecmp(c)))
                     .chain([ecx.machine.next_device_event])
+                    .chain(tick_at)
                     .filter(|&t| t > now && t != u64::MAX)
                     .min()
                 else {
                     break;
                 };
-                ecx.machine.clock.set(next, block_count);
+                ecx.machine.skip_halted_time(next);
                 crate::mirch::advance_devices(ecx)?;
                 woken = halted.iter().copied().filter(|&c| ecx.machine.irq_pending(c)).collect();
-                if !woken.is_empty() || next >= give_up {
+                if !woken.is_empty() || Some(next) == tick_at || next >= give_up {
                     break;
                 }
             }
+            // The periodic tick wakes a halted CPU as below when no CPU is
+            // woken otherwise, now that its time has come.
+            let tick_cpu = (tick_at == Some(ecx.machine.time_now())).then(|| {
+                if ecx.machine.irq_config.trace() {
+                    eprintln!(
+                        "KMiri IRQ: action=time-skipped time={} reason=all-halted-tick",
+                        ecx.machine.time_now(),
+                    );
+                }
+                queue_halted_tick(ecx, &halted)
+            });
             if !woken.is_empty() {
                 for &cpu in &woken {
                     ecx.machine.threads.set_cpu_halted(cpu, false);
@@ -204,6 +219,10 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 }
                 return interp_ok(SchedulingAction::ExecuteStep);
             }
+            if let Some(cpu) = tick_cpu {
+                ecx.machine.threads.set_active_cpu(cpu);
+                return interp_ok(SchedulingAction::ExecuteStep);
+            }
             let timer_can_fire = ecx.machine.irq_entry.is_some()
                 && ecx.machine.timer_vector.is_some()
                 && (ecx.machine.irq_config.tick_interval_basic_blocks() != 0
@@ -215,19 +234,8 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                         .iter()
                         .any(|&b| b > ecx.machine.irq_count()));
             if timer_can_fire {
-                let idx = ecx.machine.irq_rng.random_range(0..halted.len());
-                let cpu = halted[idx];
-                let vector = ecx.machine.timer_vector.unwrap();
-                let event_id = ecx.machine.queue_irq(cpu, vector, crate::machine::IrqSource::Timer);
+                let cpu = queue_halted_tick(ecx, &halted);
                 ecx.machine.threads.set_active_cpu(cpu);
-                if ecx.machine.irq_config.trace() {
-                    eprintln!(
-                        "KMiri IRQ: event={event_id} cpu={cpu} action=timer-queued vector={vector} source=Timer block={} IF={} pending={} reason=all-halted",
-                        ecx.machine.basic_block_count,
-                        ecx.machine.irq_cpus[cpu].enabled,
-                        ecx.machine.irq_cpus[cpu].pending.len(),
-                    );
-                }
                 return interp_ok(SchedulingAction::ExecuteStep);
             }
             // Another CPU's context may be blocked (on a timeout or host I/O). Let Miri's
@@ -567,4 +575,23 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
         }
     }
+}
+
+/// Queues the timer interrupt that the injection counters of `[irq]` give
+/// when every CPU is halted on one of the halted CPUs `halted`, chosen at
+/// random, and returns it.
+fn queue_halted_tick<'tcx>(ecx: &mut MiriInterpCx<'tcx>, halted: &[usize]) -> usize {
+    let idx = ecx.machine.irq_rng.random_range(0..halted.len());
+    let cpu = halted[idx];
+    let vector = ecx.machine.timer_vector.unwrap();
+    let event_id = ecx.machine.queue_irq(cpu, vector, crate::machine::IrqSource::Timer);
+    if ecx.machine.irq_config.trace() {
+        eprintln!(
+            "KMiri IRQ: event={event_id} cpu={cpu} action=timer-queued vector={vector} source=Timer block={} IF={} pending={} reason=all-halted",
+            ecx.machine.basic_block_count,
+            ecx.machine.irq_cpus[cpu].enabled,
+            ecx.machine.irq_cpus[cpu].pending.len(),
+        );
+    }
+    cpu
 }
