@@ -1,0 +1,13 @@
+page_table = false
+total_mem_size = 0x08000000
+
+# The user program of the user-script-unexpected-register test: a system call
+# whose second return register is not what the script expects.
+[[user.step]]
+nr = 4
+args = ["1"]
+expect = ["128", "7"]
+
+[[user.step]]
+nr = 6
+args = ["0"]

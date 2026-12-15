@@ -244,6 +244,25 @@ pub struct UserToml {
     pub step: Vec<UserStepToml>,
 }
 
+/// The `expect` of a `[[user.step]]`: a check of the return value, or a list
+/// of checks of the registers the kernel returns in, in order (Tock returns in
+/// four).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum UserExpect {
+    One(String),
+    Regs(Vec<String>),
+}
+
+impl UserExpect {
+    pub fn checks(&self) -> &[String] {
+        match self {
+            UserExpect::One(check) => std::slice::from_ref(check),
+            UserExpect::Regs(checks) => checks,
+        }
+    }
+}
+
 /// One `[[user.step]]` (`shims/kmiri_user.rs`).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -252,7 +271,7 @@ pub struct UserStepToml {
     #[serde(default)]
     pub args: Vec<String>,
     pub name: Option<String>,
-    pub expect: Option<String>,
+    pub expect: Option<UserExpect>,
     pub write: Option<String>,
     pub check: Option<String>,
     pub data: Option<String>,

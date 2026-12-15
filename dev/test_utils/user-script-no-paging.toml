@@ -1,0 +1,40 @@
+page_table = false
+total_mem_size = 0x08000000
+
+# The memory the kernel gives the program, from its allocator's pool, as Tock
+# gives a process its memory.
+[[pool]]
+name = "AppMem"
+base_addr = 0x2000000
+size = 0x10000
+
+# The user program of the user-script-no-paging test, on a machine without a
+# page table, whose system calls return in four registers (as Tock's): its
+# memory is where its start registers say ($start.1), and the further results
+# of a system call are `$name.1`..`$name.3`, which a list in `expect` checks.
+[[user.step]]
+write = "$start.1"
+data = "hi"
+
+[[user.step]]
+nr = 4
+args = ["$start.1", "2"]
+name = "r"
+expect = ["128", "7", "8", "0x8000000000000009"]
+
+[[user.step]]
+nr = 5
+args = ["$r.1", "$r.2", "$r.3", "$start.2"]
+expect = "0"
+
+[[user.step]]
+write = "$start.1+0x1000"
+data = "x"
+
+[[user.step]]
+check = "$start.1"
+data = "hi"
+
+[[user.step]]
+nr = 6
+args = ["0"]

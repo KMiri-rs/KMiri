@@ -13,6 +13,7 @@ fn main() {
     unsafe {
         assert_eq!(kern_miri_user_step(0, &mut out), 0);
         assert_eq!(out[0], 2);
+        out = [0; 7]; // no further return registers
         kern_miri_user_step(-2isize as usize, &mut out); //~ ERROR: system call 2 returned -2, expected >= 0
     }
 }

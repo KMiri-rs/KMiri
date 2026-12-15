@@ -1329,20 +1329,41 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_scalar(Scalar::from_target_usize(size, ecx), &place)?;
                 ecx.write_scalar(Scalar::from_target_usize(base, ecx), dest)?;
             }
+            // Whether the KMiri config has a user program (`shims/kmiri_user.rs`).
+            "kern_miri_user_script" => {
+                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let has = ecx
+                    .machine
+                    .kmiri_toml
+                    .as_ref()
+                    .and_then(|toml| toml.user())
+                    .is_some_and(|user| !user.step.is_empty());
+                ecx.write_scalar(Scalar::from_bool(has), dest)?;
+            }
             // What the user program does next (`shims/kmiri_user.rs`).
             "kern_miri_user_step" => {
                 let [prev_ret, out] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let prev_ret = ecx.read_target_usize(prev_ret)?;
                 let out = ecx.read_pointer(out)?;
-                let (kind, values) = match ecx.kmiri_user_step(prev_ret)? {
+                let word = ecx.pointer_size().bytes();
+                // On the way in, `out[0..3]` hold the further return registers.
+                let mut more = [0u64; 3];
+                for (i, value) in more.iter_mut().enumerate() {
+                    let ptr = out.wrapping_offset(Size::from_bytes(word * i as u64), ecx);
+                    let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
+                    *value = ecx.read_target_usize(&place)?;
+                }
+                let (kind, values) = match ecx.kmiri_user_step(prev_ret, more)? {
                     crate::shims::kmiri_user::UserEvent::Syscall(regs) => (0, regs),
                     crate::shims::kmiri_user::UserEvent::PageFault { addr, write, present } =>
                         (1, [addr, write as u64, present as u64, 0, 0, 0, 0]),
                     crate::shims::kmiri_user::UserEvent::Ran => (2, [0; 7]),
+                    crate::shims::kmiri_user::UserEvent::Access { addr, len, write } =>
+                        (3, [addr, len, write as u64, 0, 0, 0, 0]),
                 };
                 for (i, value) in values.into_iter().enumerate() {
-                    let ptr = out.wrapping_offset(Size::from_bytes(8 * i as u64), ecx);
+                    let ptr = out.wrapping_offset(Size::from_bytes(word * i as u64), ecx);
                     let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
                     ecx.write_scalar(Scalar::from_target_usize(value, ecx), &place)?;
                 }
