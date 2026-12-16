@@ -1,9 +1,7 @@
-//@revisions: inline file syz
+//@revisions: inline file
 //@compile-flags: -Zmiri-permissive-provenance
 //@[inline]compile-flags: -Zkmiri-toml=dev/test_utils/user-script.toml
 //@[file]compile-flags: -Zkmiri-toml=dev/test_utils/user-script-file.toml
-//@[syz]compile-flags: -Zkmiri-toml=dev/test_utils/user-script-syz.toml
-//@[syz]rustc-env: KMIRI_SYZ2KMIRI=dev/test_utils/syz2kmiri-stand-in.sh
 
 //! The user program is a script of system calls (`[[user.step]]`). Where a
 //! kernel would return to user mode it calls `kern_miri_user_step`, which
@@ -19,11 +17,9 @@
 //! The bytes of a write or a check are text, or hex digits for bytes that are
 //! no text; a check can compare under a mask. A value, such as an earlier
 //! result, can be written as bytes, and bytes can be read back as a value.
-//! An `expect` can bound a result instead of naming it. A result can have a
-//! default, for when its call failed, as syzkaller's programs use results.
+//! An `expect` can bound a result instead of naming it.
 //!
-//! The steps are the same inline in the config, in a file of their own, and
-//! converted from a `.syz` program (here by a stand-in for the converter).
+//! The steps are the same inline in the config and in a file of their own.
 //!
 //! The kernel here maps the buffer lazily, first read-only and on the next
 //! fault writable, and has two system calls that use the user's buffer.
@@ -120,5 +116,5 @@ fn main() {
         }
     }
     assert_eq!(faults, [(U, 1, 0), (U, 1, 1)], "missing, then read-only");
-    assert_eq!(written, ["hello", "pool", "hell", "po"]);
+    assert_eq!(written, ["hello", "pool"]);
 }

@@ -92,41 +92,6 @@ nr = 0
 args = ["0", "$p+15", "3"]
 expect = ">= 3"
 
-# Results that later steps use only if their call succeeded, as in
-# syzkaller's programs: a failed call's `$bad` is its default, and a `load`
-# after a failed call does not happen.
-[[step]]
-nr = 1
-args = ["7", "$buf", "5"]
-name = "bad"
-default = "4"
-expect = "-9"
-
-[[step]]
-load = "$buf+0x200020"
-size = 8
-name = "skipped"
-default = "2"
-
-[[step]]
-nr = 1
-args = ["1", "$buf", "$bad"]
-name = "good"
-default = "0"
-expect = "4"
-
-[[step]]
-load = "$buf+0x200020"
-size = 1
-name = "low2"
-default = "9"
-expect = "1"
-
-[[step]]
-nr = 1
-args = ["1", "$buf+0x200000", "$skipped"]
-expect = "$low2+1"
-
 [[step]]
 nr = 60
 args = ["0"]
