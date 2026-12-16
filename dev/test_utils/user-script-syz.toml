@@ -1,6 +1,0 @@
-total_mem_size = 0x08000000
-
-# The user program of the user-script test as a syzkaller program, which the
-# converter of KMIRI_SYZ2KMIRI turns into steps.
-[user]
-program = "user-script.syz"

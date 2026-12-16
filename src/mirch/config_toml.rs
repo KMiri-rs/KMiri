@@ -242,12 +242,8 @@ pub struct InitrdToml {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserToml {
-    /// The file of the user program. A relative path is taken from the
-    /// directory of the configuration file. A `.syz` file is a program in
-    /// syzkaller's text format, which the converter named by the environment
-    /// variable `KMIRI_SYZ2KMIRI` (`tool/syz2kmiri` of the KMiri-rs
-    /// repository) turns into steps; a `.toml` file has the steps as
-    /// `[[step]]` tables.
+    /// The file of the user program: its steps as `[[step]]` tables. A
+    /// relative path is taken from the directory of the configuration file.
     #[serde(default)]
     pub program: Option<String>,
     #[serde(default)]
@@ -262,53 +258,12 @@ struct UserProgramToml {
     step: Vec<UserStepToml>,
 }
 
-/// The environment variable that names the converter of `.syz` programs.
-pub const SYZ2KMIRI_ENV: &str = "KMIRI_SYZ2KMIRI";
-
 /// Reads the steps of the user program in `file` (`[user] program`).
 fn load_user_program(file: &Path) -> Result<Vec<UserStepToml>, String> {
-    let syz = match file.extension().and_then(|ext| ext.to_str()) {
-        Some("syz") => true,
-        Some("toml") => false,
-        _ => return Err(format!(
-            "the user program `{}` is a syzkaller program (`.syz`) or a file of steps (`.toml`)",
-            file.display()
-        )),
-    };
-    let text = if syz {
-        let Some(conv) = std::env::var_os(SYZ2KMIRI_ENV) else {
-            return Err(format!(
-                "the user program `{}` is a syzkaller program: set {SYZ2KMIRI_ENV} to the converter \
-                 `syz2kmiri`, built by `tool/syz2kmiri/build.sh` of the KMiri-rs repository",
-                file.display()
-            ));
-        };
-        let conv = Path::new(&conv);
-        let out = std::process::Command::new(conv).arg(file).output().map_err(|err| {
-            format!("failed to run `{}` ({SYZ2KMIRI_ENV}) on `{}`: {err}", conv.display(), file.display())
-        })?;
-        if !out.status.success() {
-            return Err(format!(
-                "`{}` ({SYZ2KMIRI_ENV}) failed to convert `{}`: {}",
-                conv.display(),
-                file.display(),
-                String::from_utf8_lossy(&out.stderr).trim_end()
-            ));
-        }
-        String::from_utf8(out.stdout).map_err(|err| {
-            format!("`{}` ({SYZ2KMIRI_ENV}) printed no text for `{}`: {err}", conv.display(), file.display())
-        })?
-    } else {
-        fs::read_to_string(file)
-            .map_err(|err| format!("failed to read the user program `{}`: {err}", file.display()))?
-    };
-    let program: UserProgramToml = basic_toml::from_str(&text).map_err(|err| {
-        format!(
-            "failed to parse the user program `{}`{}: {err}",
-            file.display(),
-            if syz { " as converted to steps" } else { "" }
-        )
-    })?;
+    let text = fs::read_to_string(file)
+        .map_err(|err| format!("failed to read the user program `{}`: {err}", file.display()))?;
+    let program: UserProgramToml = basic_toml::from_str(&text)
+        .map_err(|err| format!("failed to parse the user program `{}`: {err}", file.display()))?;
     Ok(program.step)
 }
 
@@ -349,7 +304,6 @@ pub struct UserStepToml {
     pub size: Option<u64>,
     pub load: Option<String>,
     pub run: Option<String>,
-    pub default: Option<String>,
 }
 
 /// Kind of a firmware memory map entry in `kmiri.toml`.
@@ -1280,8 +1234,7 @@ pub struct KAlloc {
     pub contents: Vec<u8>,
 }
 
-/// `[user] program`: a file of steps, but not with inline steps too, and only
-/// `.syz` or `.toml`.
+/// `[user] program`: a file of steps, but not with inline steps too.
 #[test]
 fn user_program() {
     let dir = std::env::temp_dir().join(format!("kmiri-user-program-{}", std::process::id()));
@@ -1296,8 +1249,8 @@ fn user_program() {
     assert_eq!((steps.len(), steps[0].nr), (1, Some(60)));
     let both = config("[user]\nprogram = \"p.toml\"\n[[user.step]]\nnr = 60\n").unwrap_err();
     assert!(both.contains("both a `program` and `[[user.step]]`s"), "{both}");
-    let other = config("[user]\nprogram = \"p.txt\"\n").unwrap_err();
-    assert!(other.contains("(`.syz`) or a file of steps (`.toml`)"), "{other}");
+    let missing = config("[user]\nprogram = \"q.toml\"\n").unwrap_err();
+    assert!(missing.contains("failed to read the user program"), "{missing}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
