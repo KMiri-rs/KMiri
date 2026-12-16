@@ -1,0 +1,5 @@
+total_mem_size = 0x08000000
+
+# The user program of the user-script test, in a file of its own.
+[user]
+program = "user-script.steps.toml"

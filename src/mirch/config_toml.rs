@@ -237,11 +237,79 @@ pub struct InitrdToml {
     pub contents: Vec<u8>,
 }
 
-/// `[user]`: the steps of the user program (`shims/kmiri_user.rs`).
+/// `[user]`: the steps of the user program (`shims/kmiri_user.rs`), inline as
+/// `[[user.step]]`, or in the file `program`.
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserToml {
+    /// The file of the user program. A relative path is taken from the
+    /// directory of the configuration file. A `.syz` file is a program in
+    /// syzkaller's text format, which the converter named by the environment
+    /// variable `KMIRI_SYZ2KMIRI` (`tool/syz2kmiri` of the KMiri-rs
+    /// repository) turns into steps; a `.toml` file has the steps as
+    /// `[[step]]` tables.
+    #[serde(default)]
+    pub program: Option<String>,
     #[serde(default)]
     pub step: Vec<UserStepToml>,
+}
+
+/// A file of steps (`[user] program`): `[[step]]` tables.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserProgramToml {
+    #[serde(default)]
+    step: Vec<UserStepToml>,
+}
+
+/// The environment variable that names the converter of `.syz` programs.
+pub const SYZ2KMIRI_ENV: &str = "KMIRI_SYZ2KMIRI";
+
+/// Reads the steps of the user program in `file` (`[user] program`).
+fn load_user_program(file: &Path) -> Result<Vec<UserStepToml>, String> {
+    let syz = match file.extension().and_then(|ext| ext.to_str()) {
+        Some("syz") => true,
+        Some("toml") => false,
+        _ => return Err(format!(
+            "the user program `{}` is a syzkaller program (`.syz`) or a file of steps (`.toml`)",
+            file.display()
+        )),
+    };
+    let text = if syz {
+        let Some(conv) = std::env::var_os(SYZ2KMIRI_ENV) else {
+            return Err(format!(
+                "the user program `{}` is a syzkaller program: set {SYZ2KMIRI_ENV} to the converter \
+                 `syz2kmiri`, built by `tool/syz2kmiri/build.sh` of the KMiri-rs repository",
+                file.display()
+            ));
+        };
+        let conv = Path::new(&conv);
+        let out = std::process::Command::new(conv).arg(file).output().map_err(|err| {
+            format!("failed to run `{}` ({SYZ2KMIRI_ENV}) on `{}`: {err}", conv.display(), file.display())
+        })?;
+        if !out.status.success() {
+            return Err(format!(
+                "`{}` ({SYZ2KMIRI_ENV}) failed to convert `{}`: {}",
+                conv.display(),
+                file.display(),
+                String::from_utf8_lossy(&out.stderr).trim_end()
+            ));
+        }
+        String::from_utf8(out.stdout).map_err(|err| {
+            format!("`{}` ({SYZ2KMIRI_ENV}) printed no text for `{}`: {err}", conv.display(), file.display())
+        })?
+    } else {
+        fs::read_to_string(file)
+            .map_err(|err| format!("failed to read the user program `{}`: {err}", file.display()))?
+    };
+    let program: UserProgramToml = basic_toml::from_str(&text).map_err(|err| {
+        format!(
+            "failed to parse the user program `{}`{}: {err}",
+            file.display(),
+            if syz { " as converted to steps" } else { "" }
+        )
+    })?;
+    Ok(program.step)
 }
 
 /// The `expect` of a `[[user.step]]`: a check of the return value, or a list
@@ -281,6 +349,7 @@ pub struct UserStepToml {
     pub size: Option<u64>,
     pub load: Option<String>,
     pub run: Option<String>,
+    pub default: Option<String>,
 }
 
 /// Kind of a firmware memory map entry in `kmiri.toml`.
@@ -527,6 +596,17 @@ impl KMiriConfigToml {
             for blk in &mut config.virtio_blk_pci {
                 super::virtio_blk::load_disk_image(dir, &blk.file, &mut blk.capacity_sectors, &mut blk.image)
                     .map_err(|err| invalid("[[virtio_blk_pci]]", err))?;
+            }
+        }
+        if let Some(user) = &mut config.user {
+            if let Some(program) = &user.program {
+                if !user.step.is_empty() {
+                    return Err(format!(
+                        "`[user]` in `{}` has both a `program` and `[[user.step]]`s: the steps are in one place",
+                        path.display()
+                    ));
+                }
+                user.step = load_user_program(&path.parent().unwrap_or(Path::new(".")).join(program))?;
             }
         }
         if let Some(initrd) = &mut config.initrd {
@@ -1198,6 +1278,27 @@ pub struct KAlloc {
     /// The contents of `file`, read when the configuration is loaded.
     #[serde(skip)]
     pub contents: Vec<u8>,
+}
+
+/// `[user] program`: a file of steps, but not with inline steps too, and only
+/// `.syz` or `.toml`.
+#[test]
+fn user_program() {
+    let dir = std::env::temp_dir().join(format!("kmiri-user-program-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("p.toml"), "[[step]]\nnr = 60\nargs = [\"0\"]\n").unwrap();
+    let config = |text: &str| {
+        let path = dir.join("kmiri.toml");
+        fs::write(&path, format!("total_mem_size = 0x1000000\n{text}")).unwrap();
+        KMiriConfigToml::new(&path)
+    };
+    let steps = config("[user]\nprogram = \"p.toml\"\n").unwrap().user.unwrap().step;
+    assert_eq!((steps.len(), steps[0].nr), (1, Some(60)));
+    let both = config("[user]\nprogram = \"p.toml\"\n[[user.step]]\nnr = 60\n").unwrap_err();
+    assert!(both.contains("both a `program` and `[[user.step]]`s"), "{both}");
+    let other = config("[user]\nprogram = \"p.txt\"\n").unwrap_err();
+    assert!(other.contains("(`.syz`) or a file of steps (`.toml`)"), "{other}");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

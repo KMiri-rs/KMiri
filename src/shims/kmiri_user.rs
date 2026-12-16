@@ -62,6 +62,19 @@
 //!   machine's time moves on by it (in the machine's ticks, `clock.rs`). Without such a step the program takes no
 //!   time, and a timer never fires while the CPU is in user mode.
 //!
+//! A system call or a `load` with a `name` can have `default = "<integer>"`,
+//! for a kernel with Linux's system call ABI: the program is one of
+//! syzkaller's (`tool/syz2kmiri`), which uses a result only if its call
+//! succeeded. If the system call fails (returns -4095 to -1), `$name` is the
+//! default. A `load` with a `default` takes place only if the last system call
+//! succeeded, as syz-executor copies results out only of a call that
+//! succeeded; otherwise `$name` is the default.
+//!
+//! The steps are in the config as `[[user.step]]`, or in the file of
+//! `[user] program`: steps as `[[step]]` in a `.toml` file, or a program of
+//! syzkaller in a `.syz` file, which a converter turns into steps when the
+//! config is read (`mirch/config_toml.rs`).
+//!
 //! A user access goes through the current page table with the permissions of
 //! user mode (`PageTable::user_walk`); without them the step is a page fault
 //! for the kernel to handle. Without a page table, the port layer decides
@@ -83,6 +96,13 @@ pub struct UserScript {
     values: BTreeMap<String, u64>,
     /// The step whose access the port layer allowed (`Pending::Access`).
     allowed: Option<usize>,
+    /// The last system call failed (Linux's ABI: see `default`).
+    failed: bool,
+}
+
+/// A Linux system call failed: it returned -4095 to -1.
+fn linux_error(ret: u64) -> bool {
+    (-4095..=-1).contains(&(ret as i64))
 }
 
 /// Where the bytes of one page of a user access of the script live.
@@ -229,6 +249,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 if let Some(name) = &step.name {
                     name_regs(&mut st.values, name);
                 }
+                st.failed = linux_error(prev_ret);
+                if let (Some(name), Some(default), true) = (&step.name, &step.default, st.failed) {
+                    let default = eval_step(default, &st.values)?;
+                    st.values.insert(name.clone(), default);
+                }
                 let checks = step.expect.as_ref().map_or(&[][..], |e| e.checks());
                 if checks.len() > 4 {
                     throw_unsup_format!(
@@ -283,6 +308,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 *this.machine.user_script.borrow_mut() = st;
                 return interp_ok(UserEvent::Ran);
             }
+            if step.default.is_some() && (step.name.is_none() || (step.nr.is_none() && step.load.is_none())) {
+                throw_unsup_format!(
+                    "user script step {i}: a `default` belongs to a system call or a `load` with a `name`"
+                );
+            }
             if let Some(nr) = step.nr {
                 if step.args.len() > 6 || step.write.is_some() || step.check.is_some() || step.load.is_some() {
                     throw_unsup_format!(
@@ -320,6 +350,13 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 throw_unsup_format!(
                     "user script step {i}: a `load` has a `size` and a `name`, and no bytes of its own"
                 );
+            }
+            if load && st.failed && let Some(default) = &step.default {
+                let default = eval_step(default, &st.values)?;
+                eprintln!("[kmiri user] step {i}: skipped, as the last system call failed");
+                st.values.insert(step.name.clone().unwrap(), default);
+                st.next = i + 1;
+                continue;
             }
             if !load && (step.value.is_some() != size.is_some()) {
                 throw_unsup_format!(
