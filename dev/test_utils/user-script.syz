@@ -1,0 +1,3 @@
+# The user-script test runs this file through syz2kmiri-stand-in.sh, which
+# stands in for tool/syz2kmiri (a Go program built with syzkaller, which the
+# tests of KMiri do not have) and prints the steps of user-script.steps.toml.

@@ -1,0 +1,132 @@
+# The steps of the user-script test (user-script.toml) in a file of their
+# own, for `[user] program` (user-script-file.toml).
+
+[[step]]
+name = "buf"
+nr = 9
+args = ["0", "0x1000", "3"]
+expect = "0x40000000"
+
+[[step]]
+write = "$buf"
+data = "hello"
+
+[[step]]
+nr = 1
+args = ["1", "$buf", "5"]
+expect = "5"
+
+[[step]]
+nr = 0
+args = ["0", "$buf+16", "3"]
+expect = "3"
+
+[[step]]
+check = "$buf+16"
+data = "abc"
+
+[[step]]
+write = "$buf+0x200000"
+data = "pool"
+
+[[step]]
+nr = 1
+args = ["1", "$buf+0x200000", "4"]
+expect = "4"
+
+[[step]]
+nr = 1
+args = ["7", "$buf", "5"]
+expect = "-9"
+
+# Bytes that are no text, as a structure the kernel fills in: written in hex,
+# and checked under a mask (only the file type bits of a mode, and one byte).
+[[step]]
+write = "$buf+0x200010"
+hex = "ed 41 00 00 ff"
+
+[[step]]
+check = "$buf+0x200010"
+hex = "00 40 00 00 ff"
+mask = "00 f0 00 00 ff"
+
+[[step]]
+check = "$buf+0x200010"
+hex = "ed410000ff"
+
+# A result put into memory, read back as a value, and bounds on results.
+[[step]]
+write = "$buf+0x200020"
+value = "$buf+1"
+size = 8
+
+[[step]]
+load = "$buf+0x200020"
+size = 8
+name = "p"
+expect = "$buf+1"
+
+[[step]]
+load = "$buf+0x200020"
+size = 1
+name = "low"
+expect = "< 2"
+
+[[step]]
+check = "$buf+0x200020"
+value = "$p"
+size = 4
+
+[[step]]
+nr = 1
+args = ["7", "$p", "5"]
+expect = "< 0"
+
+[[step]]
+nr = 1
+args = ["7", "$low", "5"]
+expect = "!= 0"
+
+[[step]]
+nr = 0
+args = ["0", "$p+15", "3"]
+expect = ">= 3"
+
+# Results that later steps use only if their call succeeded, as in
+# syzkaller's programs: a failed call's `$bad` is its default, and a `load`
+# after a failed call does not happen.
+[[step]]
+nr = 1
+args = ["7", "$buf", "5"]
+name = "bad"
+default = "4"
+expect = "-9"
+
+[[step]]
+load = "$buf+0x200020"
+size = 8
+name = "skipped"
+default = "2"
+
+[[step]]
+nr = 1
+args = ["1", "$buf", "$bad"]
+name = "good"
+default = "0"
+expect = "4"
+
+[[step]]
+load = "$buf+0x200020"
+size = 1
+name = "low2"
+default = "9"
+expect = "1"
+
+[[step]]
+nr = 1
+args = ["1", "$buf+0x200000", "$skipped"]
+expect = "$low2+1"
+
+[[step]]
+nr = 60
+args = ["0"]

@@ -26,4 +26,12 @@
 [kmiri user] step 16: returned -9
 [kmiri user] step 17: syscall ID(0x0, $HEX, 0x3)
 [kmiri user] step 17: returned 3
-[kmiri user] step 18: syscall ID(0x0)
+[kmiri user] step 18: syscall ID(0x7, $HEX, 0x5)
+[kmiri user] step 18: returned -9
+[kmiri user] step 19: skipped, as the last system call failed
+[kmiri user] step 20: syscall ID(0x1, $HEX, 0x4)
+[kmiri user] step 20: returned 4
+[kmiri user] step 21: loaded 1 from 1 bytes at $HEX
+[kmiri user] step 22: syscall ID(0x1, $HEX, 0x2)
+[kmiri user] step 22: returned 2
+[kmiri user] step 23: syscall ID(0x0)
