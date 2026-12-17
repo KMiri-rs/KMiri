@@ -237,34 +237,124 @@ pub struct InitrdToml {
     pub contents: Vec<u8>,
 }
 
-/// `[user]`: the steps of the user program (`shims/kmiri_user.rs`), inline as
-/// `[[user.step]]`, or in the file `program`.
+/// `[user]`: the user programs (`shims/kmiri_user.rs`). The steps of one
+/// program are inline as `[[user.step]]` (with `[[user.child]]` for the steps
+/// of the processes it forks), or in the file `program`; several programs are
+/// a list of files.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserToml {
-    /// The file of the user program: its steps as `[[step]]` tables. A
-    /// relative path is taken from the directory of the configuration file.
+    /// The file of the user program: its steps as `[[step]]` tables, and
+    /// those of the processes it forks as `[[child]]` tables. A list of files
+    /// is several programs. An entry of the list is a path, or
+    /// `{ file = "<path>", entry = <address> }` for the program that the
+    /// kernel starts at that address, the entry point of its binary. The
+    /// programs without an `entry` are started in the order of the list: the
+    /// n-th one the kernel starts is the n-th of them. A relative path is
+    /// taken from the directory of the configuration file.
     #[serde(default)]
-    pub program: Option<String>,
+    program: Option<UserProgramFiles>,
+    #[serde(default)]
+    step: Vec<UserStepToml>,
+    #[serde(default)]
+    child: Vec<UserChildToml>,
+    /// The programs, read when the configuration is loaded.
+    #[serde(skip)]
+    pub programs: Vec<UserProgramToml>,
+}
+
+/// `[user] program`: one file, or a list of files.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum UserProgramFiles {
+    One(String),
+    Many(Vec<UserProgramFile>),
+}
+
+/// A file of `[user] program`, maybe with the entry point of its binary.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum UserProgramFile {
+    Path(String),
+    At(UserProgramAt),
+}
+
+/// `{ file = "<path>", entry = <address> }` in `[user] program`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserProgramAt {
+    file: String,
+    entry: u64,
+}
+
+/// One user program: `[[step]]` tables, and a `[[child]]` table for each
+/// kind of process it forks.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserProgramToml {
+    #[serde(default)]
+    pub step: Vec<UserStepToml>,
+    #[serde(default)]
+    pub child: Vec<UserChildToml>,
+    /// Where the kernel starts the program (`[user] program`), if the config
+    /// tells.
+    #[serde(skip)]
+    pub entry: Option<u64>,
+}
+
+/// `[[child]]`: what a forked process does from where the fork returns 0 in
+/// it, as `[[child.step]]` tables. The step that forks names it (`child`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserChildToml {
+    pub name: String,
     #[serde(default)]
     pub step: Vec<UserStepToml>,
 }
 
-/// A file of steps (`[user] program`): `[[step]]` tables.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UserProgramToml {
-    #[serde(default)]
-    step: Vec<UserStepToml>,
+impl UserProgramToml {
+    /// The steps of list `list`: 0 is the program itself, `n + 1` its n-th
+    /// `[[child]]`.
+    pub fn steps(&self, list: usize) -> &[UserStepToml] {
+        if list == 0 { &self.step } else { &self.child[list - 1].step }
+    }
+
+    /// The number of the list of the `[[child]]` called `name`.
+    pub fn child_list(&self, name: &str) -> Option<usize> {
+        self.child.iter().position(|child| child.name == name).map(|n| n + 1)
+    }
+
+    /// Every `child` of a step names one `[[child]]`, and no two have a name.
+    fn check(&self) -> Result<(), String> {
+        for (n, child) in self.child.iter().enumerate() {
+            if self.child[..n].iter().any(|other| other.name == child.name) {
+                return Err(format!("two `[[child]]` tables are called `{}`", child.name));
+            }
+        }
+        for list in 0..=self.child.len() {
+            for (i, step) in self.steps(list).iter().enumerate() {
+                if let Some(name) = &step.child {
+                    if step.nr.is_none() {
+                        return Err(format!("step {i}: `child` belongs to the system call that forks"));
+                    }
+                    if self.child_list(name).is_none() {
+                        return Err(format!("step {i}: no `[[child]]` table is called `{name}`"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Reads the steps of the user program in `file` (`[user] program`).
-fn load_user_program(file: &Path) -> Result<Vec<UserStepToml>, String> {
+/// Reads the user program in `file` (`[user] program`).
+fn load_user_program(file: &Path) -> Result<UserProgramToml, String> {
     let text = fs::read_to_string(file)
         .map_err(|err| format!("failed to read the user program `{}`: {err}", file.display()))?;
     let program: UserProgramToml = basic_toml::from_str(&text)
         .map_err(|err| format!("failed to parse the user program `{}`: {err}", file.display()))?;
-    Ok(program.step)
+    program.check().map_err(|err| format!("the user program `{}`: {err}", file.display()))?;
+    Ok(program)
 }
 
 /// The `expect` of a `[[user.step]]`: a check of the return value, or a list
@@ -304,6 +394,9 @@ pub struct UserStepToml {
     pub size: Option<u64>,
     pub load: Option<String>,
     pub run: Option<String>,
+    /// On the system call that forks: the `[[child]]` whose steps the new
+    /// process takes.
+    pub child: Option<String>,
 }
 
 /// Kind of a firmware memory map entry in `kmiri.toml`.
@@ -553,14 +646,42 @@ impl KMiriConfigToml {
             }
         }
         if let Some(user) = &mut config.user {
+            let inline = UserProgramToml {
+                step: std::mem::take(&mut user.step),
+                child: std::mem::take(&mut user.child),
+                entry: None,
+            };
             if let Some(program) = &user.program {
-                if !user.step.is_empty() {
+                if !inline.step.is_empty() || !inline.child.is_empty() {
                     return Err(format!(
                         "`[user]` in `{}` has both a `program` and `[[user.step]]`s: the steps are in one place",
                         path.display()
                     ));
                 }
-                user.step = load_user_program(&path.parent().unwrap_or(Path::new(".")).join(program))?;
+                let files = match program {
+                    UserProgramFiles::One(file) => vec![UserProgramFile::Path(file.clone())],
+                    UserProgramFiles::Many(files) => files.clone(),
+                };
+                for file in files {
+                    let (file, entry) = match file {
+                        UserProgramFile::Path(file) => (file, None),
+                        UserProgramFile::At(at) => (at.file, Some(at.entry)),
+                    };
+                    let file = path.parent().unwrap_or(Path::new(".")).join(file);
+                    let mut program = load_user_program(&file)?;
+                    if entry.is_some() && user.programs.iter().any(|other| other.entry == entry) {
+                        return Err(format!(
+                            "`[user]` in `{}`: two programs have the entry {:#x}",
+                            path.display(),
+                            entry.unwrap()
+                        ));
+                    }
+                    program.entry = entry;
+                    user.programs.push(program);
+                }
+            } else if !inline.step.is_empty() {
+                inline.check().map_err(|err| format!("`[user]` in `{}`: {err}", path.display()))?;
+                user.programs.push(inline);
             }
         }
         if let Some(initrd) = &mut config.initrd {
@@ -1245,8 +1366,37 @@ fn user_program() {
         fs::write(&path, format!("total_mem_size = 0x1000000\n{text}")).unwrap();
         KMiriConfigToml::new(&path)
     };
-    let steps = config("[user]\nprogram = \"p.toml\"\n").unwrap().user.unwrap().step;
-    assert_eq!((steps.len(), steps[0].nr), (1, Some(60)));
+    let programs = config("[user]\nprogram = \"p.toml\"\n").unwrap().user.unwrap().programs;
+    assert_eq!((programs.len(), programs[0].step.len(), programs[0].step[0].nr), (1, 1, Some(60)));
+    // Several programs, and a program that forks.
+    fs::write(
+        dir.join("f.toml"),
+        "[[step]]\nnr = 57\nchild = \"worker\"\n[[child]]\nname = \"worker\"\n[[child.step]]\nnr = 60\n",
+    )
+    .unwrap();
+    let programs =
+        config("[user]\nprogram = [\"p.toml\", \"f.toml\"]\n").unwrap().user.unwrap().programs;
+    assert_eq!((programs.len(), programs[1].child_list("worker")), (2, Some(1)));
+    assert_eq!(programs[1].steps(1)[0].nr, Some(60));
+    let programs = config("[user]\nprogram = [\"p.toml\", { file = \"f.toml\", entry = 0x8000 }]\n")
+        .unwrap()
+        .user
+        .unwrap()
+        .programs;
+    assert_eq!((programs[0].entry, programs[1].entry), (None, Some(0x8000)));
+    let twice = config(
+        "[user]\nprogram = [{ file = \"p.toml\", entry = 1 }, { file = \"f.toml\", entry = 1 }]\n",
+    )
+    .unwrap_err();
+    assert!(twice.contains("two programs have the entry 0x1"), "{twice}");
+    let inline = config("[[user.step]]\nnr = 57\nchild = \"w\"\n[[user.child]]\nname = \"w\"\n")
+        .unwrap()
+        .user
+        .unwrap()
+        .programs;
+    assert_eq!((inline.len(), inline[0].child.len()), (1, 1));
+    let unknown = config("[[user.step]]\nnr = 57\nchild = \"w\"\n").unwrap_err();
+    assert!(unknown.contains("no `[[child]]` table is called `w`"), "{unknown}");
     let both = config("[user]\nprogram = \"p.toml\"\n[[user.step]]\nnr = 60\n").unwrap_err();
     assert!(both.contains("both a `program` and `[[user.step]]`s"), "{both}");
     let missing = config("[user]\nprogram = \"q.toml\"\n").unwrap_err();

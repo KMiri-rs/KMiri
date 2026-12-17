@@ -1,0 +1,8 @@
+# The program whose binary starts at 0x401000 (see the user-script-entry test).
+
+[[step]]
+nr = 1
+args = ["$start"]
+
+[[step]]
+nr = 60

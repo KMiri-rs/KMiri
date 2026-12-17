@@ -413,6 +413,25 @@ else \
 fi
 endef
 
+# The same kernel, whose init process forks (tests/asterinas-user-fork): the
+# child starts where the fork returns 0 in it and takes the steps that the step
+# of the fork names, its write to the page it shares with the parent is a
+# copy-on-write fault, it exits with code 3, and the parent, which waited for
+# it, exits with code 0.
+define RUN_ASTERINAS_USER_FORK_TEST
+log=$$(mktemp); t=$(PROJ)/tests/asterinas-user-fork; \
+gcc -static -nostdlib -O1 -fno-stack-protector -o $$t/init $$t/init.c && python3 $(PROJ)/tests/asterinas-user/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
+(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "[kmiri user] worker[1] starts: the child of step 4" "$$log" && grep -q "^\[kmiri user\] worker\[1\] step 1: page fault at 0x[0-9a-f]* (write, present)" "$$log" && \
+	grep -qF "[kmiri user] worker[1] step 4: syscall 231(0x3)" "$$log" && grep -qF "[kmiri user] step 8: returned 2" "$$log" && grep -qF "[kmiri user] step 10: syscall 231(0x0)" "$$log" && \
+	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	echo "Observed the init process forking, and parent and child running their steps to the end."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "asterinas-user-fork failed to run the steps of the parent and of the forked child to the end"; exit 1; \
+fi
+endef
+
 define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
@@ -470,7 +489,8 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    cpu-local-overaligned \
                    task-double-run \
                    irq-nounwind-panic \
-                   asterinas-user
+                   asterinas-user \
+                   asterinas-user-fork
 .PHONY: asterinas-test-all
 asterinas-test-all: install install-osdk
 	set -eu; \
@@ -524,6 +544,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_PIT_TSC_CALIBRATION_TEST); \
 		elif [ "$${test}" = asterinas-user ]; then \
 			$(RUN_ASTERINAS_USER_TEST); \
+		elif [ "$${test}" = asterinas-user-fork ]; then \
+			$(RUN_ASTERINAS_USER_FORK_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \

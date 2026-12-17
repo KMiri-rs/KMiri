@@ -1,10 +1,10 @@
 //! KMiri: a user program as a script of system calls.
 //!
 //! Where a kernel natively returns to user mode, its port layer calls
-//! `kern_miri_user_step(prev_ret, out)`, and KMiri takes the next step of the
-//! `[[user.step]]` script of its config (`kern_miri_user_script()` tells
-//! whether the config has one). The call returns what the user program does
-//! next:
+//! `kern_miri_user_step(ctx, pc, prev_ret, out)`, and KMiri takes the next
+//! step of the user program that runs there, from the `[user]` steps of its
+//! config (`kern_miri_user_script()` tells whether the config has any). The
+//! call returns what the user program does next:
 //!
 //! - 0, a system call: `out[0]` is its number and `out[1..7]` are its six
 //!   arguments. `prev_ret` of the next call is its return value.
@@ -21,6 +21,44 @@
 //!   RISC-V PMP): it calls again with `prev_ret` 1 if the access is allowed,
 //!   and KMiri makes it; if not, the access faults as the hardware's would,
 //!   and a later call retries it.
+//!
+//! # Which program takes the step
+//!
+//! A program that runs is a set of user registers and an address space, which
+//! the kernel keeps for it; where the program is, is its program counter. So
+//! the steps do as a program does: `*pc` is the program counter of the user
+//! context that the kernel resumes, as the kernel has it, and KMiri sets it
+//! to the position of the step that it returns. Each step of each program
+//! that runs has a position of its own, an address that stands for the
+//! instruction of that step (a system call instruction, or the one that
+//! accesses memory). The port layer keeps it as the hardware would (on x86
+//! the `syscall` instruction saves the address after it, 2 bytes on).
+//!
+//! What the kernel does with user contexts then works on the steps without
+//! KMiri hearing of it. It switches between tasks: each resumes with its own
+//! position. It forks: the kernel copies the registers of the parent, so the
+//! child arrives at the position of the parent's fork, with the result 0. For
+//! that the step of the fork names the steps of the child (`child = "name"`,
+//! a `[[child]]` table): KMiri starts them there, with the values (`$name`)
+//! that the parent had when it forked, as the child has a copy of the
+//! parent's memory.
+//!
+//! Where the kernel sets the program counter itself, it is no position of
+//! KMiri's. `ctx` is the port layer's name for the user context (any number
+//! that tells the kernel's tasks or processes apart). A context that already
+//! takes steps goes on with them: the kernel calls back into the program, as
+//! Tock does for an upcall, whose arguments are the results of the `yield`
+//! step. A context that is new starts a program: the first one starts the
+//! first program of the config, the next one the second (several programs
+//! are a list of files in `[user] program`; Tock loads several processes).
+//! Which process a kernel runs first is up to its scheduler, so the config
+//! can tell where each program's binary starts (`entry`, the address that
+//! the kernel takes from the binary it loaded): a context that the kernel
+//! resumes at the entry of a program starts that program, also when the
+//! context took steps before (the kernel restarts its process).
+//!
+//! Not modelled yet: a program that replaces itself (`execve`), threads that
+//! share values, and signal handlers.
 //!
 //! `prev_ret` is the first register in which the kernel returns to user mode
 //! (the result of a system call), and when the port layer calls, `out[0..3]`
@@ -63,14 +101,16 @@
 //!   time, and a timer never fires while the CPU is in user mode.
 //!
 //! The steps are in the config as `[[user.step]]`, or as `[[step]]` in the
-//! file that `[user] program` names (`mirch/config_toml.rs`).
+//! file that `[user] program` names (`mirch/config_toml.rs`); the steps of a
+//! child are `[[user.child]]` there, or `[[child]]` in the file, each with a
+//! `name` and its own `[[user.child.step]]` or `[[child.step]]` tables.
 //!
 //! A user access goes through the current page table with the permissions of
 //! user mode (`PageTable::user_walk`); without them the step is a page fault
 //! for the kernel to handle. Without a page table, the port layer decides
 //! (event 3). The memory must be untyped pages, as the frames
-//! of a user address space are. The script must end with the program's exit:
-//! running past its end is an error. Only one user thread is scripted.
+//! of a user address space are. The steps of a program, and those of a child,
+//! must end with its exit: running past their end is an error.
 
 use std::collections::BTreeMap;
 
@@ -78,14 +118,87 @@ use rustc_abi::Size;
 
 use crate::*;
 
-/// Where the script is.
+/// The first program position KMiri gives out (see the module documentation):
+/// an address of user mode on every machine, below 2 GiB for a 32-bit one.
+const USER_PC_BASE: u64 = 0x6b6d_0000;
+/// The room of one step, as an instruction: the kernel may move the program
+/// counter inside it (past a system call instruction, or back to it).
+const USER_PC_STEP: u64 = 16;
+
+/// Where the user programs are.
 #[derive(Default, Debug)]
 pub struct UserScript {
+    /// One for each user context that takes steps.
+    cursors: Vec<Cursor>,
+    /// How many programs of the config have started.
+    started: usize,
+    /// How many program positions the cursors have.
+    positions: u64,
+}
+
+/// Where one user context is in its list of steps.
+#[derive(Debug)]
+pub struct Cursor {
+    /// The program of the config, and its list (`UserProgramToml::steps`).
+    program: usize,
+    list: usize,
+    /// What the port layer calls the user context.
+    ctx: u64,
+    /// The program position of step 0 is `USER_PC_BASE + base * USER_PC_STEP`,
+    /// and the list has `len` steps.
+    base: u64,
+    len: u64,
     next: usize,
     pending: Option<Pending>,
     values: BTreeMap<String, u64>,
     /// The step whose access the port layer allowed (`Pending::Access`).
     allowed: Option<usize>,
+    /// For a step with a `child` whose system call was made: the values then,
+    /// which the child starts with, until it takes its first step.
+    forks: BTreeMap<usize, BTreeMap<String, u64>>,
+}
+
+impl UserScript {
+    fn new_cursor(
+        &mut self,
+        program: usize,
+        list: usize,
+        len: usize,
+        ctx: u64,
+        values: BTreeMap<String, u64>,
+    ) -> usize {
+        let len = len as u64;
+        self.cursors.push(Cursor {
+            program,
+            list,
+            ctx,
+            base: self.positions,
+            len,
+            next: 0,
+            pending: None,
+            values,
+            allowed: None,
+            forks: BTreeMap::new(),
+        });
+        self.positions += len.max(1);
+        self.cursors.len() - 1
+    }
+
+    /// The cursor and the step that the program position `pc` is of, if
+    /// KMiri gave it out.
+    fn at(&self, pc: u64) -> Option<(usize, usize)> {
+        let position = pc.checked_sub(USER_PC_BASE)? / USER_PC_STEP;
+        let k = self.cursors.iter().position(|c| (c.base..c.base + c.len).contains(&position))?;
+        Some((k, (position - self.cursors[k].base) as usize))
+    }
+}
+
+/// Names the registers the kernel returned in: `$name`, `$name.1`, ...
+fn name_regs(values: &mut BTreeMap<String, u64>, name: &str, prev_ret: u64, more: [u64; 3]) {
+    values.insert(name.to_string(), prev_ret);
+    for (k, value) in more.into_iter().enumerate() {
+        values.insert(format!("{name}.{}", k + 1), value);
+    }
 }
 
 /// Where the bytes of one page of a user access of the script live.
@@ -196,46 +309,159 @@ fn eval_step<'tcx>(expr: &str, values: &BTreeMap<String, u64>) -> InterpResult<'
 
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
 pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
-    /// `kern_miri_user_step`: see the module documentation.
-    fn kmiri_user_step(&mut self, prev_ret: u64, more: [u64; 3]) -> InterpResult<'tcx, UserEvent> {
+    /// `kern_miri_user_step`: see the module documentation. Returns what the
+    /// program does next, and its program position then.
+    fn kmiri_user_step(
+        &mut self,
+        ctx: u64,
+        pc: u64,
+        prev_ret: u64,
+        more: [u64; 3],
+    ) -> InterpResult<'tcx, (UserEvent, u64)> {
         let this = self.eval_context_mut();
-        let Some(steps) =
-            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.user()).map(|u| u.step.clone())
+        // The kernel returns to user mode: its references to user memory end.
+        this.end_user_views()?;
+        let mut all = std::mem::take(&mut *this.machine.user_script.borrow_mut());
+        let result = this.kmiri_user_resume(&mut all, ctx, pc, prev_ret, more);
+        *this.machine.user_script.borrow_mut() = all;
+        result
+    }
+
+    /// Finds the cursor of the user context that the kernel resumes, or makes
+    /// it (a program that starts, or the child of a fork), and takes its next
+    /// step.
+    fn kmiri_user_resume(
+        &mut self,
+        all: &mut UserScript,
+        ctx: u64,
+        pc: u64,
+        prev_ret: u64,
+        more: [u64; 3],
+    ) -> InterpResult<'tcx, (UserEvent, u64)> {
+        let this = self.eval_context_mut();
+        let Some(programs) = this
+            .machine
+            .kmiri_toml
+            .as_ref()
+            .and_then(|toml| toml.user())
+            .map(|user| user.programs.clone())
+            .filter(|programs| !programs.is_empty())
         else {
             throw_unsup_format!(
                 "the kernel entered user mode, but the KMiri config has no `[[user.step]]` script"
             );
         };
-        // The kernel returns to user mode: its references to user memory end.
-        this.end_user_views()?;
-        let mut st = std::mem::take(&mut *this.machine.user_script.borrow_mut());
-        let name_regs = |values: &mut BTreeMap<String, u64>, name: &str| {
-            values.insert(name.to_string(), prev_ret);
-            for (k, value) in more.into_iter().enumerate() {
-                values.insert(format!("{name}.{}", k + 1), value);
+        // The one program of a config logs as it did in earlier versions.
+        let who = |all: &UserScript, k: usize| {
+            let cursor = &all.cursors[k];
+            match (k, cursor.list) {
+                (0, _) if programs.len() == 1 => String::new(),
+                (_, 0) => format!("program {} ", cursor.program),
+                (_, list) => format!("{}[{k}] ", programs[cursor.program].child[list - 1].name),
             }
         };
-        if st.next == 0 && st.pending.is_none() && !st.values.contains_key("start") {
-            name_regs(&mut st.values, "start");
+        let k = match all.at(pc) {
+            // The kernel copied the registers of a context that was in a
+            // fork, and resumes the copy with the result 0: the child.
+            Some((parent, i))
+                if prev_ret == 0
+                    && all.cursors[parent].ctx != ctx
+                    && all.cursors[parent].forks.contains_key(&i) =>
+            {
+                let values = all.cursors[parent].forks.remove(&i).unwrap();
+                let program = all.cursors[parent].program;
+                let step = &programs[program].steps(all.cursors[parent].list)[i];
+                let list = programs[program].child_list(step.child.as_deref().unwrap()).unwrap();
+                let k = all.new_cursor(program, list, programs[program].steps(list).len(), ctx, values);
+                // In the child, the result of the fork is 0.
+                if let Some(name) = &step.name {
+                    name_regs(&mut all.cursors[k].values, name, prev_ret, more);
+                }
+                eprintln!(
+                    "[kmiri user] {}starts: the child of {}step {i}",
+                    who(all, k),
+                    who(all, parent)
+                );
+                k
+            }
+            Some((k, _)) => {
+                all.cursors[k].ctx = ctx;
+                k
+            }
+            // The kernel set the program counter itself: to the entry of a
+            // program, which starts there; or a context that already takes
+            // steps goes on with them, and a new one starts the next program.
+            None => {
+                let at_entry = programs.iter().position(|program| program.entry == Some(pc));
+                let known = all.cursors.iter().rposition(|cursor| cursor.ctx == ctx);
+                match (at_entry, known) {
+                    (None, Some(k)) => k,
+                    _ => {
+                        let program = match at_entry {
+                            Some(program) => program,
+                            None => {
+                                let next = (all.started..programs.len())
+                                    .find(|&program| programs[program].entry.is_none());
+                                let Some(program) = next else {
+                                    throw_unsup_format!(
+                                        "the kernel runs a user program in a new context ({ctx:#x}, at {pc:#x}), which is the entry of none of the {} user program(s) of the KMiri config, and those without an entry have all started",
+                                        programs.len()
+                                    );
+                                };
+                                all.started = program + 1;
+                                program
+                            }
+                        };
+                        let mut values = BTreeMap::new();
+                        name_regs(&mut values, "start", prev_ret, more);
+                        let k = all.new_cursor(program, 0, programs[program].step.len(), ctx, values);
+                        if !who(all, k).is_empty() {
+                            eprintln!("[kmiri user] {}starts", who(all, k));
+                        }
+                        k
+                    }
+                }
+            }
+        };
+        let who = who(all, k);
+        let cursor = &mut all.cursors[k];
+        let steps = programs[cursor.program].steps(cursor.list);
+        let (event, i) = this.kmiri_cursor_step(steps, &who, cursor, prev_ret, more)?;
+        if matches!(event, UserEvent::Syscall(_)) && steps[i].child.is_some() {
+            cursor.forks.insert(i, cursor.values.clone());
         }
+        interp_ok((event, USER_PC_BASE + (cursor.base + i as u64) * USER_PC_STEP))
+    }
+
+    /// The next step of one cursor: what its program does next, and which
+    /// step that is.
+    fn kmiri_cursor_step(
+        &mut self,
+        steps: &[crate::mirch::UserStepToml],
+        who: &str,
+        st: &mut Cursor,
+        prev_ret: u64,
+        more: [u64; 3],
+    ) -> InterpResult<'tcx, (UserEvent, usize)> {
+        let this = self.eval_context_mut();
         match st.pending.take() {
             Some(Pending::Syscall(i)) => {
                 let step = &steps[i];
                 if more == [0; 3] {
-                    eprintln!("[kmiri user] step {i}: returned {}", prev_ret as i64);
+                    eprintln!("[kmiri user] {who}step {i}: returned {}", prev_ret as i64);
                 } else {
                     eprintln!(
-                        "[kmiri user] step {i}: returned {} ({:#x}, {:#x}, {:#x})",
+                        "[kmiri user] {who}step {i}: returned {} ({:#x}, {:#x}, {:#x})",
                         prev_ret as i64, more[0], more[1], more[2]
                     );
                 }
                 if let Some(name) = &step.name {
-                    name_regs(&mut st.values, name);
+                    name_regs(&mut st.values, name, prev_ret, more);
                 }
                 let checks = step.expect.as_ref().map_or(&[][..], |e| e.checks());
                 if checks.len() > 4 {
                     throw_unsup_format!(
-                        "user script step {i}: `expect` has {} checks, for at most four registers",
+                        "user script {who}step {i}: `expect` has {} checks, for at most four registers",
                         checks.len()
                     );
                 }
@@ -245,7 +471,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         let which =
                             if reg == 0 { String::new() } else { format!(" in register {reg}") };
                         throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script step {i}: system call {} returned {}{which}, expected {want}",
+                            "user script {who}step {i}: system call {} returned {}{which}, expected {want}",
                             step.nr.unwrap_or(0),
                             got as i64,
                         )));
@@ -265,13 +491,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let i = st.next;
             let Some(step) = steps.get(i) else {
                 throw_unsup_format!(
-                    "the kernel returned to user mode after the last step of the user script, which must end with the program's exit"
+                    "the kernel returned to user mode after the last step of the user script{}, which must end with the program's exit",
+                    if who.is_empty() { String::new() } else { format!(" ({})", who.trim_end()) }
                 );
             };
             if let Some(run) = &step.run {
                 if step.nr.is_some() || step.write.is_some() || step.check.is_some() || step.load.is_some() {
                     throw_unsup_format!(
-                        "user script step {i}: a step has exactly one of `nr`, `write`, `check`, `load` and `run`"
+                        "user script {who}step {i}: a step has exactly one of `nr`, `write`, `check`, `load` and `run`"
                     );
                 }
                 let nanos = eval_step(run, &st.values)?;
@@ -281,15 +508,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 this.machine.clock.set(now.saturating_add(ticks), blocks);
                 // A device whose time has come acts before the next basic block.
                 this.machine.next_device_event = 0;
-                eprintln!("[kmiri user] step {i}: ran for {nanos} ns");
+                eprintln!("[kmiri user] {who}step {i}: ran for {nanos} ns");
                 st.next = i + 1;
-                *this.machine.user_script.borrow_mut() = st;
-                return interp_ok(UserEvent::Ran);
+                return interp_ok((UserEvent::Ran, i));
             }
             if let Some(nr) = step.nr {
                 if step.args.len() > 6 || step.write.is_some() || step.check.is_some() || step.load.is_some() {
                     throw_unsup_format!(
-                        "user script step {i}: a system call has at most 6 arguments and no `write`, `check` or `load`"
+                        "user script {who}step {i}: a system call has at most 6 arguments and no `write`, `check` or `load`"
                     );
                 }
                 let mut regs = [0u64; 7];
@@ -298,40 +524,39 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     regs[k + 1] = eval_step(arg, &st.values)?;
                 }
                 eprintln!(
-                    "[kmiri user] step {i}: syscall {nr}({})",
+                    "[kmiri user] {who}step {i}: syscall {nr}({})",
                     regs[1..=step.args.len()].iter().map(|v| format!("{v:#x}")).collect::<Vec<_>>().join(", ")
                 );
                 st.pending = Some(Pending::Syscall(i));
                 st.next = i + 1;
-                *this.machine.user_script.borrow_mut() = st;
-                return interp_ok(UserEvent::Syscall(regs));
+                return interp_ok((UserEvent::Syscall(regs), i));
             }
             let (addr, write, load) = match (&step.write, &step.check, &step.load) {
                 (Some(addr), None, None) => (addr, true, false),
                 (None, Some(addr), None) => (addr, false, false),
                 (None, None, Some(addr)) => (addr, false, true),
                 _ => throw_unsup_format!(
-                    "user script step {i}: a step has exactly one of `nr`, `write`, `check`, `load` and `run`"
+                    "user script {who}step {i}: a step has exactly one of `nr`, `write`, `check`, `load` and `run`"
                 ),
             };
             let size = match step.size {
                 None => None,
                 Some(n @ (1 | 2 | 4 | 8)) => Some(n as usize),
-                Some(n) => throw_unsup_format!("user script step {i}: `size` is 1, 2, 4 or 8, not {n}"),
+                Some(n) => throw_unsup_format!("user script {who}step {i}: `size` is 1, 2, 4 or 8, not {n}"),
             };
             if load && (step.data.is_some() || step.hex.is_some() || step.value.is_some() || step.mask.is_some() || size.is_none() || step.name.is_none()) {
                 throw_unsup_format!(
-                    "user script step {i}: a `load` has a `size` and a `name`, and no bytes of its own"
+                    "user script {who}step {i}: a `load` has a `size` and a `name`, and no bytes of its own"
                 );
             }
             if !load && (step.value.is_some() != size.is_some()) {
                 throw_unsup_format!(
-                    "user script step {i}: `value` and `size` go together"
+                    "user script {who}step {i}: `value` and `size` go together"
                 );
             }
             if !load && (step.name.is_some() || step.expect.is_some()) {
                 throw_unsup_format!(
-                    "user script step {i}: `name` and `expect` belong to a system call or a `load`"
+                    "user script {who}step {i}: `name` and `expect` belong to a system call or a `load`"
                 );
             }
             let addr = eval_step(addr, &st.values)?;
@@ -339,7 +564,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let digits: Vec<u8> = digits.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
                 if digits.len() % 2 != 0 || !digits.iter().all(u8::is_ascii_hexdigit) {
                     return Err(format!(
-                        "user script step {i}: `{what}` is an even number of hex digits"
+                        "user script {who}step {i}: `{what}` is an even number of hex digits"
                     ));
                 }
                 Ok(digits
@@ -354,10 +579,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     value.to_le_bytes()[..size.unwrap()].to_vec()
                 }
                 _ if step.value.is_some() => throw_unsup_format!(
-                    "user script step {i}: the bytes are one of `data`, `hex` and `value`"
+                    "user script {who}step {i}: the bytes are one of `data`, `hex` and `value`"
                 ),
                 (Some(_), Some(_)) => throw_unsup_format!(
-                    "user script step {i}: the bytes are either `data` or `hex`, not both"
+                    "user script {who}step {i}: the bytes are either `data` or `hex`, not both"
                 ),
                 (_, Some(hex)) => match unhex("hex", hex) {
                     Ok(bytes) => bytes,
@@ -368,12 +593,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let mask: Option<Vec<u8>> = match &step.mask {
                 None => None,
                 Some(_) if write => throw_unsup_format!(
-                    "user script step {i}: `mask` belongs to a `check`"
+                    "user script {who}step {i}: `mask` belongs to a `check`"
                 ),
                 Some(mask) => match unhex("mask", mask) {
                     Ok(bytes) if bytes.len() == data.len() => Some(bytes),
                     Ok(_) => throw_unsup_format!(
-                        "user script step {i}: `mask` is as long as the bytes it masks"
+                        "user script {who}step {i}: `mask` is as long as the bytes it masks"
                     ),
                     Err(err) => throw_unsup_format!("{err}"),
                 },
@@ -382,13 +607,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let paging = mirch::physical_mem().page_table().is_some();
             if !paging && st.allowed != Some(i) {
                 eprintln!(
-                    "[kmiri user] step {i}: asks to {} {} bytes at {addr:#x}",
+                    "[kmiri user] {who}step {i}: asks to {} {} bytes at {addr:#x}",
                     if write { "write" } else { "read" },
                     data.len()
                 );
                 st.pending = Some(Pending::Access(i));
-                *this.machine.user_script.borrow_mut() = st;
-                return interp_ok(UserEvent::Access { addr, len: data.len() as u64, write });
+                return interp_ok((UserEvent::Access { addr, len: data.len() as u64, write }, i));
             }
             st.allowed = None;
             // Translate every page first, so that an access is all or nothing.
@@ -405,13 +629,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 };
                 if let Err(present) = walk {
                     eprintln!(
-                        "[kmiri user] step {i}: page fault at {vaddr:#x} ({}, {})",
+                        "[kmiri user] {who}step {i}: page fault at {vaddr:#x} ({}, {})",
                         if write { "write" } else { "read" },
                         if present { "present" } else { "not present" }
                     );
                     st.pending = Some(Pending::Fault(i));
-                    *this.machine.user_script.borrow_mut() = st;
-                    return interp_ok(UserEvent::PageFault { addr: vaddr, write, present });
+                    return interp_ok((UserEvent::PageFault { addr: vaddr, write, present }, i));
                 }
                 // A page that the kernel announced as an object (see
                 // `kern_miri_object_born`) is an interpreter allocation, which
@@ -464,7 +687,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                             }
                         };
                         throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script step {i}: memory at {:#x} holds {}, expected {}{}",
+                            "user script {who}step {i}: memory at {:#x} holds {}, expected {}{}",
                             addr + off as u64,
                             show(&got),
                             show(want),
@@ -477,14 +700,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let mut bytes = [0u8; 8];
                 bytes[..loaded.len()].copy_from_slice(&loaded);
                 let value = u64::from_le_bytes(bytes);
-                eprintln!("[kmiri user] step {i}: loaded {} from {} bytes at {addr:#x}", value as i64, loaded.len());
+                eprintln!("[kmiri user] {who}step {i}: loaded {} from {} bytes at {addr:#x}", value as i64, loaded.len());
                 if let Some(expect) = &step.expect {
                     let [expect] = expect.checks() else {
-                        throw_unsup_format!("user script step {i}: a `load` has one value to check")
+                        throw_unsup_format!("user script {who}step {i}: a `load` has one value to check")
                     };
                     if let Err(want) = expect_holds(expect, value, &st.values)? {
                         throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script step {i}: memory at {addr:#x} holds {}, expected {want}",
+                            "user script {who}step {i}: memory at {addr:#x} holds {}, expected {want}",
                             value as i64,
                         )));
                     }
@@ -494,7 +717,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 continue;
             }
             eprintln!(
-                "[kmiri user] step {i}: {} {} bytes at {addr:#x}",
+                "[kmiri user] {who}step {i}: {} {} bytes at {addr:#x}",
                 if write { "wrote" } else { "checked" },
                 data.len()
             );
@@ -502,4 +725,3 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
     }
 }
-

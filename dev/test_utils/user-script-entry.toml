@@ -1,0 +1,9 @@
+total_mem_size = 0x08000000
+
+# Two user programs, each with the address where the kernel starts its binary
+# (see the user-script-entry test).
+[user]
+program = [
+    { file = "user-script-entry-a.steps.toml", entry = 0x401000 },
+    { file = "user-script-entry-b.steps.toml", entry = 0x801000 },
+]

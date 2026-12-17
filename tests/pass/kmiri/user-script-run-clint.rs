@@ -13,8 +13,16 @@ mod irq;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 unsafe extern "Rust" {
-    fn kern_miri_user_step(prev_ret: usize, out: *mut [usize; 7]) -> usize;
+    fn kern_miri_user_step(
+        ctx: usize,
+        pc: *mut usize,
+        prev_ret: usize,
+        out: *mut [usize; 7],
+    ) -> usize;
 }
+
+/// The program counter of the user context, where KMiri keeps the program's place in its steps.
+static mut PC: usize = 0;
 
 /// The CPU is in user mode.
 static IN_USER: AtomicBool = AtomicBool::new(false);
@@ -36,7 +44,7 @@ fn main() {
     let (mut ret, mut ran) = (0, 0);
     loop {
         let mut out = [0usize; 7];
-        match unsafe { kern_miri_user_step(ret, &mut out) } {
+        match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
             0 if out[0] == 39 => {
                 ret = 7;
                 let elapsed = clint::mtime() - start;

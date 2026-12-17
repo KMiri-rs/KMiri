@@ -3,8 +3,8 @@
 error: abnormal termination: user script step 0: system call ID returned 6 in register 1, expected 7
   --> tests/fail/kmiri/user-script-unexpected-register.rs:LL:CC
    |
-LL |         kern_miri_user_step(128, &mut out);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+LL |         kern_miri_user_step(0, &raw mut PC, 128, &mut out);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

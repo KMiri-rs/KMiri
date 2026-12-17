@@ -32,10 +32,18 @@ use std::ptr;
 use utils::*;
 
 unsafe extern "Rust" {
-    fn kern_miri_user_step(prev_ret: usize, out: *mut [usize; 7]) -> usize;
+    fn kern_miri_user_step(
+        ctx: usize,
+        pc: *mut usize,
+        prev_ret: usize,
+        out: *mut [usize; 7],
+    ) -> usize;
     fn kern_miri_copy_fallible(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
     fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
 }
+
+/// The program counter of the user context, where KMiri keeps the program's place in its steps.
+static mut PC: usize = 0;
 
 /// The user buffer, and the frame behind it.
 const U: usize = 0x4000_0000;
@@ -80,7 +88,7 @@ fn main() {
     let mut ret = 0;
     loop {
         let mut out = [0usize; 7];
-        match unsafe { kern_miri_user_step(ret, &mut out) } {
+        match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
             // A system call.
             0 => {
                 let [nr, a0, a1, a2, ..] = out;

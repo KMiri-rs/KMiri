@@ -1,0 +1,14 @@
+[kmiri user] program 1 starts
+[kmiri user] program 1 step 0: syscall ID(0x14)
+[kmiri user] program 0 starts
+[kmiri user] program 0 step 0: syscall ID(0xa)
+[kmiri user] program 1 step 0: returned 0
+[kmiri user] program 1 step 1: syscall ID()
+[kmiri user] program 1 starts
+[kmiri user] program 1 step 0: syscall ID(0x15)
+[kmiri user] program 1 step 0: returned 0
+[kmiri user] program 1 step 1: syscall ID()
+[kmiri user] program 0 step 0: returned 0
+[kmiri user] program 0 step 1: syscall ID()
+[kmiri user] program 1 step 1: returned 0
+[kmiri user] program 1 step 2: syscall ID()

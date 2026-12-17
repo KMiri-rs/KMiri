@@ -1,0 +1,13 @@
+# The second program of the user-script-fork test.
+
+[[step]]
+nr = 200
+args = ["$start"]
+name = "r"
+
+[[step]]   # the kernel called back into the program before this call returned
+nr = 201
+args = ["$r"]
+
+[[step]]   # exit
+nr = 60

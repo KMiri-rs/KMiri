@@ -1337,13 +1337,16 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     .kmiri_toml
                     .as_ref()
                     .and_then(|toml| toml.user())
-                    .is_some_and(|user| !user.step.is_empty());
+                    .is_some_and(|user| !user.programs.is_empty());
                 ecx.write_scalar(Scalar::from_bool(has), dest)?;
             }
             // What the user program does next (`shims/kmiri_user.rs`).
             "kern_miri_user_step" => {
-                let [prev_ret, out] =
+                let [ctx, pc, prev_ret, out] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ctx = ecx.read_target_usize(ctx)?;
+                let pc = ecx.read_pointer(pc)?;
+                let pc = ecx.ptr_to_mplace(pc, ecx.machine.layouts.usize);
                 let prev_ret = ecx.read_target_usize(prev_ret)?;
                 let out = ecx.read_pointer(out)?;
                 let word = ecx.pointer_size().bytes();
@@ -1354,7 +1357,9 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
                     *value = ecx.read_target_usize(&place)?;
                 }
-                let (kind, values) = match ecx.kmiri_user_step(prev_ret, more)? {
+                let at = ecx.read_target_usize(&pc)?;
+                let (event, at) = ecx.kmiri_user_step(ctx, at, prev_ret, more)?;
+                let (kind, values) = match event {
                     crate::shims::kmiri_user::UserEvent::Syscall(regs) => (0, regs),
                     crate::shims::kmiri_user::UserEvent::PageFault { addr, write, present } =>
                         (1, [addr, write as u64, present as u64, 0, 0, 0, 0]),
@@ -1367,6 +1372,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
                     ecx.write_scalar(Scalar::from_target_usize(value, ecx), &place)?;
                 }
+                ecx.write_scalar(Scalar::from_target_usize(at, ecx), &pc)?;
                 ecx.write_scalar(Scalar::from_target_usize(kind, ecx), dest)?;
             }
             "kern_miri_acpi_rsdp" => {

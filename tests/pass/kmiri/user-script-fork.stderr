@@ -1,0 +1,38 @@
+[kmiri user] program 0 starts
+[kmiri user] program 0 step 0: syscall ID()
+[kmiri user] program 1 starts
+[kmiri user] program 1 step 0: syscall ID(0x7)
+[kmiri user] program 0 step 0: returned 41
+[kmiri user] program 0 step 1: syscall ID()
+[kmiri user] worker[2] starts: the child of program 0 step 1
+[kmiri user] worker[2] step 0: syscall ID(0x2a, 0x0)
+[kmiri user] program 1 step 0: returned 9
+[kmiri user] program 1 step 1: syscall ID(0x9)
+[kmiri user] program 0 step 1: returned 2
+[kmiri user] program 0 step 2: syscall ID()
+[kmiri user] worker[2] step 0: returned 0
+[kmiri user] worker[2] step 1: syscall ID()
+[kmiri user] grandchild[3] starts: the child of worker[2] step 1
+[kmiri user] grandchild[3] step 0: syscall ID(0x2b, 0x0)
+[kmiri user] program 1 step 1: returned 0
+[kmiri user] program 1 step 2: syscall ID()
+[kmiri user] program 0 step 2: returned 46
+[kmiri user] program 0 step 3: syscall ID()
+[kmiri user] worker[4] starts: the child of program 0 step 3
+[kmiri user] worker[4] step 0: syscall ID(0x2a, 0x2)
+[kmiri user] worker[2] step 1: returned 3
+[kmiri user] worker[2] step 2: syscall ID()
+[kmiri user] grandchild[3] step 0: returned 0
+[kmiri user] grandchild[3] step 1: syscall ID()
+[kmiri user] program 0 step 3: returned 4
+[kmiri user] program 0 step 4: syscall ID(0x2, 0x4, 0x2e)
+[kmiri user] worker[4] step 0: returned 0
+[kmiri user] worker[4] step 1: syscall ID()
+[kmiri user] grandchild[5] starts: the child of worker[4] step 1
+[kmiri user] grandchild[5] step 0: syscall ID(0x2b, 0x0)
+[kmiri user] program 0 step 4: returned 0
+[kmiri user] program 0 step 5: syscall ID()
+[kmiri user] worker[4] step 1: returned 5
+[kmiri user] worker[4] step 2: syscall ID()
+[kmiri user] grandchild[5] step 0: returned 0
+[kmiri user] grandchild[5] step 1: syscall ID()

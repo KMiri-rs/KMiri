@@ -6,15 +6,23 @@
 //! (user-script-unexpected-return).
 
 unsafe extern "Rust" {
-    fn kern_miri_user_step(prev_ret: usize, out: *mut [usize; 7]) -> usize;
+    fn kern_miri_user_step(
+        ctx: usize,
+        pc: *mut usize,
+        prev_ret: usize,
+        out: *mut [usize; 7],
+    ) -> usize;
 }
+
+/// The program counter of the user context, where KMiri keeps the program's place in its steps.
+static mut PC: usize = 0;
 
 fn main() {
     let mut out = [0usize; 7];
     unsafe {
-        assert_eq!(kern_miri_user_step(0, &mut out), 0);
+        assert_eq!(kern_miri_user_step(0, &raw mut PC, 0, &mut out), 0);
         assert_eq!(out[..2], [4, 1]);
         out = [6, 0, 0, 0, 0, 0, 0]; // the further return registers
-        kern_miri_user_step(128, &mut out); //~ ERROR: returned 6 in register 1, expected 7
+        kern_miri_user_step(0, &raw mut PC, 128, &mut out); //~ ERROR: returned 6 in register 1, expected 7
     }
 }
