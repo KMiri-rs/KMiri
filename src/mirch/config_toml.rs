@@ -246,8 +246,8 @@ pub struct InitrdToml {
 
 /// `[user]`: the user programs (`shims/kmiri_user.rs`). The steps of one
 /// program are inline as `[[user.step]]` (with `[[user.child]]` for the steps
-/// of the processes it forks), or in the file `program`; several programs are
-/// a list of files.
+/// of the processes and threads it creates), or in the file `program`; several
+/// programs are a list of files.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserToml {
@@ -295,7 +295,7 @@ struct UserProgramAt {
 }
 
 /// One user program: `[[step]]` tables, and a `[[child]]` table for each
-/// kind of process it forks.
+/// kind of process or thread it creates.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserProgramToml {
@@ -309,8 +309,9 @@ pub struct UserProgramToml {
     pub entry: Option<u64>,
 }
 
-/// `[[child]]`: what a forked process does from where the fork returns 0 in
-/// it, as `[[child.step]]` tables. The step that forks names it (`child`).
+/// `[[child]]`: what a forked process (or a new thread) does from where the
+/// fork returns 0 in it, as `[[child.step]]` tables. The step that forks names
+/// it (`child`).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserChildToml {
@@ -331,7 +332,14 @@ impl UserProgramToml {
         self.child.iter().position(|child| child.name == name).map(|n| n + 1)
     }
 
-    /// Every `child` of a step names one `[[child]]`, and no two have a name.
+    /// The step of `list` with the label `label`.
+    pub fn label(&self, list: usize, label: &str) -> Option<usize> {
+        self.steps(list).iter().position(|step| step.label.as_deref() == Some(label))
+    }
+
+    /// Every `child` of a step names one `[[child]]`, every `else` and `then`
+    /// a label of its list, and no two `[[child]]` tables or labels of a list
+    /// have a name.
     fn check(&self) -> Result<(), String> {
         for (n, child) in self.child.iter().enumerate() {
             if self.child[..n].iter().any(|other| other.name == child.name) {
@@ -339,13 +347,49 @@ impl UserProgramToml {
             }
         }
         for list in 0..=self.child.len() {
-            for (i, step) in self.steps(list).iter().enumerate() {
+            let steps = self.steps(list);
+            let wher = |i: usize| {
+                if list == 0 {
+                    format!("step {i}")
+                } else {
+                    format!("`{}` step {i}", self.child[list - 1].name)
+                }
+            };
+            for (i, step) in steps.iter().enumerate() {
                 if let Some(name) = &step.child {
                     if step.nr.is_none() {
-                        return Err(format!("step {i}: `child` belongs to the system call that forks"));
+                        return Err(format!(
+                            "{}: `child` belongs to the system call that forks",
+                            wher(i)
+                        ));
                     }
                     if self.child_list(name).is_none() {
-                        return Err(format!("step {i}: no `[[child]]` table is called `{name}`"));
+                        return Err(format!(
+                            "{}: no `[[child]]` table is called `{name}`",
+                            wher(i)
+                        ));
+                    }
+                }
+                if let Some(label) = &step.label {
+                    if steps[..i].iter().any(|other| other.label.as_ref() == Some(label)) {
+                        return Err(format!(
+                            "{}: two steps of the list have the label `{label}`",
+                            wher(i)
+                        ));
+                    }
+                }
+                if step.otherwise.is_some() && step.expect.is_none() && step.check.is_none() {
+                    return Err(format!(
+                        "{}: `else` belongs to a step that checks something (`expect`, `check`)",
+                        wher(i)
+                    ));
+                }
+                for label in step.otherwise.iter().chain(&step.then) {
+                    if self.label(list, label).is_none() {
+                        return Err(format!(
+                            "{}: no step of the list has the label `{label}`",
+                            wher(i)
+                        ));
                     }
                 }
             }
@@ -404,6 +448,15 @@ pub struct UserStepToml {
     /// On the system call that forks: the `[[child]]` whose steps the new
     /// process takes.
     pub child: Option<String>,
+    /// A name for the step, which `else` and `then` of the list go to.
+    pub label: Option<String>,
+    /// Where the program goes on when the check of the step (`expect`,
+    /// `check`) fails: the program looks at what the kernel returned, and
+    /// takes another way. Without it a failed check stops the run.
+    #[serde(rename = "else")]
+    pub otherwise: Option<String>,
+    /// Where the program goes on after the step, instead of the next step.
+    pub then: Option<String>,
 }
 
 /// Kind of a firmware memory map entry in `kmiri.toml`.
@@ -1441,6 +1494,23 @@ fn user_program() {
     assert!(both.contains("both a `program` and `[[user.step]]`s"), "{both}");
     let missing = config("[user]\nprogram = \"q.toml\"\n").unwrap_err();
     assert!(missing.contains("failed to read the user program"), "{missing}");
+    // Steps that go elsewhere.
+    let branches = config(
+        "[[user.step]]\nnr = 39\nexpect = \"1\"\nelse = \"end\"\n[[user.step]]\nnr = 60\nlabel = \"end\"\n",
+    )
+    .unwrap()
+    .user
+    .unwrap()
+    .programs;
+    assert_eq!(branches[0].label(0, "end"), Some(1));
+    let nowhere = config("[[user.step]]\nnr = 39\nexpect = \"1\"\nelse = \"x\"\n").unwrap_err();
+    assert!(nowhere.contains("no step of the list has the label `x`"), "{nowhere}");
+    let unchecked = config("[[user.step]]\nnr = 39\nelse = \"x\"\nlabel = \"x\"\n").unwrap_err();
+    assert!(unchecked.contains("`else` belongs to a step that checks something"), "{unchecked}");
+    let twice =
+        config("[[user.step]]\nnr = 39\nlabel = \"x\"\n[[user.step]]\nnr = 60\nlabel = \"x\"\n")
+            .unwrap_err();
+    assert!(twice.contains("two steps of the list have the label `x`"), "{twice}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
