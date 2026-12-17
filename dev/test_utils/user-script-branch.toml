@@ -1,0 +1,21 @@
+total_mem_size = 0x08000000
+
+# A program that waits in a loop (see the user-script-branch test): it asks the
+# kernel until it counts 3, with a nap between the tries.
+[[user.step]]
+label = "again"
+nr = 101
+name = "n"
+expect = "3"
+else = "nap"
+[[user.step]]
+nr = 102
+args = ["$n"]
+[[user.step]]
+nr = 60
+args = ["0"]
+# Only reached by `else`: after the program's exit.
+[[user.step]]
+label = "nap"
+nr = 35
+then = "again"

@@ -1,0 +1,15 @@
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: returned 1
+[kmiri user] step 0: system call ID returned 1, expected 3: goes on at step 3
+[kmiri user] step 3: syscall ID()
+[kmiri user] step 3: returned 0
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: returned 2
+[kmiri user] step 0: system call ID returned 2, expected 3: goes on at step 3
+[kmiri user] step 3: syscall ID()
+[kmiri user] step 3: returned 0
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: returned 3
+[kmiri user] step 1: syscall ID(0x3)
+[kmiri user] step 1: returned 0
+[kmiri user] step 2: syscall ID(0x0)

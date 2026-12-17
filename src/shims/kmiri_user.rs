@@ -60,7 +60,15 @@
 //! resumes the context at its entry; the new program has none of the values
 //! of the one before, as it has none of its memory).
 //!
-//! Not modelled yet: threads that share values, and signal handlers.
+//! A thread is a child too: the kernel creates it as it forks (`clone` with
+//! `CLONE_VM`), with the copied registers and the result 0, in the address
+//! space of the parent. Its steps know the values of the parent at the
+//! `clone`; later ones of either side the other sees only through the kernel
+//! (a pipe, the thread id that the kernel clears at the thread's exit, a
+//! futex). Threads that synchronise in user memory alone (a lock or a flag
+//! that the other side polls) do what no kernel decides, and are no steps.
+//!
+//! Not modelled yet: signal handlers.
 //!
 //! `prev_ret` is the first register in which the kernel returns to user mode
 //! (the result of a system call), and when the port layer calls, `out[0..3]`
@@ -101,6 +109,13 @@
 //! - `run = "<nanoseconds>"`: the program computes for that long: the
 //!   machine's time moves on by it (in the machine's ticks, `clock.rs`). Without such a step the program takes no
 //!   time, and a timer never fires while the CPU is in user mode.
+//!
+//! The steps follow one another, but the program may look at what the kernel
+//! gave it and take another way: a step can have a `label`, a step with a
+//! check (`expect`, `check`) can say where the program goes on when the check
+//! fails (`else = "<label>"`), and any step where it goes on after it
+//! (`then = "<label>"`). That is how a program waits for something in a loop:
+//! it calls the kernel again until the result is what it waits for.
 //!
 //! The steps are in the config as `[[user.step]]`, or as `[[step]]` in the
 //! file that `[user] program` names (`mirch/config_toml.rs`); the steps of a
@@ -309,6 +324,32 @@ fn eval_step<'tcx>(expr: &str, values: &BTreeMap<String, u64>) -> InterpResult<'
     }
 }
 
+/// Where the program goes on after step `i`: if its check failed (`failed`
+/// says what the program saw), at its `else`, or the run stops there;
+/// otherwise at its `then`, or the next step.
+fn go_on<'tcx>(
+    steps: &[crate::mirch::UserStepToml],
+    i: usize,
+    who: &str,
+    failed: Option<String>,
+) -> InterpResult<'tcx, usize> {
+    let step = &steps[i];
+    // `UserProgramToml::check` made sure that the labels are there.
+    let label = |label: &str| steps.iter().position(|s| s.label.as_deref() == Some(label)).unwrap();
+    match (failed, &step.otherwise) {
+        (None, _) => interp_ok(step.then.as_deref().map_or(i + 1, label)),
+        (Some(what), Some(otherwise)) => {
+            let j = label(otherwise);
+            eprintln!("[kmiri user] {who}step {i}: {what}: goes on at step {j}");
+            interp_ok(j)
+        }
+        (Some(what), None) =>
+            throw_machine_stop!(TerminationInfo::Abort(format!(
+                "user script {who}step {i}: {what}"
+            ))),
+    }
+}
+
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
 pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// `kern_miri_user_step`: see the module documentation. Returns what the
@@ -468,17 +509,20 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
                 let regs = [prev_ret, more[0], more[1], more[2]];
+                let mut failed = None;
                 for (reg, (expect, got)) in checks.iter().zip(regs).enumerate() {
                     if let Err(want) = expect_holds(expect, got, &st.values)? {
                         let which =
                             if reg == 0 { String::new() } else { format!(" in register {reg}") };
-                        throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script {who}step {i}: system call {} returned {}{which}, expected {want}",
+                        failed = Some(format!(
+                            "system call {} returned {}{which}, expected {want}",
                             step.nr.unwrap_or(0),
                             got as i64,
-                        )));
+                        ));
+                        break;
                     }
                 }
+                st.next = go_on(steps, i, who, failed)?;
             }
             Some(Pending::Fault(i)) => st.next = i,
             Some(Pending::Access(i)) => {
@@ -511,7 +555,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 // A device whose time has come acts before the next basic block.
                 this.machine.next_device_event = 0;
                 eprintln!("[kmiri user] {who}step {i}: ran for {nanos} ns");
-                st.next = i + 1;
+                st.next = go_on(steps, i, who, None)?;
                 return interp_ok((UserEvent::Ran, i));
             }
             if let Some(nr) = step.nr {
@@ -654,6 +698,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 done += n;
             }
             let mut loaded = Vec::new();
+            let mut mismatch = None;
             for (off, at, n) in chunks {
                 if write {
                     match at {
@@ -688,13 +733,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                                 format!("{:?}", String::from_utf8_lossy(bytes))
                             }
                         };
-                        throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script {who}step {i}: memory at {:#x} holds {}, expected {}{}",
+                        mismatch = Some(format!(
+                            "memory at {:#x} holds {}, expected {}{}",
                             addr + off as u64,
                             show(&got),
                             show(want),
                             if mask.is_some() { " (under the mask)" } else { "" }
-                        )));
+                        ));
+                        break;
                     }
                 }
             }
@@ -703,27 +749,30 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 bytes[..loaded.len()].copy_from_slice(&loaded);
                 let value = u64::from_le_bytes(bytes);
                 eprintln!("[kmiri user] {who}step {i}: loaded {} from {} bytes at {addr:#x}", value as i64, loaded.len());
+                let mut failed = None;
                 if let Some(expect) = &step.expect {
                     let [expect] = expect.checks() else {
                         throw_unsup_format!("user script {who}step {i}: a `load` has one value to check")
                     };
                     if let Err(want) = expect_holds(expect, value, &st.values)? {
-                        throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "user script {who}step {i}: memory at {addr:#x} holds {}, expected {want}",
-                            value as i64,
-                        )));
+                        failed = Some(format!(
+                            "memory at {addr:#x} holds {}, expected {want}",
+                            value as i64
+                        ));
                     }
                 }
                 st.values.insert(step.name.clone().unwrap(), value);
-                st.next = i + 1;
+                st.next = go_on(steps, i, who, failed)?;
                 continue;
             }
-            eprintln!(
-                "[kmiri user] {who}step {i}: {} {} bytes at {addr:#x}",
-                if write { "wrote" } else { "checked" },
-                data.len()
-            );
-            st.next = i + 1;
+            if mismatch.is_none() {
+                eprintln!(
+                    "[kmiri user] {who}step {i}: {} {} bytes at {addr:#x}",
+                    if write { "wrote" } else { "checked" },
+                    data.len()
+                );
+            }
+            st.next = go_on(steps, i, who, mismatch)?;
         }
     }
 }
