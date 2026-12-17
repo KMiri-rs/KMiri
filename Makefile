@@ -432,6 +432,28 @@ else \
 fi
 endef
 
+# The same kernel, whose init process forks a child that replaces itself with
+# /worker (`execve`; tests/asterinas-user-exec): the kernel resumes the child
+# at the entry point of that binary, where the program that the config gives
+# for that entry starts; it exits with code 7, and the parent, which waited
+# for it, exits with code 0.
+define RUN_ASTERINAS_USER_EXEC_TEST
+log=$$(mktemp); t=$(PROJ)/tests/asterinas-user-exec; f="-static -nostdlib -O1 -fno-stack-protector -fno-pie -no-pie"; \
+gcc $$f -o $$t/init $$t/init.c && gcc $$f -Wl,-Ttext=0x801000 -o $$t/worker $$t/worker.c && \
+	[ "$$(readelf -h $$t/worker | awk '/Entry point/ { print $$4 }')" = 0x801000 ] && \
+	python3 $(PROJ)/tests/asterinas-user/mkcpio.py $$t/initrd.cpio init=$$t/init worker=$$t/worker || exit 1; \
+(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "[kmiri user] execer[1] step 0: syscall 59(" "$$log" && \
+	awk '/\[kmiri user\] execer\[1\] step 0: syscall 59\(/ { e = 1; next } e && /\[kmiri user\] program 1 starts/ { s = 1 } s && /\[kmiri user\] program 1 step 4: syscall 231\(0x7\)/ { x = 1 } END { exit !(s && x) }' "$$log" && \
+	grep -qF "[kmiri user] program 0 step 4: returned 2" "$$log" && grep -qF "[kmiri user] program 0 step 6: syscall 231(0x0)" "$$log" && \
+	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	echo "Observed the forked child replacing itself with /worker, whose steps ran to its exit."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "asterinas-user-exec failed to run the steps of the program that the child replaced itself with"; exit 1; \
+fi
+endef
+
 define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
@@ -490,7 +512,8 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    task-double-run \
                    irq-nounwind-panic \
                    asterinas-user \
-                   asterinas-user-fork
+                   asterinas-user-fork \
+                   asterinas-user-exec
 .PHONY: asterinas-test-all
 asterinas-test-all: install install-osdk
 	set -eu; \
@@ -546,6 +569,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_ASTERINAS_USER_TEST); \
 		elif [ "$${test}" = asterinas-user-fork ]; then \
 			$(RUN_ASTERINAS_USER_FORK_TEST); \
+		elif [ "$${test}" = asterinas-user-exec ]; then \
+			$(RUN_ASTERINAS_USER_EXEC_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \

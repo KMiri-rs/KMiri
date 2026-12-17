@@ -55,10 +55,12 @@
 //! can tell where each program's binary starts (`entry`, the address that
 //! the kernel takes from the binary it loaded): a context that the kernel
 //! resumes at the entry of a program starts that program, also when the
-//! context took steps before (the kernel restarts its process).
+//! context took steps before: the kernel restarts its process, or the program
+//! replaced itself with that one (`execve`: the kernel loads the binary and
+//! resumes the context at its entry; the new program has none of the values
+//! of the one before, as it has none of its memory).
 //!
-//! Not modelled yet: a program that replaces itself (`execve`), threads that
-//! share values, and signal handlers.
+//! Not modelled yet: threads that share values, and signal handlers.
 //!
 //! `prev_ret` is the first register in which the kernel returns to user mode
 //! (the result of a system call), and when the port layer calls, `out[0..3]`
