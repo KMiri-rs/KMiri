@@ -1,0 +1,35 @@
+[kmiri user] step 0: syscall ID(0xa, $HEX, $HEX)
+[kmiri user] step 0: returned 0
+[kmiri user] step 1: syscall ID(0x1, 0xa)
+[kmiri user] on_usr1[1] starts: the kernel calls it in the program
+[kmiri user] on_usr1[1] step 0: syscall ID(0xa, $HEX, 0x0)
+[kmiri user] on_usr1[1] step 0: returned 0
+[kmiri user] on_usr1[1] step 1: returns to $HEX
+[kmiri user] restorer[2] starts: on_usr1[1] returns to it
+[kmiri user] restorer[2] step 0: syscall ID()
+[kmiri user] step 1: returned 0
+[kmiri user] step 2: syscall ID()
+[kmiri user] on_usr1[3] starts: the kernel calls it in the program
+[kmiri user] on_usr1[3] step 0: syscall ID(0xa, $HEX, 0x0)
+[kmiri user] on_usr1[3] step 0: returned 0
+[kmiri user] on_usr1[3] step 1: returns to $HEX
+[kmiri user] restorer[4] starts: on_usr1[3] returns to it
+[kmiri user] restorer[4] step 0: syscall ID()
+[kmiri user] step 2: the kernel restarts the system call
+[kmiri user] step 2: syscall ID()
+[kmiri user] step 2: returned 5
+[kmiri user] step 3: syscall ID()
+[kmiri user] step 3: returned 1
+[kmiri user] step 3: system call ID returned 1, expected 3: goes on at step 6
+[kmiri user] step 6: syscall ID()
+[kmiri user] step 6: returned 0
+[kmiri user] step 3: syscall ID()
+[kmiri user] step 3: returned 2
+[kmiri user] step 3: system call ID returned 2, expected 3: goes on at step 6
+[kmiri user] step 6: syscall ID()
+[kmiri user] step 6: returned 0
+[kmiri user] step 3: syscall ID()
+[kmiri user] step 3: returned 3
+[kmiri user] step 4: syscall ID(0x3)
+[kmiri user] step 4: returned 0
+[kmiri user] step 5: syscall ID(0x0)

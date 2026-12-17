@@ -91,6 +91,8 @@ fn main() {
         match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
             // A system call.
             0 => {
+                // Past the `syscall` instruction, as on x86.
+                unsafe { PC += 2 };
                 let [nr, a0, a1, a2, ..] = out;
                 ret = match nr {
                     // mmap: the buffer, not mapped yet.

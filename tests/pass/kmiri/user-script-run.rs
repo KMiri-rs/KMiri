@@ -55,7 +55,11 @@ fn main() {
     loop {
         let mut out = [0usize; 7];
         match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
-            0 if out[0] == 39 => ret = 7,
+            0 if out[0] == 39 => {
+                // Past the `syscall` instruction, as on x86.
+                unsafe { PC += 2 };
+                ret = 7;
+            }
             0 => break,
             // The program ran: back in user mode, where interrupts are on.
             2 => {

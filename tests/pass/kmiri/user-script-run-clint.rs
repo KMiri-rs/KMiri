@@ -46,6 +46,8 @@ fn main() {
         let mut out = [0usize; 7];
         match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
             0 if out[0] == 39 => {
+                // Past the `ecall`, as a RISC-V kernel moves the program counter.
+                unsafe { PC += 4 };
                 ret = 7;
                 let elapsed = clint::mtime() - start;
                 assert!((5_000..10_000).contains(&elapsed), "{elapsed} ticks");

@@ -23,6 +23,8 @@ const ENTRY_B: usize = 0x80_1000;
 fn resume(ctx: usize, pc: &mut usize, ret: usize) -> (usize, usize) {
     let mut out = [0usize; 7];
     assert_eq!(unsafe { kern_miri_user_step(ctx, pc, ret, &mut out) }, 0);
+    // The address after the system call instruction, as on x86.
+    *pc += 2;
     (out[0], out[1])
 }
 

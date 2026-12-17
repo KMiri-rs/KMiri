@@ -1,0 +1,51 @@
+total_mem_size = 0x08000000
+
+# A program with a signal handler (see the user-script-signal test).
+[[user.step]]
+# rt_sigaction(SIGUSR1, the handler, the code it returns to)
+nr = 13
+args = ["10", "@on_usr1", "@restorer"]
+name = "act"
+[[user.step]]
+# kill(1, SIGUSR1): the kernel calls the handler before the call returns.
+nr = 62
+args = ["1", "10"]
+name = "k"
+expect = "0"
+[[user.step]]
+# pause: a signal interrupts it, and the kernel restarts it.
+nr = 34
+expect = "5"
+[[user.step]]
+# Waits until the kernel counts 3, with a nap between the tries.
+label = "again"
+nr = 101
+name = "n"
+expect = "3"
+else = "nap"
+[[user.step]]
+nr = 102
+args = ["$n"]
+[[user.step]]
+nr = 60
+args = ["0"]
+[[user.step]]
+label = "nap"
+nr = 35
+then = "again"
+
+[[user.handler]]
+name = "on_usr1"
+[[user.handler.step]]
+nr = 100
+args = ["$arg", "$arg.1", "$act"]
+# The handler runs before kill returns: `$k` is no value of the program yet.
+[[user.handler.step]]
+# The handler returns, to the code that the kernel's frame names.
+ret = "@restorer"
+
+[[user.handler]]
+name = "restorer"
+[[user.handler.step]]
+# rt_sigreturn
+nr = 15
