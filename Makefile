@@ -487,6 +487,29 @@ else \
 fi
 endef
 
+# The same kernel, whose init process has signal handlers
+# (tests/asterinas-user-signal): the kernel calls the handler of SIGUSR1
+# before kill returns, and that of SIGUSR2 in the middle of a blocking read,
+# which it then restarts; each handler takes its steps and returns to the
+# restorer, whose rt_sigreturn resumes the program; a child woken from a
+# futex exits with code 5, and the init process with code 0. The output of
+# the run stays in the test's kmiri.log.
+define RUN_ASTERINAS_USER_SIGNAL_TEST
+t=$(PROJ)/tests/asterinas-user-signal; log=$$t/kmiri.log; f="-static -nostdlib -O1 -fno-stack-protector -fno-pie -no-pie"; \
+gcc $$f -o $$t/init $$t/init.c && python3 $(PROJ)/tests/asterinas-user/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
+(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr1\[[0-9]*\] returns to it" "$$log" && \
+	grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr2\[[0-9]*\] returns to it" "$$log" && \
+	grep -qF "[kmiri user] step 18: the kernel restarts the system call" "$$log" && \
+	grep -q "^\[kmiri user\] waiter\[[0-9]*\] step 1: syscall 231(0x5)" "$$log" && grep -qF "[kmiri user] step 29: syscall 231(0x0)" "$$log" && \
+	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	echo "Observed the kernel calling both signal handlers, their return through rt_sigreturn, and the restarted read."; \
+else \
+	echo "asterinas-user-signal failed to run the steps of the program and of its signal handlers to the end"; exit 1; \
+fi
+endef
+
 define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
@@ -548,7 +571,8 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    asterinas-user \
                    asterinas-user-fork \
                    asterinas-user-exec \
-                   asterinas-user-thread
+                   asterinas-user-thread \
+                   asterinas-user-signal
 .PHONY: asterinas-test-all
 asterinas-test-all: install install-osdk
 	set -eu; \
@@ -610,6 +634,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_ASTERINAS_USER_EXEC_TEST); \
 		elif [ "$${test}" = asterinas-user-thread ]; then \
 			$(RUN_ASTERINAS_USER_THREAD_TEST); \
+		elif [ "$${test}" = asterinas-user-signal ]; then \
+			$(RUN_ASTERINAS_USER_SIGNAL_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
 		elif [ "$${test}" = kernel-task-entry-private ]; then \
