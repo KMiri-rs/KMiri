@@ -246,8 +246,9 @@ pub struct InitrdToml {
 
 /// `[user]`: the user programs (`shims/kmiri_user.rs`). The steps of one
 /// program are inline as `[[user.step]]` (with `[[user.child]]` for the steps
-/// of the processes and threads it creates), or in the file `program`; several
-/// programs are a list of files.
+/// of the processes and threads it creates, `[[user.handler]]` for those of
+/// its signal handlers), or in the file `program`; several programs are a list
+/// of files.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserToml {
@@ -265,6 +266,8 @@ pub struct UserToml {
     step: Vec<UserStepToml>,
     #[serde(default)]
     child: Vec<UserChildToml>,
+    #[serde(default)]
+    handler: Vec<UserChildToml>,
     /// The programs, read when the configuration is loaded.
     #[serde(skip)]
     pub programs: Vec<UserProgramToml>,
@@ -294,8 +297,9 @@ struct UserProgramAt {
     entry: u64,
 }
 
-/// One user program: `[[step]]` tables, and a `[[child]]` table for each
-/// kind of process or thread it creates.
+/// One user program: `[[step]]` tables, a `[[child]]` table for each kind of
+/// process or thread it creates, and a `[[handler]]` table for each of its
+/// signal handlers.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserProgramToml {
@@ -303,6 +307,8 @@ pub struct UserProgramToml {
     pub step: Vec<UserStepToml>,
     #[serde(default)]
     pub child: Vec<UserChildToml>,
+    #[serde(default)]
+    pub handler: Vec<UserChildToml>,
     /// Where the kernel starts the program (`[user] program`), if the config
     /// tells.
     #[serde(skip)]
@@ -311,7 +317,9 @@ pub struct UserProgramToml {
 
 /// `[[child]]`: what a forked process (or a new thread) does from where the
 /// fork returns 0 in it, as `[[child.step]]` tables. The step that forks names
-/// it (`child`).
+/// it (`child`). `[[handler]]` is the same for a function that the kernel
+/// calls in the program, a signal handler: a step names its address
+/// (`@name`), and the kernel calls it there.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserChildToml {
@@ -321,15 +329,40 @@ pub struct UserChildToml {
 }
 
 impl UserProgramToml {
+    /// The number of lists of steps: the program itself, its `[[child]]`
+    /// tables and its `[[handler]]` tables.
+    pub fn lists(&self) -> usize {
+        1 + self.child.len() + self.handler.len()
+    }
+
     /// The steps of list `list`: 0 is the program itself, `n + 1` its n-th
-    /// `[[child]]`.
+    /// `[[child]]`, and after those its `[[handler]]` tables.
     pub fn steps(&self, list: usize) -> &[UserStepToml] {
-        if list == 0 { &self.step } else { &self.child[list - 1].step }
+        match list.checked_sub(1) {
+            None => &self.step,
+            Some(n) if n < self.child.len() => &self.child[n].step,
+            Some(n) => &self.handler[n - self.child.len()].step,
+        }
+    }
+
+    /// The name of list `list` (not the program itself).
+    pub fn list_name(&self, list: usize) -> &str {
+        let n = list - 1;
+        if n < self.child.len() {
+            &self.child[n].name
+        } else {
+            &self.handler[n - self.child.len()].name
+        }
     }
 
     /// The number of the list of the `[[child]]` called `name`.
     pub fn child_list(&self, name: &str) -> Option<usize> {
         self.child.iter().position(|child| child.name == name).map(|n| n + 1)
+    }
+
+    /// The number of the list of the n-th `[[handler]]`.
+    pub fn handler_list(&self, n: usize) -> usize {
+        1 + self.child.len() + n
     }
 
     /// The step of `list` with the label `label`.
@@ -338,21 +371,22 @@ impl UserProgramToml {
     }
 
     /// Every `child` of a step names one `[[child]]`, every `else` and `then`
-    /// a label of its list, and no two `[[child]]` tables or labels of a list
-    /// have a name.
+    /// a label of its list, and no two lists or labels of a list have a name.
     fn check(&self) -> Result<(), String> {
-        for (n, child) in self.child.iter().enumerate() {
-            if self.child[..n].iter().any(|other| other.name == child.name) {
-                return Err(format!("two `[[child]]` tables are called `{}`", child.name));
+        let names: Vec<&str> =
+            self.child.iter().chain(&self.handler).map(|list| list.name.as_str()).collect();
+        for (n, name) in names.iter().enumerate() {
+            if names[..n].contains(name) {
+                return Err(format!("two `[[child]]` or `[[handler]]` tables are called `{name}`"));
             }
         }
-        for list in 0..=self.child.len() {
+        for list in 0..self.lists() {
             let steps = self.steps(list);
             let wher = |i: usize| {
                 if list == 0 {
                     format!("step {i}")
                 } else {
-                    format!("`{}` step {i}", self.child[list - 1].name)
+                    format!("`{}` step {i}", self.list_name(list))
                 }
             };
             for (i, step) in steps.iter().enumerate() {
@@ -445,6 +479,9 @@ pub struct UserStepToml {
     pub size: Option<u64>,
     pub load: Option<String>,
     pub run: Option<String>,
+    /// The program returns from the function of these steps (a signal
+    /// handler), to this address.
+    pub ret: Option<String>,
     /// On the system call that forks: the `[[child]]` whose steps the new
     /// process takes.
     pub child: Option<String>,
@@ -709,10 +746,12 @@ impl KMiriConfigToml {
             let inline = UserProgramToml {
                 step: std::mem::take(&mut user.step),
                 child: std::mem::take(&mut user.child),
+                handler: std::mem::take(&mut user.handler),
                 entry: None,
             };
             if let Some(program) = &user.program {
-                if !inline.step.is_empty() || !inline.child.is_empty() {
+                if !inline.step.is_empty() || !inline.child.is_empty() || !inline.handler.is_empty()
+                {
                     return Err(format!(
                         "`[user]` in `{}` has both a `program` and `[[user.step]]`s: the steps are in one place",
                         path.display()
@@ -1511,6 +1550,24 @@ fn user_program() {
         config("[[user.step]]\nnr = 39\nlabel = \"x\"\n[[user.step]]\nnr = 60\nlabel = \"x\"\n")
             .unwrap_err();
     assert!(twice.contains("two steps of the list have the label `x`"), "{twice}");
+    // Signal handlers.
+    let handlers = config(
+        "[[user.step]]\nnr = 60\n[[user.child]]\nname = \"w\"\n[[user.handler]]\nname = \"h\"\n[[user.handler.step]]\nnr = 15\n",
+    )
+    .unwrap()
+    .user
+    .unwrap()
+    .programs;
+    let p = &handlers[0];
+    assert_eq!(
+        (p.lists(), p.handler_list(0), p.list_name(2), p.steps(2)[0].nr),
+        (3, 2, "h", Some(15))
+    );
+    let same = config(
+        "[[user.child]]\nname = \"a\"\n[[user.handler]]\nname = \"a\"\n[[user.step]]\nnr = 60\n",
+    )
+    .unwrap_err();
+    assert!(same.contains("two `[[child]]` or `[[handler]]` tables are called `a`"), "{same}");
     fs::remove_dir_all(&dir).unwrap();
 }
 

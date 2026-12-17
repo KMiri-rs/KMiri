@@ -1358,15 +1358,19 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let prev_ret = ecx.read_target_usize(prev_ret)?;
                 let out = ecx.read_pointer(out)?;
                 let word = ecx.pointer_size().bytes();
-                // On the way in, `out[0..3]` hold the further return registers.
-                let mut more = [0u64; 3];
-                for (i, value) in more.iter_mut().enumerate() {
+                // On the way in, `out[0..3]` hold the further return registers,
+                // and `out[3..6]` those of the arguments of a call into the
+                // program (a signal handler).
+                let mut regs = [0u64; 6];
+                for (i, value) in regs.iter_mut().enumerate() {
                     let ptr = out.wrapping_offset(Size::from_bytes(word * i as u64), ecx);
                     let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
                     *value = ecx.read_target_usize(&place)?;
                 }
+                let [m0, m1, m2, a0, a1, a2] = regs;
                 let at = ecx.read_target_usize(&pc)?;
-                let (event, at) = ecx.kmiri_user_step(ctx, at, prev_ret, more)?;
+                let (event, at) =
+                    ecx.kmiri_user_step(ctx, at, prev_ret, [m0, m1, m2], [a0, a1, a2])?;
                 let (kind, values) = match event {
                     crate::shims::kmiri_user::UserEvent::Syscall(regs) => (0, regs),
                     crate::shims::kmiri_user::UserEvent::PageFault { addr, write, present } =>
@@ -1374,6 +1378,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     crate::shims::kmiri_user::UserEvent::Ran => (2, [0; 7]),
                     crate::shims::kmiri_user::UserEvent::Access { addr, len, write } =>
                         (3, [addr, len, write as u64, 0, 0, 0, 0]),
+                    crate::shims::kmiri_user::UserEvent::Return(_) => (4, [0; 7]),
                 };
                 for (i, value) in values.into_iter().enumerate() {
                     let ptr = out.wrapping_offset(Size::from_bytes(word * i as u64), ecx);

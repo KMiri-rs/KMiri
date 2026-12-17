@@ -21,6 +21,7 @@ fn main() {
     let mut out = [0usize; 7];
     unsafe {
         assert_eq!(kern_miri_user_step(0, &raw mut PC, 0, &mut out), 0);
+        PC += 2; // past the `syscall` instruction, as on x86
         assert_eq!(out[..2], [4, 1]);
         out = [6, 0, 0, 0, 0, 0, 0]; // the further return registers
         kern_miri_user_step(0, &raw mut PC, 128, &mut out); //~ ERROR: returned 6 in register 1, expected 7

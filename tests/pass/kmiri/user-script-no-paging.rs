@@ -47,6 +47,8 @@ fn main() {
         let mut out = [more[0], more[1], more[2], 0, 0, 0, 0];
         match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
             0 => {
+                // Past the `ecall`, as a RISC-V kernel moves the program counter.
+                unsafe { PC += 4 };
                 let [nr, a0, a1, a2, a3, ..] = out;
                 calls.push((nr, [a0, a1, a2, a3]));
                 (ret, more) = match nr {
