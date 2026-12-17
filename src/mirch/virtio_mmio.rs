@@ -18,7 +18,8 @@
 //!   its interrupt line, to source `irq` of the PLIC (`plic.rs`) or pin `irq`
 //!   of the I/O APIC (`ioapic.rs`). Setting a bit, and acknowledging some bits
 //!   while others stay set, asserts the line again, as QEMU's
-//!   `virtio_mmio_update_irq` does;
+//!   `virtio_mmio_update_irq` does. A device's notification of a configuration
+//!   change (`VirtioCore::write_config`) sets bits and asserts the line too;
 //! - three things in which the library's registers differ from QEMU's
 //!   `hw/virtio/virtio-mmio.c`, found by running the same accesses on QEMU
 //!   (`dev/qemu-reference/riscv-virtio-mmio`,
@@ -112,6 +113,11 @@ impl Device for VirtioMmio {
         let mut data = vec![0u8; size as usize];
         match value {
             None => {
+                if offset >= CONFIG
+                    && let Some(value) = self.core.config_read(offset - CONFIG, size)
+                {
+                    return interp_ok(value);
+                }
                 self.core.registers.read(offset, &mut data);
                 self.core.check()?;
                 if offset == VENDOR_ID && size == 4 {
@@ -138,8 +144,8 @@ impl Device for VirtioMmio {
                 let before = self.core.interrupt_status();
                 self.core.registers.write(offset, &data);
                 self.core.check()?;
-                if offset >= CONFIG {
-                    self.core.write_config(offset - CONFIG, &data);
+                if offset >= CONFIG && self.core.write_config(offset - CONFIG, &data) {
+                    self.asserts += 1;
                 }
                 if offset == INTERRUPT_ACK && before != 0 && self.core.interrupt_status() != 0 {
                     // QEMU sets the line to whether a bit is still set: a bit

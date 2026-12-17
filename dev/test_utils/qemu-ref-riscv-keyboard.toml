@@ -1,0 +1,8 @@
+# A virtio keyboard in the last virtio MMIO slot of QEMU's RISC-V `virt`
+# machine, for `qemu-ref-riscv-virtio-keyboard`. No page tables: the test
+# accesses the device at its physical address, above the RAM.
+page_table = false
+total_mem_size = 0x02000000
+
+[[virtio_keyboard]]
+base_addr = 0x10008000

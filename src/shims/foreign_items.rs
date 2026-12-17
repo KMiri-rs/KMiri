@@ -610,6 +610,14 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     (link_name, abi, args),
                 )?;
                 let msg = ecx.read_immediate(msg)?;
+                if link_name.as_str() == "miri_write_to_stdout"
+                    && crate::mirch::console_shows(ecx.read_byte_slice(&msg)?)
+                {
+                    // A kernel's console output, where the kernel prints here,
+                    // which devices waiting for it look at before the next
+                    // basic block.
+                    ecx.machine.next_device_event = 0;
+                }
                 let msg = ecx.read_byte_slice(&msg)?;
                 if ecx.machine.debugger.is_some() {
                     ecx.machine

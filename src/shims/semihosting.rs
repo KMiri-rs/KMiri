@@ -47,11 +47,19 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let place = this.ptr_to_mplace(ptr, this.machine.layouts.unit_ptr_mut);
             this.read_scalar(&place)
         };
+        // Returns whether devices wait for what the console shows: they then
+        // look at it before the next basic block.
         let out = |handle: u64, bytes: &[u8]| {
-            let _ignore = match handle {
-                STDERR => std::io::stderr().write_all(bytes),
-                _ => std::io::stdout().write_all(bytes),
-            };
+            match handle {
+                STDERR => {
+                    let _ignore = std::io::stderr().write_all(bytes);
+                    false
+                }
+                _ => {
+                    let _ignore = std::io::stdout().write_all(bytes);
+                    crate::mirch::console_shows(bytes)
+                }
+            }
         };
         interp_ok(match op {
             // Block: name, mode, name length. Only the console exists; its
@@ -74,12 +82,16 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             SYS_ISTTY => 1,
             SYS_WRITEC => {
                 let byte = this.read_bytes_ptr_strip_provenance(param, Size::from_bytes(1))?;
-                out(STDOUT, byte);
+                if out(STDOUT, byte) {
+                    this.machine.next_device_event = 0;
+                }
                 0
             }
             SYS_WRITE0 => {
                 let s = this.read_c_str(param)?.to_vec();
-                out(STDOUT, &s);
+                if out(STDOUT, &s) {
+                    this.machine.next_device_event = 0;
+                }
                 0
             }
             // Block: handle, buffer, length. Returns the number of bytes not
@@ -90,7 +102,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let len = field(this, 2)?.to_target_usize(this)?;
                 let bytes =
                     this.read_bytes_ptr_strip_provenance(buf, Size::from_bytes(len))?.to_vec();
-                out(handle, &bytes);
+                if out(handle, &bytes) {
+                    this.machine.next_device_event = 0;
+                }
                 0
             }
             // Centiseconds since the program started, on the interpreter's
