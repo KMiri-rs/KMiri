@@ -111,6 +111,7 @@ pub struct Out {
 impl Write for Out {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.sent.borrow_mut().extend_from_slice(buf);
+        super::console_output::console_shows(buf);
         let mut stdout = std::io::stdout();
         let _ignore = stdout.write_all(buf);
         Ok(buf.len())

@@ -37,6 +37,7 @@ use virtio_queue::QueueT;
 use vm_memory::bitmap::BitmapSlice;
 use vm_memory::{VolatileMemoryError, VolatileSlice, WriteVolatile};
 
+use super::console_output::console_shows;
 use super::virtio::{
     F_EVENT_IDX, F_INDIRECT_DESC, F_RING_RESET, F_VERSION_1, NOT_ACCEPTED_INDIRECT, Queue,
     VirtioDevice, uses_indirect,
@@ -88,6 +89,7 @@ struct Out(Rc<RefCell<Vec<u8>>>);
 impl Write for Out {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let _ignore = stdout().write_all(buf);
+        console_shows(buf);
         self.0.borrow_mut().extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -193,12 +195,14 @@ impl VirtioDevice for VirtioConsole {
     }
 
     /// A non-zero write to `emerg_wr` sends its low byte to the output.
-    fn write_config(&mut self, offset: u64, data: &[u8]) {
+    fn write_config(&mut self, offset: u64, data: &[u8]) -> bool {
         if offset == EMERG_WR && data.iter().any(|&byte| byte != 0) {
             let mut out = stdout();
             let _ignore = out.write_all(&data[..1]);
             let _ignore = out.flush();
+            console_shows(&data[..1]);
         }
+        false
     }
 
     fn reset(&mut self) {

@@ -31,8 +31,8 @@ use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
 use super::{
-    AcpiGed, AcpiPm, Hpet, I8042, LocalApics, Mc146818Rtc, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
-    VirtioGpu, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
+    AcpiGed, AcpiPm, Hpet, I8042, LocalApics, Mc146818Rtc, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_INPUT_KEYBOARD, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
+    VirtioGpu, VirtioKeyboard, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
 
@@ -257,6 +257,10 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
         let device = Box::new(VirtioGpu::new(gpu));
         devices.push(Some(Box::new(VirtioMmio::new(gpu.base_addr, gpu.irq, 0, device))));
     }
+    for keyboard in toml.virtio_keyboard() {
+        let device = Box::new(VirtioKeyboard::new(&keyboard.input));
+        devices.push(Some(Box::new(VirtioMmio::new(keyboard.base_addr, keyboard.irq, 0, device))));
+    }
     for flash in toml.pflash_cfi01() {
         devices.push(Some(Box::new(PflashCfi01::new(flash))));
     }
@@ -276,6 +280,13 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
         for net in toml.virtio_net_pci() {
             let device = Box::new(VirtioNet::new(&net.mac, net.peer));
             functions.push((net.slot, Box::new(VirtioPci::new(PCI_CLASS_NETWORK_ETHERNET, 0, net.vectors, device))));
+        }
+        for keyboard in toml.virtio_keyboard_pci() {
+            let device = Box::new(VirtioKeyboard::new(&keyboard.input));
+            functions.push((
+                keyboard.slot,
+                Box::new(VirtioPci::new(PCI_CLASS_INPUT_KEYBOARD, 0, keyboard.vectors, device)),
+            ));
         }
         devices.push(Some(Box::new(PciHost::new(pci, functions))));
     }

@@ -25,9 +25,11 @@ fails on any line where KMiri's model answers differently from QEMU.
   `i8042`, `ioapic`, `lapic`, `hpet`, `pci-virtio-rng` (the PCI host bridge
   and configuration space, the virtio PCI transport and MSI-X, seen through
   an entropy device; `NAME/qemu-args` adds the device to QEMU's machine),
-  `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`, `riscv-pflash`, and what a
+  `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`, `riscv-pflash`, what a
   driver finds of a virtio device before it sets it up (`pci-virtio-net`,
-  `pci-virtio-console`, `pci-virtio-blk`, `riscv-virtio-gpu`).
+  `pci-virtio-console`, `pci-virtio-blk`, `riscv-virtio-gpu`), and the
+  configuration space of the virtio keyboard on either transport
+  (`pci-virtio-keyboard`, `riscv-virtio-keyboard`).
 - Guests that measure behavior over time are written by hand, and so are
   their tests: `pit`, `lapic-timer`, `hpet-timer`, `riscv-interrupts`. They
   count interrupts in a stretch of time that ends well away from any expected
@@ -51,7 +53,11 @@ ones it also uses under KVM with `kernel-irqchip=split`). For a RISC-V guest
 
 ## What the results mean
 
-- The files here were written by QEMU 10.2.1.
+- The files here were written by QEMU 10.2.1; those of `pci-virtio-keyboard`
+  and `riscv-virtio-keyboard` by Ubuntu's build of it
+  (`1:10.2.1+ds-1ubuntu3.4`), on which the guests `riscv-virtio-mmio`,
+  `riscv-virtio-gpu`, `pci-virtio-rng` and `pci-virtio-console` wrote the
+  same files as here.
 - A guest sees the machine as the firmware (SeaBIOS) leaves it, which is
   what a kernel sees; where a model's initial state is the firmware's rather
   than the device's reset state, its module documentation says so.
@@ -83,8 +89,25 @@ No difference was found in the I/O APIC, in the HPET's registers, in the
 interrupt counts of the PIT's other modes, the local APIC timer and the HPET,
 or in the rest of the PCI configuration space, the virtio common
 configuration and the MSI-X table, in the CFI flash (erase, program and the
-status register), or in what a driver finds of the virtio GPU (features,
-queues, configuration) and of the block device's queue and capacity.
+status register), in what a driver finds of the virtio GPU (features,
+queues, configuration) and of the block device's queue and capacity, or in
+the virtio keyboard (features, queues, every selection of its configuration
+space, the device's copy of the space, and the configuration change that a
+write makes once the driver has set `DRIVER_OK`).
+
+## Where KMiri reports what QEMU lets pass
+
+QEMU carries out some accesses that the VIRTIO specification does not allow
+a driver, or that the transport library of KMiri's models (rust-vmm's)
+refuses. KMiri reports them (`src/mirch/rvmm_log.rs`), so the scripts here do
+not make them:
+
+- A split virtqueue whose size is not a power of 2 (VIRTIO 1.3, 2.7: "Queue
+  Size value is always a power of 2"). Tock's virtio keyboard driver gives
+  its event queue 3 entries (`tests/fail/kmiri/virtio-keyboard-queue-size.rs`).
+- On the MMIO transport, a write to the configuration space before the
+  driver has set `DRIVER` in the status; `riscv-virtio-keyboard` sets it
+  first, as drivers do.
 
 ## Where QEMU differs from a specification
 

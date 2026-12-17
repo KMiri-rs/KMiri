@@ -46,14 +46,16 @@
 //! for the configuration and for its queue) in the table of BAR 1
 //! (`msix.rs`); a driver may write `NO_VECTOR` (0xffff) or a number that is
 //! not one of them, which QEMU turns into `NO_VECTOR`, and then gets no
-//! interrupt for the queue. Without MSI-X a driver would see INTx, which is not
-//! modelled: nothing is delivered then.
+//! interrupt for the queue. When the device notifies a configuration change
+//! (`VirtioCore::write_config`), the ISR status gets its bits and, with MSI-X
+//! enabled, the configuration vector (`msix_config`) is raised if the driver
+//! set one. Without MSI-X a driver would see INTx, which is not modelled:
+//! nothing is delivered then.
 //!
 //! Not modelled: the legacy interface, an access that is not aligned to its size, the PCI configuration access
 //! capability's window (a write to the bytes of it is reported), the queue
-//! reset and the notification data registers, notifications with the wrong
-//! offsets for queues that do not exist, and the writes of the driver to the
-//! device-specific configuration. The device may use DMA only while the
+//! reset and the notification data registers, and notifications with the wrong
+//! offsets for queues that do not exist. The device may use DMA only while the
 //! function's bus master bit is set; the transport reports it otherwise.
 
 use super::msix::{Msi, Msix};
@@ -100,6 +102,8 @@ pub const PCI_CLASS_SCSI: u32 = 0x01_00_00;
 pub const PCI_CLASS_NETWORK_ETHERNET: u32 = 0x02_00_00;
 /// A virtio console (another communication device), as QEMU sets it.
 pub const PCI_CLASS_COMMUNICATION_OTHER: u32 = 0x07_80_00;
+/// A virtio keyboard (a keyboard controller), as QEMU sets it.
+pub const PCI_CLASS_INPUT_KEYBOARD: u32 = 0x09_00_00;
 
 /// `[[virtio_rng_pci]]` in the KMiri config: an entropy device (`virtio_rng.rs`)
 /// in slot `slot` (1 to 31) of bus 0.
@@ -133,6 +137,20 @@ pub struct VirtioConsolePciConfigToml {
 
 fn default_console_vectors() -> usize {
     2
+}
+
+/// `[[virtio_keyboard_pci]]` in the KMiri config: a keyboard
+/// (`virtio_input.rs`) in slot `slot` of bus 0.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VirtioKeyboardPciConfigToml {
+    pub slot: u8,
+    /// What is typed on the keyboard, as for `[[virtio_keyboard]]`.
+    #[serde(default)]
+    pub input: Vec<super::virtio_input::VirtioKeyboardInputToml>,
+    /// The number of MSI-X vectors (QEMU's `vectors` property).
+    #[serde(default = "default_vectors")]
+    pub vectors: usize,
 }
 
 /// `[[virtio_net_pci]]` in the KMiri config: a network device
@@ -226,6 +244,15 @@ impl VirtioPci {
         let vector = self.queue_vectors[queue];
         if self.msix.enabled() && vector != NO_VECTOR {
             self.msix.notify(usize::from(vector), bus_master)?;
+        }
+        interp_ok(())
+    }
+
+    /// The device notified a configuration change: with MSI-X enabled the
+    /// configuration vector, if the driver set one, is raised.
+    fn config_interrupt<'tcx>(&mut self, bus_master: bool) -> InterpResult<'tcx> {
+        if self.msix.enabled() && self.config_vector != NO_VECTOR {
+            self.msix.notify(usize::from(self.config_vector), bus_master)?;
         }
         interp_ok(())
     }
@@ -380,16 +407,22 @@ impl VirtioPci {
             (ISR_OFFSET, None) => interp_ok(u64::from(
                 self.core.registers.config.interrupt_status.swap(0, Ordering::SeqCst),
             )),
-            (DEVICE_OFFSET, None) => {
-                let mut data = vec![0u8; size as usize];
-                self.core.registers.read_config(within as usize, &mut data);
-                self.core.check()?;
-                let mut bytes = [0u8; 8];
-                bytes[..data.len()].copy_from_slice(&data);
-                interp_ok(u64::from_le_bytes(bytes))
-            }
+            (DEVICE_OFFSET, None) =>
+                match self.core.config_read(within, size) {
+                    Some(value) => interp_ok(value),
+                    None => {
+                        let mut data = vec![0u8; size as usize];
+                        self.core.registers.read_config(within as usize, &mut data);
+                        self.core.check()?;
+                        let mut bytes = [0u8; 8];
+                        bytes[..data.len()].copy_from_slice(&data);
+                        interp_ok(u64::from_le_bytes(bytes))
+                    }
+                },
             (DEVICE_OFFSET, Some(value)) => {
-                self.core.write_config(within, &value.to_le_bytes()[..size as usize]);
+                if self.core.write_config(within, &value.to_le_bytes()[..size as usize]) {
+                    self.config_interrupt(bus_master)?;
+                }
                 interp_ok(0)
             }
             (NOTIFY_OFFSET, None) => interp_ok(0),

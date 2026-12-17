@@ -508,6 +508,131 @@ def riscv_virtio_gpu():
     steps += [("rd32", "config-generation", v + 0x0fc), ("rd32", "status", v + 0x070)]
     return steps
 
+# The virtio keyboard's configuration space (QEMU's `cfg_size`): the 8-byte
+# header and the largest entry, the key bits (29 bytes).
+KEYBOARD_CFG_SIZE = 37
+
+def virtio_keyboard_config(cfg, prefix=""):
+    """What a driver finds in a virtio keyboard's configuration space at
+    `cfg(offset)`: every selection it may make, by bytes as Linux and Asterinas
+    write them, and each whole space by words; the device's copy of the space
+    (a read fills it, a write selects what it holds); accesses past the space."""
+    def select(name, sel, sub, words=True):
+        steps = [("wr8", cfg(0), sel), ("wr8", cfg(1), sub), ("rd8", f"{prefix}{name}.size", cfg(2))]
+        if words:
+            steps += [("rd32", f"{prefix}{name}.{4 * i:02x}", cfg(4 * i)) for i in range(KEYBOARD_CFG_SIZE // 4)]
+            steps += [("rd8", f"{prefix}{name}.{KEYBOARD_CFG_SIZE - 1:02x}", cfg(KEYBOARD_CFG_SIZE - 1))]
+        else:
+            steps += [("rd32", f"{prefix}{name}.00", cfg(0)), ("rd32", f"{prefix}{name}.08", cfg(8))]
+        return steps
+    steps = [("#", "The entries the keyboard has.")]
+    steps += select("name", 0x01, 0)
+    steps += select("devids", 0x03, 0)
+    steps += select("ev-key", 0x11, 0x01)
+    steps += select("ev-led", 0x11, 0x11)
+    steps += select("ev-rep", 0x11, 0x14)
+    steps += [("#", "Selections that name nothing.")]
+    for name, sel, sub in [("unset", 0, 0), ("serial", 0x02, 0), ("props", 0x10, 0), ("ev-syn", 0x11, 0),
+                           ("ev-rel", 0x11, 0x02), ("ev-abs", 0x11, 0x03), ("ev-msc", 0x11, 0x04),
+                           ("abs-info", 0x12, 0), ("name.subsel-1", 0x01, 1)]:
+        steps += select(name, sel, sub, words=False)
+    steps += [
+        ("#", "A read fills the device's copy of the space, whose first two bytes a"),
+        ("#", "write of `select` alone keeps: after a read of nothing, subsel 0..."),
+        ("wr8", cfg(0), 0x11), ("wr8", cfg(1), 0x05), ("rd8", f"{prefix}copy.nothing.size", cfg(2)),
+        ("wr8", cfg(0), 0x01), ("rd8", f"{prefix}copy.select-alone.size", cfg(2)),
+        ("rd32", f"{prefix}copy.select-alone.00", cfg(0)),
+        ("#", "... and without the read, the subsel written."),
+        ("wr8", cfg(0), 0x11), ("wr8", cfg(1), 0x05),
+        ("wr8", cfg(0), 0x01), ("rd8", f"{prefix}copy.no-read.size", cfg(2)),
+        ("#", "Wider writes; a write to `size`."),
+        ("wr32", cfg(0), 0x0111), ("rd8", f"{prefix}write32.size", cfg(2)),
+        ("wr16", cfg(0), 0x0001), ("rd8", f"{prefix}write16.size", cfg(2)),
+        ("wr8", cfg(2), 0x40), ("rd8", f"{prefix}write-size.size", cfg(2)),
+        ("#", "Past the space: reads see all ones, a write does nothing."),
+        ("wr8", cfg(0), 0x11), ("wr8", cfg(1), 0x01),
+        ("rd8", f"{prefix}past.24", cfg(KEYBOARD_CFG_SIZE - 1)),
+        ("rd8", f"{prefix}past.25", cfg(KEYBOARD_CFG_SIZE)),
+        ("rd16", f"{prefix}past.24.16", cfg(KEYBOARD_CFG_SIZE - 1)),
+        ("rd32", f"{prefix}past.24.32", cfg(KEYBOARD_CFG_SIZE - 1)),
+        ("rd32", f"{prefix}past.40", cfg(0x40)),
+        ("wr8", cfg(0x28), 0x01), ("rd8", f"{prefix}past.written.size", cfg(2)),
+    ]
+    return steps
+
+def riscv_virtio_keyboard():
+    v = RV_VIRTIO_LAST
+    cfg = lambda off: v + 0x100 + off
+    steps = [
+        ("#", "Who it is; a reset; its features by word; its queues."),
+        ("rd32", "magic", v + 0x000), ("rd32", "version", v + 0x004),
+        ("rd32", "device-id", v + 0x008), ("rd32", "vendor", v + 0x00c),
+        ("wr32", v + 0x070, 0),
+        ("wr32", v + 0x014, 0), ("rd32", "features.0", v + 0x010),
+        ("wr32", v + 0x014, 1), ("rd32", "features.1", v + 0x010),
+    ]
+    for q in range(3):
+        steps += [("wr32", v + 0x030, q), ("rd32", f"queue{q}.max", v + 0x034)]
+    steps += [
+        ("wr32", v + 0x030, 0),
+        ("#", "Acknowledge and driver: the transport of KMiri's model (rust-vmm's) takes"),
+        ("#", "writes to the space only then, and drivers write it only then."),
+        ("wr32", v + 0x070, 1), ("wr32", v + 0x070, 3),
+    ]
+    steps += virtio_keyboard_config(cfg)
+    steps += [
+        ("#", "Before DRIVER_OK a write notifies nothing; after, each write sets both"),
+        ("#", "bits of the interrupt status and moves the generation on."),
+        ("rd32", "interrupt-status", v + 0x060), ("rd32", "config-generation", v + 0x0fc),
+        ("wr32", v + 0x024, 0), ("wr32", v + 0x020, 0),
+        ("wr32", v + 0x024, 1), ("wr32", v + 0x020, 1),
+        ("wr32", v + 0x070, 0x0b), ("wr32", v + 0x070, 0x0f), ("rd32", "status.driver-ok", v + 0x070),
+        ("rd32", "interrupt-status.driver-ok", v + 0x060),
+        ("wr8", cfg(0), 0x03), ("rd32", "interrupt-status.written", v + 0x060),
+        ("rd32", "config-generation.written", v + 0x0fc),
+        ("wr8", cfg(1), 0x00), ("rd32", "config-generation.written-twice", v + 0x0fc),
+        ("rd8", "size.driver-ok", cfg(2)), ("rd32", "interrupt-status.read", v + 0x060),
+        ("wr32", v + 0x064, 3), ("rd32", "interrupt-status.acknowledged", v + 0x060),
+        ("wr8", cfg(0x28), 0x01), ("rd32", "interrupt-status.past", v + 0x060),
+        ("#", "A reset keeps the generation and the selection."),
+        ("wr32", v + 0x070, 0), ("rd32", "config-generation.reset", v + 0x0fc),
+        ("rd8", "size.reset", cfg(2)),
+        ("wr32", v + 0x070, 1), ("wr32", v + 0x070, 3),
+        ("wr8", cfg(0), 0x01), ("rd32", "interrupt-status.reset", v + 0x060),
+        ("rd32", "config-generation.reset.written", v + 0x0fc),
+        ("rd32", "status", v + 0x070),
+    ]
+    return steps
+
+def pci_virtio_keyboard():
+    cfg = lambda off: BAR4 + 0x2000 + off
+    common = lambda off: BAR4 + off
+    steps = virtio_pci_identity(2, 1)()
+    steps += virtio_keyboard_config(cfg)
+    steps += [
+        ("#", "After DRIVER_OK a write sets both bits of the interrupt status and raises"),
+        ("#", "the configuration vector: pending, its entry being masked."),
+        ("wr32", BAR1 + 0x0, 0xfee00000), ("wr32", BAR1 + 0x4, 0), ("wr32", BAR1 + 0x8, 0x41),
+        ("wr16", ECAM + (9 << 15) + 0x9a, 0x8000),
+        ("wr16", common(0x10), 0), ("rd16", "msix-config", common(0x10)),
+        ("wr8", common(0x14), 1), ("wr8", common(0x14), 3),
+        ("wr32", common(0x08), 1), ("wr32", common(0x0c), 1),
+        ("wr8", common(0x14), 0x0b), ("wr8", common(0x14), 0x0f),
+        ("rd8", "device-status.driver-ok", common(0x14)),
+        ("rd8", "config-generation.driver-ok", common(0x15)), ("rd32", "msix.pending.driver-ok", BAR1 + 0x800),
+        ("wr8", cfg(0), 0x01), ("rd8", "config-generation.written", common(0x15)),
+        ("rd32", "msix.pending.written", BAR1 + 0x800), ("rd8", "isr.written", BAR4 + 0x1000),
+        ("rd8", "isr.read", BAR4 + 0x1000),
+        ("#", "Without a configuration vector: the interrupt status alone."),
+        ("wr16", common(0x10), 0xffff),
+        ("wr8", cfg(1), 0x00), ("rd8", "isr.no-vector", BAR4 + 0x1000),
+        ("rd8", "config-generation.no-vector", common(0x15)),
+        ("#", "A reset keeps the generation."),
+        ("wr8", common(0x14), 0), ("rd8", "config-generation.reset", common(0x15)),
+        ("rd8", "size.reset", cfg(2)),
+    ]
+    return steps
+
 def riscv_pflash():
     f = RV_FLASH
     return [
@@ -617,6 +742,19 @@ DEVICES = {
         "driver finds it: its features, queues and configuration.",
         "qemu-ref-riscv-gpu.toml", riscv_virtio_gpu,
         "-global virtio-mmio.force-legacy=false -device virtio-gpu-device"),
+    "pci-virtio-keyboard": (
+        "A virtio keyboard on PCI: its IDs, features and queues, every selection of\n"
+        "its configuration space, the device's copy of the space, and the\n"
+        "configuration change a write makes once the driver has set DRIVER_OK.",
+        "qemu-ref-pci-keyboard.toml", pci_virtio_keyboard,
+        "-device virtio-keyboard-pci,addr=09,disable-legacy=on"),
+    "riscv-virtio-keyboard": (
+        "A virtio keyboard on the MMIO transport of QEMU's RISC-V `virt` machine: its\n"
+        "features and queues, every selection of its configuration space, the\n"
+        "device's copy of the space, and the configuration change a write makes once\n"
+        "the driver has set DRIVER_OK.",
+        "qemu-ref-riscv-keyboard.toml", riscv_virtio_keyboard,
+        "-global virtio-mmio.force-legacy=false -device virtio-keyboard-device"),
     "riscv-pflash": (
         "The CFI flash of QEMU's RISC-V `virt` machine (the second of its two, without\n"
         "an image): erase, program with accesses of 4, 2 and 1 bytes, the status\n"

@@ -379,6 +379,19 @@ else \
 fi
 endef
 
+# Asterinas' virtio input driver on the same machine: the keys the keyboard
+# sends reach a handler of the input subsystem through MSI-X.
+define RUN_VIRTIO_KEYBOARD_Q35_TEST
+log=$$(mktemp); \
+(cd $(PROJ)/tests/virtio-keyboard-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-keyboard-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+cat "$$log"; \
+if grep -qF "virtio-keyboard-q35: received ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+	echo "Observed the keys arriving through the device's MSI-X interrupt."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "virtio-keyboard-q35 failed to receive the keys of the virtio keyboard"; exit 1; \
+fi
+endef
+
 # Asterinas measures the TSC against the PIT, as on a CPU whose CPUID does not
 # give the TSC frequency.
 define RUN_PIT_TSC_CALIBRATION_TEST
@@ -503,6 +516,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    virtio-rng-q35 \
                    virtio-console-q35 \
                    virtio-net-q35 \
+                   virtio-keyboard-q35 \
                    pit-tsc-calibration \
                    iomem-podonce-size \
                    task-stack-reuse \
@@ -563,6 +577,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_VIRTIO_CONSOLE_Q35_TEST); \
 		elif [ "$${test}" = virtio-net-q35 ]; then \
 			$(RUN_VIRTIO_NET_Q35_TEST); \
+		elif [ "$${test}" = virtio-keyboard-q35 ]; then \
+			$(RUN_VIRTIO_KEYBOARD_Q35_TEST); \
 		elif [ "$${test}" = pit-tsc-calibration ]; then \
 			$(RUN_PIT_TSC_CALIBRATION_TEST); \
 		elif [ "$${test}" = asterinas-user ]; then \

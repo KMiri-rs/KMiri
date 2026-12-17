@@ -11,8 +11,8 @@ use super::pflash_cfi01::PflashCfi01ConfigToml;
 use super::virtio_console::{VIRTIO_CONSOLE_MAX_INPUT, VirtioConsoleConfigToml};
 use super::virtio_net::{VirtioNetConfigToml, parse_mac};
 use super::virtio_pci::{
-    MAX_VECTORS, VirtioBlkPciConfigToml, VirtioConsolePciConfigToml, VirtioNetPciConfigToml,
-    VirtioRngPciConfigToml,
+    MAX_VECTORS, VirtioBlkPciConfigToml, VirtioConsolePciConfigToml, VirtioKeyboardPciConfigToml,
+    VirtioNetPciConfigToml, VirtioRngPciConfigToml,
 };
 use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
 use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
@@ -28,6 +28,7 @@ use super::virtio_blk::VirtioBlkConfigToml;
 use super::virtio_mmio::VIRTIO_MMIO_WINDOW;
 use super::virtio_mmio_empty::{VIRTIO_MMIO_EMPTY_WINDOW, VirtioMmioEmptyConfigToml};
 use super::virtio_gpu::VirtioGpuConfigToml;
+use super::virtio_input::{VirtioKeyboardConfigToml, VirtioKeyboardInputToml, key_code};
 use super::virtio_rng::VirtioRngConfigToml;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -139,6 +140,9 @@ pub struct KMiriConfigToml {
     /// Virtio GPUs on the MMIO transport (`virtio_gpu.rs`).
     #[serde(default)]
     virtio_gpu: Vec<VirtioGpuConfigToml>,
+    /// Virtio keyboards on the MMIO transport (`virtio_input.rs`).
+    #[serde(default)]
+    virtio_keyboard: Vec<VirtioKeyboardConfigToml>,
     /// CFI flashes with the Intel command set (`pflash_cfi01.rs`).
     #[serde(default)]
     pflash_cfi01: Vec<PflashCfi01ConfigToml>,
@@ -157,6 +161,9 @@ pub struct KMiriConfigToml {
     /// Virtio network devices on the PCI transport (`virtio_pci.rs`).
     #[serde(default)]
     virtio_net_pci: Vec<VirtioNetPciConfigToml>,
+    /// Virtio keyboards on the PCI transport (`virtio_pci.rs`).
+    #[serde(default)]
+    virtio_keyboard_pci: Vec<VirtioKeyboardPciConfigToml>,
     /// Optional firmware memory map entries (`[[memory_map]]`).
     /// Ranges omitted below `total_mem_size` are non-RAM holes.
     /// When omitted, KMiri uses a default map with a firmware hole and a reserved
@@ -816,7 +823,8 @@ impl KMiriConfigToml {
                 .chain(config.virtio_rng.iter().filter_map(|rng| rng.irq))
                 .chain(config.virtio_console.iter().filter_map(|console| console.irq))
                 .chain(config.virtio_net.iter().filter_map(|net| net.irq))
-                .chain(config.virtio_gpu.iter().filter_map(|gpu| gpu.irq));
+                .chain(config.virtio_gpu.iter().filter_map(|gpu| gpu.irq))
+                .chain(config.virtio_keyboard.iter().filter_map(|keyboard| keyboard.irq));
             if !config.irq.enabled()
                 || config.plic.is_some()
                 || ioapic.base_addr.checked_add(IOAPIC_WINDOW).is_none()
@@ -914,6 +922,22 @@ impl KMiriConfigToml {
             ));
         }
         if config
+            .virtio_keyboard
+            .iter()
+            .any(|keyboard| keyboard.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
+            || config
+                .virtio_keyboard
+                .iter()
+                .flat_map(|keyboard| &keyboard.input)
+                .chain(config.virtio_keyboard_pci.iter().flat_map(|keyboard| &keyboard.input))
+                .any(|input: &VirtioKeyboardInputToml| key_code(&input.key).is_none())
+        {
+            return Err(format!(
+                "invalid `[[virtio_keyboard]]` or `[[virtio_keyboard_pci]]` in `{}`: the register window must fit in the address space, and a `key` is a name of QEMU's `QKeyCode` other than `unmapped` (as `up` or `ret`)",
+                path.display()
+            ));
+        }
+        if config
             .virtio_gpu
             .iter()
             .any(|gpu| gpu.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
@@ -946,6 +970,7 @@ impl KMiriConfigToml {
             .chain(config.virtio_blk_pci.iter().map(|blk| blk.slot))
             .chain(config.virtio_console_pci.iter().map(|console| console.slot))
             .chain(config.virtio_net_pci.iter().map(|net| net.slot))
+            .chain(config.virtio_keyboard_pci.iter().map(|keyboard| keyboard.slot))
             .collect();
         let mut distinct = pci_slots.clone();
         distinct.sort_unstable();
@@ -957,6 +982,10 @@ impl KMiriConfigToml {
             || config.virtio_blk_pci.iter().any(|blk| !(1..=MAX_VECTORS).contains(&blk.vectors))
             || config.virtio_console_pci.iter().any(|console| !(1..=MAX_VECTORS).contains(&console.vectors))
             || config.virtio_net_pci.iter().any(|net| !(1..=MAX_VECTORS).contains(&net.vectors))
+            || config
+                .virtio_keyboard_pci
+                .iter()
+                .any(|keyboard| !(1..=MAX_VECTORS).contains(&keyboard.vectors))
             || config.virtio_blk_pci.iter().any(|blk| {
                 blk.capacity_sectors.checked_mul(512).is_none_or(|size| size > config.total_mem_size)
             })
@@ -1022,6 +1051,9 @@ impl KMiriConfigToml {
         }
         for gpu in &config.virtio_gpu {
             windows.push((gpu.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_gpu]]"));
+        }
+        for keyboard in &config.virtio_keyboard {
+            windows.push((keyboard.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_keyboard]]"));
         }
         for flash in &config.pflash_cfi01 {
             windows.push((flash.base_addr, flash.size, "[[pflash_cfi01]]"));
@@ -1281,6 +1313,10 @@ impl KMiriConfigToml {
         &self.virtio_gpu
     }
 
+    pub fn virtio_keyboard(&self) -> &[VirtioKeyboardConfigToml] {
+        &self.virtio_keyboard
+    }
+
     pub fn pci(&self) -> Option<&PciConfigToml> {
         self.pci.as_ref()
     }
@@ -1299,6 +1335,10 @@ impl KMiriConfigToml {
 
     pub fn virtio_net_pci(&self) -> &[VirtioNetPciConfigToml] {
         &self.virtio_net_pci
+    }
+
+    pub fn virtio_keyboard_pci(&self) -> &[VirtioKeyboardPciConfigToml] {
+        &self.virtio_keyboard_pci
     }
 
     pub fn pflash_cfi01(&self) -> &[PflashCfi01ConfigToml] {
@@ -1460,4 +1500,5 @@ fn pci_devices(config: &KMiriConfigToml) -> usize {
         + config.virtio_blk_pci.len()
         + config.virtio_console_pci.len()
         + config.virtio_net_pci.len()
+        + config.virtio_keyboard_pci.len()
 }
