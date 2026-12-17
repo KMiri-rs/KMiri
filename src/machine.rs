@@ -891,7 +891,7 @@ pub struct MiriMachine<'tcx> {
     /// The ranges of reserved memory that `kern_miri_initrd` and
     /// `kern_miri_cmdline` filled, as `(base, size)`.
     pub(crate) boot_blobs: RefCell<Vec<(u64, u64)>>,
-    /// The position in the `[[user.step]]` script (`shims/kmiri_user.rs`).
+    /// The positions of the user programs in their steps (`shims/kmiri_user.rs`).
     pub(crate) user_script: RefCell<crate::shims::kmiri_user::UserScript>,
     /// The CPU registers that have been written (`mirch/cpu_regs.rs`), by
     /// CPU, kind and index.

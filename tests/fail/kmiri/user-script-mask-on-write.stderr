@@ -1,8 +1,8 @@
 error: unsupported operation: user script step 0: `mask` belongs to a `check`
   --> tests/fail/kmiri/user-script-mask-on-write.rs:LL:CC
    |
-LL |         kern_miri_user_step(0, &mut out);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         kern_miri_user_step(0, &raw mut PC, 0, &mut out);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

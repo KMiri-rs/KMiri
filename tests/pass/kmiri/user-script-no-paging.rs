@@ -18,8 +18,16 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_user_script() -> bool;
-    fn kern_miri_user_step(prev_ret: usize, out: *mut [usize; 7]) -> usize;
+    fn kern_miri_user_step(
+        ctx: usize,
+        pc: *mut usize,
+        prev_ret: usize,
+        out: *mut [usize; 7],
+    ) -> usize;
 }
+
+/// The program counter of the user context, where KMiri keeps the program's place in its steps.
+static mut PC: usize = 0;
 
 /// The program's memory (in the `AppMem` pool), and how much of it user mode
 /// may access.
@@ -37,7 +45,7 @@ fn main() {
     let mut denied_once = false;
     loop {
         let mut out = [more[0], more[1], more[2], 0, 0, 0, 0];
-        match unsafe { kern_miri_user_step(ret, &mut out) } {
+        match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
             0 => {
                 let [nr, a0, a1, a2, a3, ..] = out;
                 calls.push((nr, [a0, a1, a2, a3]));

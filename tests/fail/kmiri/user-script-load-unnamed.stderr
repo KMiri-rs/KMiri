@@ -1,8 +1,8 @@
 error: unsupported operation: user script step 0: a `load` has a `size` and a `name`, and no bytes of its own
   --> tests/fail/kmiri/user-script-load-unnamed.rs:LL:CC
    |
-LL |         kern_miri_user_step(0, &mut out);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         kern_miri_user_step(0, &raw mut PC, 0, &mut out);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

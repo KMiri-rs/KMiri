@@ -1,0 +1,56 @@
+# The first program of the user-script-fork test: it forks twice. Each child
+# starts where the fork returns 0 in it, with the values the parent had then.
+
+[[step]]   # a value the program has before it forks
+nr = 100
+name = "v"
+
+[[step]]   # fork
+nr = 57
+name = "pid"
+child = "worker"
+expect = "> 0"
+
+[[step]]   # a value the first child does not get
+nr = 100
+name = "w"
+
+[[step]]   # fork again: another process with the same steps
+nr = 57
+name = "pid2"
+child = "worker"
+expect = "> 0"
+
+[[step]]   # the parent has both results
+nr = 101
+args = ["$pid", "$pid2", "$w"]
+
+[[step]]   # exit
+nr = 60
+
+[[child]]
+name = "worker"
+
+[[child.step]]   # the parent's value, and what the parent's `pid` was at the fork: 0 in the first child (the
+                 # result of its fork), the first child's pid in the second
+nr = 102
+args = ["$v+1", "$pid"]
+
+[[child.step]]   # the child forks too
+nr = 57
+name = "gpid"
+child = "grandchild"
+expect = "> 0"
+
+[[child.step]]   # exit
+nr = 60
+
+[[child]]
+name = "grandchild"
+
+[[child.step]]   # the result of its parent's fork here: 0
+nr = 103
+args = ["$v+2", "$gpid"]
+
+[[child.step]]   # exit
+nr = 60

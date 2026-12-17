@@ -1,0 +1,6 @@
+total_mem_size = 0x08000000
+
+# Two user programs (see the user-script-fork test): the first one forks, the
+# second one is started by the kernel as another process.
+[user]
+program = ["user-script-fork.steps.toml", "user-script-fork-second.steps.toml"]
