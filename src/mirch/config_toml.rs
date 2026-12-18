@@ -20,6 +20,7 @@ use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
 use super::hpet::{HPET_MAX_TIMERS, HPET_WINDOW, HpetConfigToml};
 use super::i8042::{I8042_NUM_IRQS, I8042ConfigToml};
 use super::pit::PitConfigToml;
+use super::isa_debug_exit::IsaDebugExitConfigToml;
 use super::mc146818::{RTC_MAX_BASE, RtcConfigToml};
 use super::cpuid::CpuidConfigToml;
 use super::lapic::{LAPIC_WINDOW, LapicConfigToml};
@@ -116,6 +117,10 @@ pub struct KMiriConfigToml {
     /// The real-time clock and CMOS memory (`mc146818.rs`).
     #[serde(default)]
     rtc: Option<RtcConfigToml>,
+    /// QEMU's device that ends the run with a status the kernel writes
+    /// (`isa_debug_exit.rs`).
+    #[serde(default)]
+    isa_debug_exit: Option<IsaDebugExitConfigToml>,
     /// What the CPUID of the x86 CPUs reports (`cpuid.rs`).
     #[serde(default)]
     cpuid: CpuidConfigToml,
@@ -939,6 +944,14 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
+        if let Some(exit) = &config.isa_debug_exit
+            && (exit.iosize == 0 || u32::from(exit.iobase) + u32::from(exit.iosize) > 0x1_0000)
+        {
+            return Err(format!(
+                "invalid `[isa_debug_exit]` in `{}`: `iosize` ports at `iobase` must be at least one port, below 0x10000",
+                path.display()
+            ));
+        }
         if let Some(rtc) = &config.rtc
             && rtc.base.is_some_and(|base| !(0..=RTC_MAX_BASE).contains(&base))
         {
@@ -1355,6 +1368,10 @@ impl KMiriConfigToml {
 
     pub fn rtc(&self) -> Option<&RtcConfigToml> {
         self.rtc.as_ref()
+    }
+
+    pub fn isa_debug_exit(&self) -> Option<&IsaDebugExitConfigToml> {
+        self.isa_debug_exit.as_ref()
     }
 
     pub fn cpuid(&self) -> &CpuidConfigToml {

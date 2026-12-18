@@ -14,7 +14,8 @@
 //!   Miri's random number generator) and MSR (`rdmsr`/`wrmsr`, a register file,
 //!   `mirch/cpu_regs.rs`). It has no XSAVE or x2APIC, which
 //!   KMiri does not model, and the hypervisor bit is clear: no hypervisor
-//!   runs the CPU;
+//!   runs the CPU. With `hypervisor = true` in `[cpuid]` the bit is set, as
+//!   on QEMU, where the CPU property `hypervisor` is on by default;
 //! - leaf 0x15: the TSC frequency, [`TSC_HZ`], as a crystal clock of that
 //!   frequency with a TSC/crystal ratio of 1/1. With `tsc_frequency = false`
 //!   in `[cpuid]` of the KMiri config the leaf reads as zeros, as on a CPU
@@ -25,8 +26,15 @@
 //! - leaf 0x8000_0001: NX and long mode;
 //! - every other leaf up to 0x15 reads as zeros: it has nothing the kernel
 //!   needs to know;
-//! - every other leaf, including the hypervisor leaves 0x4000_0000 and up,
-//!   reads as zeros, as on AMD CPUs past the highest leaf.
+//! - leaf 0x4000_0000, with `hypervisor = true`: the highest hypervisor leaf
+//!   (0x4000_0001) and the signature `TCGTCGTCGTCG` of QEMU's TCG, in EBX,
+//!   ECX and EDX. KMiri's machine is the one QEMU emulates (its devices
+//!   follow QEMU's), and a kernel looks for the signature before it uses a
+//!   device that only QEMU has (Asterinas for `isa-debug-exit`). Leaf
+//!   0x4000_0001 reads as zeros, as on TCG: no KVM feature;
+//! - every other leaf, including the hypervisor leaves 0x4000_0000 and up
+//!   without `hypervisor`, reads as zeros, as on AMD CPUs past the highest
+//!   leaf.
 
 use serde::Deserialize;
 
@@ -37,6 +45,10 @@ pub struct CpuidConfigToml {
     /// Whether leaf 0x15 gives the TSC frequency (the default).
     #[serde(default = "default_tsc_frequency")]
     pub tsc_frequency: bool,
+    /// Whether the CPU reports that a hypervisor runs it, QEMU's TCG. Off by
+    /// default.
+    #[serde(default)]
+    pub hypervisor: bool,
 }
 
 fn default_tsc_frequency() -> bool {
@@ -45,12 +57,19 @@ fn default_tsc_frequency() -> bool {
 
 impl Default for CpuidConfigToml {
     fn default() -> Self {
-        CpuidConfigToml { tsc_frequency: true }
+        CpuidConfigToml { tsc_frequency: true, hypervisor: false }
     }
 }
 
 /// The vendor string, as the CPU returns it in EBX, EDX and ECX.
 const VENDOR: &[u8; 12] = b"KMiriMachine";
+
+/// The hypervisor signature of QEMU's TCG, as the CPU returns it in EBX, ECX
+/// and EDX of leaf 0x4000_0000.
+const HYPERVISOR: &[u8; 12] = b"TCGTCGTCGTCG";
+
+/// The hypervisor bit, in ECX of leaf 1.
+const LEAF1_ECX_HYPERVISOR: u32 = 1 << 31;
 
 /// The frequency of the TSC. On x86 the machine clock (`mirch/clock.rs`)
 /// ticks once per basic block, as there is no CLINT, and the TSC counts its
@@ -94,7 +113,13 @@ pub fn cpuid(leaf: u32, _subleaf: u32, cpu: usize, config: &CpuidConfigToml) -> 
         0 => [MAX_LEAF, vendor(0), vendor(8), vendor(4)],
         1 => {
             let apic_id = u32::from(u8::try_from(cpu).expect("an xAPIC ID is 8 bits"));
-            [0, apic_id << 24, LEAF1_ECX, LEAF1_EDX]
+            let hypervisor = if config.hypervisor { LEAF1_ECX_HYPERVISOR } else { 0 };
+            [0, apic_id << 24, LEAF1_ECX | hypervisor, LEAF1_EDX]
+        }
+        0x4000_0000 if config.hypervisor => {
+            let signature =
+                |at: usize| u32::from_le_bytes(HYPERVISOR[at..at + 4].try_into().unwrap());
+            [0x4000_0001, signature(0), signature(4), signature(8)]
         }
         0x15 if config.tsc_frequency => [1, 1, TSC_HZ, 0],
         0x8000_0000 => [0x8000_0001, 0, 0, 0],
