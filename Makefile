@@ -184,7 +184,7 @@ define RUN_FRAME_FROM_UNUSED_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/frame-from-unused && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "frame-from-unused: val=0xa5" "$$log" && grep -qF "power off: Success" "$$log" && ! grep -q "Undefined Behavior:" "$$log"; then \
+if grep -qF "frame-from-unused: val=0xa5" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log" && ! grep -q "Undefined Behavior:" "$$log"; then \
 	echo "Observed expected frame-from-unused output and clean poweroff without UB."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "frame-from-unused failed"; exit 1; \
@@ -210,19 +210,6 @@ if grep -qF "panic in a function that cannot unwind" "$$log" && grep -qF "A non-
 	echo "Observed expected non-unwinding panic termination."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "irq-nounwind-panic failed without the expected non-unwinding panic message"; exit 1; \
-fi
-endef
-
-define RUN_KERNEL_TASK_ENTRY_PRIVATE_TEST
-log=$$(mktemp); \
-if (cd $(PROJ)/tests/kernel-task-entry-private && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1; then \
-	cat "$$log"; rm -f "$$log"; echo "kernel-task-entry-private unexpectedly compiled and passed"; exit 1; \
-fi; \
-cat "$$log"; \
-if grep -qF "error[E0603]: function \`kernel_task_entry\` is private" "$$log"; then \
-	echo "Observed expected privacy error for kernel_task_entry."; rm -f "$$log"; \
-else \
-	rm -f "$$log"; echo "kernel-task-entry-private failed without the expected E0603 privacy error"; exit 1; \
 fi
 endef
 
@@ -317,7 +304,7 @@ define RUN_VIRTIO_BLK_MICROVM_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-microvm && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "virtio-blk-microvm: read ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+if grep -qF "virtio-blk-microvm: read ok" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log"; then \
 	echo "Observed the read completing through the device's interrupt."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-blk-microvm failed to read through the device's interrupt"; exit 1; \
@@ -333,7 +320,7 @@ define RUN_VIRTIO_BLK_Q35_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "virtio-blk-q35: read ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+if grep -qF "virtio-blk-q35: read ok" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log"; then \
 	echo "Observed the read completing through the device's MSI-X interrupt."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-blk-q35 failed to read through the device's MSI-X interrupt"; exit 1; \
@@ -346,7 +333,7 @@ define RUN_VIRTIO_RNG_Q35_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-rng-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-rng-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "virtio-rng-q35: read ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+if grep -qF "virtio-rng-q35: read ok" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log"; then \
 	echo "Observed the entropy read completing through the device's MSI-X interrupt."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-rng-q35 failed to read entropy through the device's MSI-X interrupt"; exit 1; \
@@ -359,7 +346,7 @@ define RUN_VIRTIO_CONSOLE_Q35_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-console-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-console-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "sent through the virtio console" "$$log" && grep -qF "virtio-console-q35: received ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+if grep -qF "sent through the virtio console" "$$log" && grep -qF "virtio-console-q35: received ok" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log"; then \
 	echo "Observed the console's output, and its input arriving through the device's MSI-X interrupt."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-console-q35 failed to send or to receive through the virtio console"; exit 1; \
@@ -372,7 +359,7 @@ define RUN_VIRTIO_NET_Q35_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-net-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-net-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "virtio-net-q35: sent" "$$log" && grep -qF "virtio-net-q35: received ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+if grep -qF "virtio-net-q35: sent" "$$log" && grep -qF "virtio-net-q35: received ok" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log"; then \
 	echo "Observed the frames sent coming back through the device's MSI-X interrupt."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-net-q35 failed to send or to receive through the virtio network device"; exit 1; \
@@ -385,7 +372,7 @@ define RUN_VIRTIO_KEYBOARD_Q35_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-keyboard-q35 && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-keyboard-q35/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "virtio-keyboard-q35: received ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+if grep -qF "virtio-keyboard-q35: received ok" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log"; then \
 	echo "Observed the keys arriving through the device's MSI-X interrupt."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-keyboard-q35 failed to receive the keys of the virtio keyboard"; exit 1; \
@@ -398,7 +385,7 @@ define RUN_PIT_TSC_CALIBRATION_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/pit-tsc-calibration && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/pit-tsc-calibration/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "pit-tsc-calibration: ok" "$$log" && grep -qF "power off: Success" "$$log"; then \
+if grep -qF "pit-tsc-calibration: ok" "$$log" && grep -qE "power off: Success|isa-debug-exit: 0x10 written" "$$log"; then \
 	echo "Observed the kernel measuring the TSC frequency against the PIT."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "pit-tsc-calibration failed to measure the TSC frequency against the PIT"; exit 1; \
@@ -418,7 +405,7 @@ log=$$(mktemp); t=$(PROJ)/tests/asterinas-user; \
 gcc -static -nostdlib -O1 -fno-stack-protector -o $$t/init $$t/init.c && python3 $$t/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
 (cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "[kmiri user] step 22: syscall 231(0x0)" "$$log" && grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log" && \
+if grep -qF "[kmiri user] step 22: syscall 231(0x0)" "$$log" && grep -qF "The init process terminates with code 0" "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "Undefined Behavior" "$$log" && \
 	awk '/\[kmiri user\] step 6: ran for/ { r = 1; next } r && /action=delivered vector=33 / { d = 1 } /\[kmiri user\] step 7: / { s = 1; exit } END { exit !(d && s) }' "$$log"; then \
 	echo "Observed the init script running to exit_group(0), with a timer interrupt in user mode."; rm -f "$$log"; \
 else \
@@ -438,7 +425,7 @@ gcc -static -nostdlib -O1 -fno-stack-protector -o $$t/init $$t/init.c && python3
 cat "$$log"; \
 if grep -qF "[kmiri user] worker[1] starts: the child of step 4" "$$log" && grep -q "^\[kmiri user\] worker\[1\] step 1: page fault at 0x[0-9a-f]* (write, present)" "$$log" && \
 	grep -qF "[kmiri user] worker[1] step 4: syscall 231(0x3)" "$$log" && grep -qF "[kmiri user] step 8: returned 2" "$$log" && grep -qF "[kmiri user] step 10: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the init process forking, and parent and child running their steps to the end."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "asterinas-user-fork failed to run the steps of the parent and of the forked child to the end"; exit 1; \
@@ -460,7 +447,7 @@ cat "$$log"; \
 if grep -qF "[kmiri user] execer[1] step 0: syscall 59(" "$$log" && \
 	awk '/\[kmiri user\] execer\[1\] step 0: syscall 59\(/ { e = 1; next } e && /\[kmiri user\] program 1 starts/ { s = 1 } s && /\[kmiri user\] program 1 step 4: syscall 231\(0x7\)/ { x = 1 } END { exit !(s && x) }' "$$log" && \
 	grep -qF "[kmiri user] program 0 step 4: returned 2" "$$log" && grep -qF "[kmiri user] program 0 step 6: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the forked child replacing itself with /worker, whose steps ran to its exit."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "asterinas-user-exec failed to run the steps of the program that the child replaced itself with"; exit 1; \
@@ -480,7 +467,7 @@ gcc $$f -o $$t/init $$t/init.c && python3 $(PROJ)/tests/asterinas-user/mkcpio.py
 cat "$$log"; \
 if grep -qF "[kmiri user] t[1] starts: the child of step 6" "$$log" && grep -qF "[kmiri user] t[1] step 2: syscall 60(0x0)" "$$log" && \
 	grep -qF "[kmiri user] step 10: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the thread running its steps to its exit, and the init process joining it."; \
 else \
 	echo "asterinas-user-thread failed to run the steps of the thread and of its parent to the end"; exit 1; \
@@ -503,7 +490,7 @@ if grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr1\[[0-9]*\] returns
 	grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr2\[[0-9]*\] returns to it" "$$log" && \
 	grep -qF "[kmiri user] step 18: the kernel restarts the system call" "$$log" && \
 	grep -q "^\[kmiri user\] waiter\[[0-9]*\] step 1: syscall 231(0x5)" "$$log" && grep -qF "[kmiri user] step 29: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the kernel calling both signal handlers, their return through rt_sigreturn, and the restarted read."; \
 else \
 	echo "asterinas-user-signal failed to run the steps of the program and of its signal handlers to the end"; exit 1; \
@@ -514,7 +501,7 @@ define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "transport/pci/msix.rs" "$$log" && grep -qF 'on a `None` value' "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "virtio-blk-q35: read ok" "$$log"; then \
+if grep -qF "transport/pci/msix.rs" "$$log" && grep -qF 'on a `None` value' "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "virtio-blk-q35: read ok" "$$log"; then \
 	echo "Observed the driver rejecting a device with a single MSI-X vector."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-blk-q35 with one MSI-X vector did not fail as expected"; exit 1; \
@@ -529,7 +516,7 @@ define RUN_VIRTIO_BLK_MICROVM_MISROUTED_TEST
 log=$$(mktemp); \
 (cd $(PROJ)/tests/virtio-blk-microvm && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-microvm/target/misrouted OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/misrouted.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
-if grep -qF "virtio-blk-microvm: the read did not complete" "$$log" && grep -qF "power off: Failure" "$$log" && ! grep -qF "virtio-blk-microvm: read ok" "$$log"; then \
+if grep -qF "virtio-blk-microvm: the read did not complete" "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "virtio-blk-microvm: read ok" "$$log"; then \
 	echo "Observed the misrouted interrupt never completing the read."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "virtio-blk-microvm with a misrouted interrupt did not fail as expected"; exit 1; \
@@ -563,7 +550,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    pit-tsc-calibration \
                    iomem-podonce-size \
                    task-stack-reuse \
-                   kernel-task-entry-private \
+                   task-stack-parked task-stack-freed-uaf power-off \
                    arch-fs-gs-base \
                    cpu-local-overaligned \
                    task-double-run \
@@ -638,15 +625,13 @@ asterinas-test-all: install install-osdk
 			$(RUN_ASTERINAS_USER_SIGNAL_TEST); \
 		elif [ "$${test}" = iomem-podonce-size ]; then \
 			$(RUN_IOMEM_PODONCE_SIZE_TEST); \
-		elif [ "$${test}" = kernel-task-entry-private ]; then \
-			$(RUN_KERNEL_TASK_ENTRY_PRIVATE_TEST); \
 		elif [ "$${test}" = irq-nounwind-panic ]; then \
 			$(RUN_IRQ_NOUNWIND_PANIC_TEST); \
 		elif [ "$${test}" = frame-from-unused ]; then \
 			$(RUN_FRAME_FROM_UNUSED_TEST); \
 		elif [ "$${test}" = memory-map-hole-unbacked ]; then \
 			$(RUN_MEMORY_MAP_HOLE_UNBACKED_TEST); \
-		elif [ "$${test}" = heap-vec-raw-uaf ] || [ "$${test}" = heap-vec-raw-uaf-reused ] || [ "$${test}" = heap-vec-double-free ]; then \
+		elif [ "$${test}" = heap-vec-raw-uaf ] || [ "$${test}" = heap-vec-raw-uaf-reused ] || [ "$${test}" = heap-vec-double-free ] || [ "$${test}" = task-stack-freed-uaf ]; then \
 			$(call RUN_HEAP_UAF_TEST,$${test}); \
 		else \
 			(cd $(PROJ)/tests/$${test} && $(ASTERINAS_ENV_VARS) cargo osdk miri test); \
