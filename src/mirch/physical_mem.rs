@@ -1303,7 +1303,9 @@ fn on_untyped_page<'tcx>(this: &MiriInterpCx<'tcx>, ptr: Pointer, len: usize) ->
     physical_mem().page_states.get(paddr as usize / page_size()) == Some(&PageState::Untyped)
 }
 
-/// Performs the volatile intrinsic `instance` if its pointer lands on untyped
+/// Performs the volatile intrinsic `instance` if it is a copy
+/// (`volatile_copy_memory`, the kernel's `memcpy`: `kernel_copy`), or if its
+/// pointer lands on untyped
 /// pages (see `on_untyped_page`), and returns whether it did. Such pages hold
 /// raw bytes, not an interpreter allocation, so the access goes through
 /// `kernel_copy` with a temporary allocation on the other side: the
@@ -1347,6 +1349,20 @@ pub fn volatile_on_untyped<'tcx>(
             this.copy_op(val, &tmp)?;
             kernel_copy(this, ptr, tmp.ptr(), val.layout.size.bytes_usize())?;
             this.deallocate_ptr(tmp.ptr(), None, kind)?;
+        }
+        // The kernel's `memcpy`, between memory of any kind.
+        "volatile_copy_memory" => {
+            let [dst, src, count] = args else { return interp_ok(false) };
+            let layout = this.layout_of(instance.args.type_at(0))?;
+            let dst = this.read_pointer(dst)?;
+            let src = this.read_pointer(src)?;
+            let count = this.read_target_usize(count)?;
+            let Some(len) = layout.size.bytes().checked_mul(count) else {
+                throw_ub_format!("overflow computing total size of `volatile_copy_memory`");
+            };
+            this.check_ptr_align(dst, layout.align)?;
+            this.check_ptr_align(src, layout.align)?;
+            kernel_copy(this, dst, src, usize::try_from(len).unwrap())?;
         }
         "volatile_set_memory" => {
             let [ptr, byte, count] = args else { return interp_ok(false) };

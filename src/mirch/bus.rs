@@ -500,6 +500,39 @@ pub fn volatile_on_device<'tcx>(
     interp_ok(true)
 }
 
+/// Performs the volatile load or store `instance` if its address maps outside
+/// RAM, on x86-64, and returns whether it did. `volatile_on_device` comes
+/// first, so no device is there. Nothing else is modelled outside RAM, so the
+/// bus floats, as for ports: a load reads all ones and a store is dropped, and
+/// drivers take their own "device absent" paths. On other architectures such
+/// an access is an access fault; it is left to be reported.
+pub fn volatile_outside_ram<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    instance: ty::Instance<'tcx>,
+    args: &[OpTy<'tcx>],
+    dest: &PlaceTy<'tcx>,
+) -> InterpResult<'tcx, bool> {
+    if this.tcx.sess.target.arch != Arch::X86_64 {
+        return interp_ok(false);
+    }
+    let name = this.tcx.item_name(instance.def_id());
+    let (ptr, load) = match (name.as_str(), args) {
+        ("volatile_load" | "unaligned_volatile_load", [ptr]) => (ptr, true),
+        ("volatile_store" | "unaligned_volatile_store", [ptr, _]) => (ptr, false),
+        _ => return interp_ok(false),
+    };
+    let ptr = this.read_pointer(ptr)?;
+    if super::outside_ram_paddr(ptr.addr().bytes() as usize).is_none() {
+        return interp_ok(false);
+    }
+    if load {
+        let dest = this.force_allocation(dest)?;
+        let size = dest.layout.size.bytes_usize();
+        this.write_bytes_ptr(dest.ptr(), std::iter::repeat_n(0xff, size))?;
+    }
+    interp_ok(true)
+}
+
 /// A volatile access to a device of a type that is not an integer and has at
 /// most 8 bytes, on x86-64: virtio-net's MAC address as `ReadOnly<[u8; 6]>`,
 /// a struct, a float. rustc moves it as an integer of its size, and the backend
