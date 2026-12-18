@@ -1241,7 +1241,8 @@ impl PhysicalMemory {
 /// Additional state settings for the physical pages maintained by Miri.
 /// Initially, all pages are set to `Unused`.
 /// PageState transformation:
-/// `Unused` --allocate--> `Untyped` --retype--> `Typed`.
+/// `Unused` --allocate--> `Untyped` --retype, or a block is born--> `Typed`.
+/// `Typed` --the block ends--> `Untyped`.
 /// `Untyped`/`Typed` --deallocate--> `Unused`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PageState {
@@ -1266,6 +1267,9 @@ pub enum TypedKind {
     Interpreter = 4,
     /// A copy of the CPU-local section, made by `kern_miri_copy_cpu_local_section`.
     CpuLocalCopy = 5,
+    /// The page is part of a block that `kern_miri_pool_born` made a pool: one
+    /// allocation that spans the pages of the block.
+    Pool = 6,
 }
 
 impl TypedKind {

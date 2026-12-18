@@ -582,6 +582,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 // Only `cpu_local_copy_at` creates allocations in a copy of the section.
                 return None;
             }
+            if page_type == TypedKind::Pool {
+                // The pool is the allocation of every address on its pages
+                // that no object covers (`pool_alloc_at`).
+                return None;
+            }
             let (slot_start, slot_len, align) =
                 mirch::typed_object_span(paddr, page_type, slot_size);
             // The address may lie in a slot past the end of the live object

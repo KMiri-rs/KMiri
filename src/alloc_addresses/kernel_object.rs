@@ -365,8 +365,39 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 base + len
             );
         }
+        // With a page table and outside a `[[pool]]`, the block is page frames
+        // that the page allocator handed out (`kern_miri_alloc_pages`).
+        let on_frames = this.machine.is_page_table_enabled()
+            && this
+                .machine
+                .kmiri_toml
+                .as_ref()
+                .is_none_or(|toml| toml.pool_containing(paddr as usize).is_none());
+        if on_frames {
+            let page_size = mirch::page_size() as u64;
+            if paddr % page_size != 0 || size % page_size != 0 {
+                throw_unsup_format!(
+                    "KMiri: the pool {addr:#x}..{:#x} on page frames does not cover whole pages",
+                    addr.saturating_add(size)
+                );
+            }
+            for page in (paddr..paddr + size).step_by(page_size as usize) {
+                mirch::check_page_state(page as usize, PageState::Untyped)?;
+            }
+        }
         this.check_new_object(addr, paddr, size, align)?;
-        let allocation = this.new_object_allocation(paddr, size, align);
+        let allocation = if on_frames {
+            // The frames become the pool as they are: the pool holds their
+            // bytes, initialized where the frames were written (a page
+            // allocator may zero a frame before it hands it out).
+            mirch::create_allocation_at(
+                paddr as usize,
+                Layout::from_size_align(size as usize, align as usize).unwrap(),
+                this.machine.get_default_alloc_params(),
+            )
+        } else {
+            this.new_object_allocation(paddr, size, align)
+        };
         let alloc_id = this.tcx.reserve_alloc_id();
         let kind = MemoryKind::Machine(MiriMemoryKind::Pool);
         let extra =
@@ -379,6 +410,16 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             global_state.base_paddr.insert(alloc_id, paddr);
             global_state.exposed.insert(alloc_id);
             global_state.dyn_pools.insert(paddr, (size, alloc_id, addr));
+        }
+        if on_frames {
+            // The frames are no longer raw memory: what only works on untyped
+            // pages (`kern_miri_copy_untyped`, a volatile access to raw bytes)
+            // does not reach under the pool.
+            let page_size = mirch::page_size();
+            let state = PageState::Typed { page_type: TypedKind::Pool, slot_size: page_size };
+            for page in (paddr as usize..(paddr + size) as usize).step_by(page_size) {
+                mirch::set_page_state(page, state);
+            }
         }
         expose_tag(paddr as usize, alloc_id, this);
         interp_ok(())
@@ -503,6 +544,22 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             this.free_object(Pointer::new(None, Size::from_bytes(object_addr)), alloc_id, len)?;
         }
         this.end_threads_on_stack(addr..addr + size)?;
+        // Page frames that the ended bytes cover entirely are raw memory
+        // again, with nothing written to them.
+        {
+            let page_size = mirch::page_size();
+            let first = (paddr as usize).next_multiple_of(page_size);
+            let last = (paddr + size) as usize / page_size * page_size;
+            for page in (first..last).step_by(page_size) {
+                if matches!(
+                    mirch::physical_mem().page_states.get(page / page_size),
+                    Some(PageState::Typed { page_type: TypedKind::Pool, .. })
+                ) {
+                    mirch::set_page_state(page, PageState::Untyped);
+                    mirch::insert_init_mask(this, page, this.machine.get_default_alloc_params());
+                }
+            }
+        }
         let info = this.get_alloc_info(pool_id);
         let (block_size, align) = (info.size.bytes(), info.align);
         let block_paddr = this.machine.alloc_addresses.borrow().base_paddr[&pool_id];
