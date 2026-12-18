@@ -1022,34 +1022,101 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return interp_ok(());
         }
         for id in this.machine.threads.threads_with_stack_in(range.clone()) {
-            if this.machine.threads.is_running_on_cpu(id) {
-                throw_ub_format!(
-                    "the memory {:#x}..{:#x} holds the stack of a thread running on a CPU, and is freed or reused",
-                    range.start,
-                    range.end
-                );
+            this.end_thread_on_stack(id, "memory", range.clone())?;
+        }
+        interp_ok(())
+    }
+
+    /// Notes the page frames that hold the stack `range` of the new kernel
+    /// thread `id`, for [`Self::end_threads_on_frames`]. A kernel may unmap a
+    /// stack before it frees the frames, so they could not be found then.
+    fn note_stack_frames(&mut self, id: ThreadId, range: Range<u64>) {
+        let this = self.eval_context_mut();
+        let page = mirch::page_size() as u64;
+        let first = ThreadId::new_unchecked(0);
+        let mut vaddr = range.start - range.start % page;
+        while vaddr < range.end {
+            let v = vaddr as usize;
+            let linear = || {
+                mirch::try_kernel_code_vaddr_to_paddr(v)
+                    .or_else(|| mirch::try_boot_pt_vaddr_to_paddr(v))
+            };
+            // Not through the TLB: the CPU accesses nothing here.
+            let paddr = match mirch::physical_mem().page_table() {
+                Some(table) => table.page_walk(v).or_else(linear),
+                None => Some(linear().unwrap_or(v)),
+            };
+            vaddr += page;
+            let Some(paddr) = paddr else { continue };
+            let frame = paddr as u64 - paddr as u64 % page;
+            // Threads noted on the frame earlier that have ended are forgotten.
+            let ended: Vec<(u64, ThreadId)> = this
+                .machine
+                .stack_frames
+                .range((frame, first)..(frame + 1, first))
+                .filter(|(_, id)| this.machine.threads.thread_ref(*id).is_terminated())
+                .copied()
+                .collect();
+            for entry in ended {
+                this.machine.stack_frames.remove(&entry);
             }
-            let (frames, locals) = this.machine.threads.end_thread_without_stack(id);
-            this.machine.stackless_threads.insert(id);
-            if this.machine.borrow_tracker.is_some() {
-                for frame in frames.iter().rev() {
-                    this.on_stack_pop(frame)?;
-                }
+            this.machine.stack_frames.insert((frame, id));
+        }
+    }
+
+    /// The page frames of `start..end` are freed: every thread whose stack lies
+    /// on them ends, as in [`Self::end_threads_on_stack`].
+    fn end_threads_on_frames(&mut self, start: u64, end: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let first = ThreadId::new_unchecked(0);
+        let noted: Vec<(u64, ThreadId)> =
+            this.machine.stack_frames.range((start, first)..(end, first)).copied().collect();
+        for (frame, id) in noted {
+            this.machine.stack_frames.remove(&(frame, id));
+            if !this.machine.threads.thread_ref(id).is_terminated() {
+                this.end_thread_on_stack(id, "physical memory", start..end)?;
             }
-            for (vaddr, alloc_id) in locals {
-                if !this.is_alloc_live(alloc_id) {
-                    continue;
-                }
-                let tag = this.object_root_tag(alloc_id);
-                this.deallocate_ptr(
-                    Pointer::new(
-                        Some(Provenance::Concrete { alloc_id, tag }),
-                        Size::from_bytes(vaddr),
-                    ),
-                    None,
-                    MemoryKind::Stack,
-                )?;
+        }
+        interp_ok(())
+    }
+
+    /// Ends thread `id`: its stack lies in the `what` at `range`, which is
+    /// freed or reused. The stack may no longer be mapped, so the locals are
+    /// freed by their allocations, not through their addresses.
+    fn end_thread_on_stack(
+        &mut self,
+        id: ThreadId,
+        what: &str,
+        range: Range<u64>,
+    ) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        if this.machine.threads.is_running_on_cpu(id) {
+            throw_ub_format!(
+                "the {what} {:#x}..{:#x} holds the stack of a thread running on a CPU, and is freed or reused",
+                range.start,
+                range.end
+            );
+        }
+        let (frames, locals) = this.machine.threads.end_thread_without_stack(id);
+        this.machine.stackless_threads.insert(id);
+        if this.machine.borrow_tracker.is_some() {
+            for frame in frames.iter().rev() {
+                this.on_stack_pop(frame)?;
             }
+        }
+        for (vaddr, alloc_id) in locals {
+            if !this.is_alloc_live(alloc_id) {
+                continue;
+            }
+            let tag = this.object_root_tag(alloc_id);
+            this.machine.ended_thread_local.set(Some(alloc_id));
+            let freed = this.deallocate_ptr(
+                Pointer::new(Some(Provenance::Concrete { alloc_id, tag }), Size::from_bytes(vaddr)),
+                None,
+                MemoryKind::Stack,
+            );
+            this.machine.ended_thread_local.set(None);
+            freed?;
         }
         interp_ok(())
     }

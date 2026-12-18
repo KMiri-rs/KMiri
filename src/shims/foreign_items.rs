@@ -1601,6 +1601,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     Some(Stack::Range { start: stack_start as usize, end: stack_end as usize }),
                 )?;
                 ecx.machine.kernel_threads.insert(id);
+                ecx.note_stack_frames(id, stack_start..stack_end);
                 ecx.write_scalar(Scalar::from_target_usize(id.to_u32().into(), ecx), dest)?;
             }
             "miri_switch_to" | "miri_switch_to_after_return" => {

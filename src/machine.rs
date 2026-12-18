@@ -671,6 +671,13 @@ pub struct MiriMachine<'tcx> {
     /// Kernel threads that ended because the memory holding their stack was
     /// freed (`alloc_addresses/kernel_object.rs`).
     pub(crate) stackless_threads: FxHashSet<ThreadId>,
+    /// The page frames that hold the stacks of kernel threads, each with its
+    /// thread: freeing a frame ends the thread (`end_threads_on_frames`).
+    pub(crate) stack_frames: std::collections::BTreeSet<(u64, ThreadId)>,
+    /// The local that is being freed of a thread that ends because its stack
+    /// memory is gone. Its address may no longer be mapped, so it is found by
+    /// its allocation alone (`ptr_get_alloc`).
+    pub(crate) ended_thread_local: std::cell::Cell<Option<AllocId>>,
 
     /// Stores which thread is eligible to run on which CPUs.
     /// This has no effect at all, it is just tracked to produce the correct result
@@ -1533,6 +1540,8 @@ impl<'tcx> MiriMachine<'tcx> {
             typed_page_made_at: RefCell::new(FxHashMap::default()),
             kernel_threads: FxHashSet::default(),
             stackless_threads: FxHashSet::default(),
+            stack_frames: Default::default(),
+            ended_thread_local: Default::default(),
             pt_checker: None,
             record: Vec::new(),
             debugger: None,
