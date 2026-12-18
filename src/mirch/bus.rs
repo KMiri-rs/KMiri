@@ -146,12 +146,31 @@ pub trait Device {
         None
     }
 
+    /// The timer of the device that is local to CPU `cpu`, if it runs and its
+    /// interrupt is not masked: the time (`clock.rs`) at which it next
+    /// expires, and the vector it then sends the CPU. The local APICs
+    /// (`lapic.rs`) have one.
+    fn local_timer(&self, _cpu: usize) -> Option<(u64, u8)> {
+        None
+    }
+
     /// Brings the device up to time `now` (`clock.rs`): what was due by then
     /// has happened. What the device does then (DMA) it does on the CPU
     /// thread that is active when the time comes.
     fn advance<'tcx>(&mut self, _this: &mut MiriInterpCx<'tcx>, _now: u64) -> InterpResult<'tcx> {
         interp_ok(())
     }
+}
+
+/// Brings the devices up to the current time (`advance_devices`) if one of
+/// them was to change by itself by now.
+pub fn advance_due_devices<'tcx>(this: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx> {
+    if this.machine.next_device_event != u64::MAX
+        && this.machine.time_now() >= this.machine.next_device_event
+    {
+        advance_devices(this)?;
+    }
+    interp_ok(())
 }
 
 /// Brings every device up to the current time, and records when the next one

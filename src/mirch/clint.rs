@@ -26,7 +26,10 @@
 //! CPU waits for an interrupt, time jumps to the earliest `mtimecmp` of a
 //! waiting CPU or the earliest time a device changes by itself (input arriving
 //! at the UART, `uart16550.rs`), whichever comes first; if there is neither,
-//! nothing can wake them and the program is reported as halted. `mtimecmp` starts at
+//! nothing can wake them and the program is reported as halted. The injection
+//! counters of `[irq]` make a CPU's timer expire early: time jumps to its
+//! `mtimecmp`, unless that is all ones (no deadline) or the timer interrupt is
+//! masked (`MiriMachine::local_timer`). `mtimecmp` starts at
 //! 0, as on QEMU (the specification leaves the reset value unspecified): the
 //! timer interrupt of every CPU is pending from the start, until the program
 //! moves its `mtimecmp` past `mtime` (`dev/qemu-reference/riscv-clint` and

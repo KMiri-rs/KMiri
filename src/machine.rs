@@ -579,11 +579,20 @@ pub(crate) struct CpuIrqState {
     /// The level interrupts that are masked on this CPU, one bit per vector
     /// (`kern_miri_irq_source_set_enabled`).
     pub(crate) masked_sources: [u64; 4],
+    /// Whether the CPU has taken an interrupt of its local timer. Until then
+    /// the injection counters of `[irq]` leave the timer alone
+    /// (`MiriMachine::maybe_queue_timer_irq`).
+    pub(crate) local_timer_ticked: bool,
 }
 
 impl CpuIrqState {
     fn new(enabled: bool) -> Self {
-        Self { enabled, pending: VecDeque::new(), masked_sources: [0; 4] }
+        Self {
+            enabled,
+            pending: VecDeque::new(),
+            masked_sources: [0; 4],
+            local_timer_ticked: false,
+        }
     }
 }
 
@@ -1155,6 +1164,21 @@ impl<'tcx> MiriMachine<'tcx> {
         Some(PendingIrq { vector, event_id, source, clock: None })
     }
 
+    /// The local timer of CPU `cpu`, if it runs and its interrupt is not
+    /// masked: the time at which it next expires (which may have come) and the
+    /// vector of its interrupt. It is the CLINT's timer of the CPU, whose
+    /// `mtimecmp` of all ones is no deadline, or the timer of the CPU's local
+    /// APIC.
+    pub(crate) fn local_timer(&self, cpu: usize) -> Option<(u64, u8)> {
+        if let Some(clint) = &self.clint {
+            let time = clint.mtimecmp(cpu);
+            return (time != u64::MAX
+                && self.irq_source_enabled(cpu, mirch::CLINT_TIMER_VECTOR))
+            .then_some((time, mirch::CLINT_TIMER_VECTOR));
+        }
+        self.devices.iter().flatten().find_map(|device| device.local_timer(cpu))
+    }
+
     /// What the injection counters of `[irq]` count up to now (`unit`).
     pub(crate) fn irq_count(&self) -> u64 {
         match self.irq_config.unit() {
@@ -1166,6 +1190,19 @@ impl<'tcx> MiriMachine<'tcx> {
     /// Queues the interrupt that the injection counters of `[irq]` give CPU
     /// `cpu` now, if any, and returns its event, vector, and source: the timer
     /// vector, or for a random injection one of `random_vectors` if given.
+    ///
+    /// The timer interrupt is the one of the CPU's local timer
+    /// (`local_timer`), which expires early: time moves on to when it expires,
+    /// and the timer's device raises the interrupt as it does when that time
+    /// comes by itself (`advance_due_devices`), so nothing is queued here. A
+    /// timer that does not run, or whose interrupt is masked, gives nothing.
+    /// The counters only shorten the wait between two interrupts of a timer
+    /// that ticks: until the CPU has taken a first interrupt of its timer,
+    /// which came by itself, they do nothing. Before that the kernel does not
+    /// use the timer as its tick yet; it may be measuring the timer's rate
+    /// with it, a long count that is not meant to expire.
+    /// For a kernel that registered a timer vector instead
+    /// (`kern_miri_set_timer_vector`), that vector is queued.
     pub(crate) fn maybe_queue_timer_irq(&mut self, cpu: usize) -> Option<(u64, u8, IrqSource)> {
         // A tick while a handler runs with interrupts off is dropped, not kept
         // pending until the handler returns. A handler that turns interrupts
@@ -1190,8 +1227,23 @@ impl<'tcx> MiriMachine<'tcx> {
         let vectors = self.irq_config.random_vectors();
         let (vector, source) = if !(periodic || fixed) && !vectors.is_empty() {
             (vectors[self.irq_rng.random_range(0..vectors.len())], IrqSource::Injected)
+        } else if let Some(vector) = self.timer_vector {
+            (vector, IrqSource::Timer)
         } else {
-            (self.timer_vector?, IrqSource::Timer)
+            if !self.irq_cpus[cpu].local_timer_ticked {
+                return None;
+            }
+            let (time, vector) = self.local_timer(cpu)?;
+            if time > self.time_now() {
+                self.clock.set(time, self.basic_block_count);
+                if self.irq_config.trace() {
+                    eprintln!(
+                        "KMiri IRQ: cpu={cpu} action=timer-expired vector={vector} time={time} block={}",
+                        self.basic_block_count,
+                    );
+                }
+            }
+            return None;
         };
         Some((self.queue_irq(cpu, vector, source), vector, source))
     }
@@ -2903,11 +2955,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         ecx.machine.basic_block_count += 1u64; // a u64 that is only incremented by 1 will "never" overflow
-        if ecx.machine.next_device_event != u64::MAX
-            && ecx.machine.time_now() >= ecx.machine.next_device_event
-        {
-            mirch::advance_devices(ecx)?;
-        }
+        mirch::advance_due_devices(ecx)?;
         ecx.machine.since_gc += 1;
         // Possibly report our progress. This will point at the terminator we are about to execute.
         if let Some(report_progress) = ecx.machine.report_progress {
@@ -2934,6 +2982,8 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         // scheduler.rs queues them after every step instead.
         if ecx.machine.irq_config.unit() == mirch::IrqUnit::BasicBlock {
             ecx.machine.tick_irq_timers();
+            // A local timer that expired early raises its interrupt.
+            mirch::advance_due_devices(ecx)?;
         } else {
             for cpu in 0..ecx.machine.threads.num_cpus() {
                 // A level that became pending (the CLINT timer passing the CPU's

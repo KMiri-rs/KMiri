@@ -34,7 +34,8 @@
 //! by the divide configuration. When it reaches zero it sends the vector of
 //! the timer's LVT entry to its CPU, unless the entry is masked; in periodic
 //! mode it then reloads. A write of the initial count (re)starts it; a write
-//! of 0 stops it.
+//! of 0 stops it. The injection counters of `[irq]` make it expire early: time
+//! moves on to when it reaches zero (`MiriMachine::local_timer`).
 //!
 //! A write to the low half of the ICR sends an inter-processor interrupt: a
 //! fixed (or lowest-priority) vector to the CPU named in the high half
@@ -394,6 +395,15 @@ impl Device for LocalApics {
 
     fn next_event(&self) -> Option<u64> {
         self.cpus.iter().filter_map(|apic| apic.next_time).min()
+    }
+
+    fn local_timer(&self, cpu: usize) -> Option<(u64, u8)> {
+        let apic = self.cpus.get(cpu)?;
+        let entry = apic.lvt[LVT_TIMER];
+        if entry & LVT_MASKED != 0 {
+            return None;
+        }
+        Some((apic.next_time?, entry as u8))
     }
 
     fn advance<'tcx>(&mut self, this: &mut MiriInterpCx<'tcx>, now: u64) -> InterpResult<'tcx> {

@@ -430,8 +430,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let statement_unit = ecx.machine.irq_config.unit() == crate::mirch::IrqUnit::Statement;
         if statement_unit && ecx.machine.irq_config.enabled() && returned.is_none() {
             ecx.machine.tick_irq_timers();
+            // A local timer that expired early raises its interrupt.
+            crate::mirch::advance_due_devices(ecx)?;
         }
-        let at_point = crate::mirch::irq_point_reached(ecx, cpu, returned.is_some());
+        let at_point = crate::mirch::irq_point_reached(ecx, cpu, returned.is_some())?;
         let top_loc = ecx.active_thread_stack().last().and_then(|frame| frame.current_loc().left());
         let pending = if at_point.is_some() {
             at_point
@@ -473,6 +475,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 },
             );
             ecx.machine.irq_cpus[cpu].enabled = false;
+            if source == crate::machine::IrqSource::Timer
+                || (source == crate::machine::IrqSource::Clint
+                    && vector == crate::mirch::CLINT_TIMER_VECTOR)
+            {
+                ecx.machine.irq_cpus[cpu].local_timer_ticked = true;
+            }
             if ecx.machine.irq_config.trace() {
                 eprintln!(
                     "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=delivered vector={vector} source={source:?} global_block_count={} return_block={}{} pending={} IF=0{}",
