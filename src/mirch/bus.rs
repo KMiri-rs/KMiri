@@ -154,6 +154,13 @@ pub trait Device {
         None
     }
 
+    /// Whether the device accesses RAM (DMA, `dma.rs`). A store to a register
+    /// of such a device and a load from one synchronize the CPU with the
+    /// devices.
+    fn does_dma(&self) -> bool {
+        false
+    }
+
     /// Brings the device up to time `now` (`clock.rs`): what was due by then
     /// has happened. What the device does then (DMA) it does on the CPU
     /// thread that is active when the time comes.
@@ -390,7 +397,9 @@ pub fn device_access<'tcx>(
             result
         }
         Slot::Device(index) => {
-            return on_device(this, index, |device, this| device.access(this, access, value))
+            return on_device(this, index, value.is_some(), |device, this| {
+                device.access(this, access, value)
+            })
                 .map(Some);
         }
     };
@@ -400,12 +409,22 @@ pub fn device_access<'tcx>(
 /// Lets device `index` act: takes it out of the machine, brings it up to the
 /// current time, runs `access` on it, and then brings every device up to date
 /// (`advance_devices`), which sends the interrupts the access caused.
+///
+/// `store` tells whether the access is a store. To a device that does DMA,
+/// what the CPU did before a store happens before what the devices do from
+/// then on, and what the devices did before a load happens before what the
+/// CPU does after it (`dma.rs`).
 fn on_device<'tcx, T>(
     this: &mut MiriInterpCx<'tcx>,
     index: usize,
+    store: bool,
     access: impl FnOnce(&mut dyn Device, &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx, T>,
 ) -> InterpResult<'tcx, T> {
     let mut device = this.machine.devices[index].take().unwrap();
+    let does_dma = device.does_dma();
+    if does_dma && store {
+        this.thread_to_devices(false);
+    }
     let now = this.machine.time_now();
     this.machine.device_acting = Some((device.window().0, true));
     let result = device.advance(this, now).and_then(|()| {
@@ -416,6 +435,9 @@ fn on_device<'tcx, T>(
     let result = result?;
     this.machine.device_acting = None;
     advance_devices(this)?;
+    if does_dma && !store {
+        this.devices_to_thread();
+    }
     interp_ok(result)
 }
 
@@ -443,7 +465,10 @@ pub fn device_port_access<'tcx>(
     let Some(index) = this.machine.devices.iter().position(decodes) else {
         return interp_ok(None);
     };
-    on_device(this, index, |device, this| device.port_access(this, port, size, value)).map(Some)
+    on_device(this, index, value.is_some(), |device, this| {
+        device.port_access(this, port, size, value)
+    })
+    .map(Some)
 }
 
 /// The physical address that a volatile access at `addr` goes to: through the

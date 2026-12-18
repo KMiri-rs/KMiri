@@ -401,6 +401,14 @@ pub struct GlobalState {
     /// active vector clocks catch up with the threads timestamp.
     reuse_candidates: RefCell<FxHashSet<VectorIdx>>,
 
+    /// KMiri: the vector index of the devices of the machine, once the kernel
+    /// handed memory to them (`mirch/dma.rs`). The devices are no thread, but
+    /// what they do to memory by DMA is theirs, not a thread's.
+    devices: Cell<Option<VectorIdx>>,
+
+    /// KMiri: whether the devices act now, in place of the active thread.
+    devices_act: Cell<bool>,
+
     /// We make SC fences act like RMWs on a global location.
     /// To implement that, they all release and acquire into this clock.
     last_sc_fence: RefCell<VClock>,
@@ -976,6 +984,37 @@ pub trait EvalContextExt<'tcx>: MiriInterpCxExt<'tcx> {
             GlobalDataRaceHandler::Vclocks(data_race) => data_race.atomic_fence(machine, atomic),
             GlobalDataRaceHandler::Genmc(genmc_ctx) => genmc_ctx.atomic_fence(machine, atomic),
         }
+    }
+
+    /// KMiri: `GlobalState::set_devices_act`, if data races are detected.
+    fn set_devices_act(&self, act: bool) {
+        let ecx = self.eval_context_ref();
+        if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
+            data_race.set_devices_act(act);
+        }
+    }
+
+    /// KMiri: `GlobalState::thread_to_devices`, if data races are detected.
+    fn thread_to_devices(&self, create: bool) {
+        let ecx = self.eval_context_ref();
+        if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
+            data_race.thread_to_devices(&ecx.machine.threads, create);
+        }
+    }
+
+    /// KMiri: `GlobalState::devices_to_thread`, if data races are detected.
+    fn devices_to_thread(&self) {
+        let ecx = self.eval_context_ref();
+        if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
+            data_race.devices_to_thread(&ecx.machine.threads);
+        }
+    }
+
+    /// KMiri: whether an access by the active thread to memory that the
+    /// devices have synchronizes with them (`GlobalState::devices_apart`).
+    fn devices_apart(&self) -> bool {
+        let ecx = self.eval_context_ref();
+        ecx.machine.data_race.as_vclocks_ref().is_some_and(|data_race| data_race.devices_apart())
     }
 
     /// Calls the callback with the "release" clock of the current thread.
@@ -1611,6 +1650,14 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
             size.bytes()
         );
 
+        // KMiri: an atomic access to memory that the kernel handed to devices
+        // synchronizes with them, before it and after it (`mirch/dma.rs`).
+        let handed_over = data_race.devices_apart()
+            && crate::mirch::handed_over(ecx, alloc_id, base_offset.bytes(), size.bytes());
+        if handed_over {
+            data_race.devices_to_thread(&ecx.machine.threads);
+        }
+
         let current_span = ecx.machine.current_user_relevant_span();
         // Perform the atomic operation.
         data_race.maybe_perform_sync_operation(
@@ -1642,6 +1689,9 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 interp_ok(true)
             },
         )?;
+        if handed_over {
+            data_race.thread_to_devices(&ecx.machine.threads, false);
+        }
 
         // Log changes to atomic memory.
         if tracing::enabled!(tracing::Level::TRACE) {
@@ -1670,6 +1720,8 @@ impl GlobalState {
             vector_info: RefCell::new(IndexVec::new()),
             thread_info: RefCell::new(IndexVec::new()),
             reuse_candidates: RefCell::new(FxHashSet::default()),
+            devices: Cell::new(None),
+            devices_act: Cell::new(false),
             last_sc_fence: RefCell::new(VClock::default()),
             last_sc_write_per_thread: RefCell::new(VClock::default()),
             track_outdated_loads: config.track_outdated_loads,
@@ -1929,6 +1981,9 @@ impl GlobalState {
     /// Internal utility to identify a thread stored internally
     /// returns the id and the name for better diagnostics.
     fn print_thread_metadata(&self, thread_mgr: &ThreadManager<'_>, vector: VectorIdx) -> String {
+        if self.devices.get() == Some(vector) {
+            return "the devices of the machine (DMA)".to_owned();
+        }
         let thread = self.vector_info.borrow()[vector];
         let thread_name = thread_mgr.get_thread_display_name(thread);
         format!("thread `{thread_name}`")
@@ -2012,6 +2067,11 @@ impl GlobalState {
         &self,
         thread_mgr: &ThreadManager<'_>,
     ) -> (VectorIdx, Ref<'_, ThreadClockSet>) {
+        // KMiri: the devices, while they act.
+        if let Some(devices) = self.acting_devices() {
+            let ref_vector = self.vector_clocks.borrow();
+            return (devices, Ref::map(ref_vector, |vec| &vec[devices]));
+        }
         self.thread_state(thread_mgr.active_thread())
     }
 
@@ -2022,6 +2082,11 @@ impl GlobalState {
         &self,
         thread_mgr: &ThreadManager<'_>,
     ) -> (VectorIdx, RefMut<'_, ThreadClockSet>) {
+        // KMiri: the devices, while they act.
+        if let Some(devices) = self.acting_devices() {
+            let ref_vector = self.vector_clocks.borrow_mut();
+            return (devices, RefMut::map(ref_vector, |vec| &mut vec[devices]));
+        }
         self.thread_state_mut(thread_mgr.active_thread())
     }
 
@@ -2029,8 +2094,82 @@ impl GlobalState {
     /// as the data-race active thread.
     #[inline]
     fn active_thread_index(&self, thread_mgr: &ThreadManager<'_>) -> VectorIdx {
+        // KMiri: the devices, while they act.
+        if let Some(devices) = self.acting_devices() {
+            return devices;
+        }
         let active_thread_id = thread_mgr.active_thread();
         self.thread_index(active_thread_id)
+    }
+
+    /// KMiri: the vector index of the devices if they act now, in place of
+    /// the active thread.
+    fn acting_devices(&self) -> Option<VectorIdx> {
+        self.devices.get().filter(|_| self.devices_act.get())
+    }
+
+    /// KMiri: whether the devices act from now on, in place of the active
+    /// thread: the accesses to memory that follow are theirs. Before the
+    /// kernel hands memory to devices, they stay the active thread's.
+    pub fn set_devices_act(&self, act: bool) {
+        self.devices_act.set(act);
+    }
+
+    /// KMiri: whether an access to memory that the devices have synchronizes
+    /// with them: the devices are a party to data races, and it is not them
+    /// that act.
+    pub fn devices_apart(&self) -> bool {
+        self.devices.get().is_some() && !self.devices_act.get()
+    }
+
+    /// KMiri: what the active thread did so far happens before what the
+    /// devices do from now on. The thread handed memory to them, wrote a
+    /// register of a device, or made a volatile or atomic access to memory
+    /// that they have.
+    ///
+    /// With `create`, the devices become a party to data races if they are
+    /// not one yet, as a thread that the active thread spawns. Without it,
+    /// nothing happens until they are one.
+    pub fn thread_to_devices(&self, thread_mgr: &ThreadManager<'_>, create: bool) {
+        if let Some(devices) = self.devices.get() {
+            let clock = self.release_clock(thread_mgr, |clock| clock.clone());
+            self.vector_clocks.borrow_mut()[devices].clock.join(&clock);
+            return;
+        }
+        if !create {
+            return;
+        }
+        self.multi_threaded.set(true);
+        let current = self.thread_index(thread_mgr.active_thread());
+        let span = thread_mgr.active_thread_ref().current_user_relevant_span();
+        // The index is no thread's. The main thread stands in where a thread
+        // is asked for; `print_thread_metadata` names the devices.
+        let devices = self.vector_info.borrow_mut().push(ThreadId::MAIN_THREAD);
+        let mut vector_clocks = self.vector_clocks.borrow_mut();
+        assert_eq!(devices, vector_clocks.push(ThreadClockSet::default()));
+        let (current_clocks, devices_clocks) = vector_clocks.pick2_mut(current, devices);
+        devices_clocks.join_with(current_clocks);
+        current_clocks.increment_clock(current, span);
+        devices_clocks.increment_clock(devices, span);
+        self.devices.set(Some(devices));
+    }
+
+    /// KMiri: what the devices did so far happens before what the active
+    /// thread does from now on. The thread took memory back from them, read
+    /// a register of a device, took an interrupt, or is about to make a
+    /// volatile or atomic access to memory that they have.
+    pub fn devices_to_thread(&self, thread_mgr: &ThreadManager<'_>) {
+        let Some(devices) = self.devices.get() else { return };
+        let span = thread_mgr.active_thread_ref().current_user_relevant_span();
+        let clock = {
+            let mut vector_clocks = self.vector_clocks.borrow_mut();
+            let clocks = &mut vector_clocks[devices];
+            let clock = clocks.clock.clone();
+            // What the devices do next is not what the thread has seen.
+            clocks.increment_clock(devices, span);
+            clock
+        };
+        self.acquire_clock(&clock, thread_mgr);
     }
 
     // SC ATOMIC STORE rule in the paper.

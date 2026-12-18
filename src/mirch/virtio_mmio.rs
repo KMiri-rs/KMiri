@@ -84,6 +84,10 @@ impl VirtioMmio {
 }
 
 impl Device for VirtioMmio {
+    fn does_dma(&self) -> bool {
+        true
+    }
+
     fn window(&self) -> (u64, u64) {
         (self.base_addr, VIRTIO_MMIO_WINDOW)
     }
