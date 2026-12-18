@@ -31,7 +31,7 @@ use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
 use super::{
-    AcpiGed, AcpiPm, Hpet, I8042, LocalApics, Mc146818Rtc, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_INPUT_KEYBOARD, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
+    AcpiGed, AcpiPm, Hpet, I8042, IsaDebugExit, LocalApics, Mc146818Rtc, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_INPUT_KEYBOARD, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
     VirtioGpu, VirtioKeyboard, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
 };
 use crate::*;
@@ -252,6 +252,9 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
     }
     if let Some(pit) = toml.pit() {
         devices.push(Some(Box::new(Pit::new(pit))));
+    }
+    if let Some(exit) = toml.isa_debug_exit() {
+        devices.push(Some(Box::new(IsaDebugExit::new(exit))));
     }
     if let Some(rtc) = toml.rtc() {
         let q35 = toml.acpi().is_some_and(|acpi| !acpi.hardware_reduced);
