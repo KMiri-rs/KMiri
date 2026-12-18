@@ -1,0 +1,12 @@
+error: unsupported operation: `kern_miri_link_section_copy`: section `.data`; KMiri lays out only `.cpu_local` as one segment that can be copied
+  --> tests/fail/kmiri/link-section-copy-other-section.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_link_section_copy(name.as_ptr(), name.len(), $HEX_0000) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

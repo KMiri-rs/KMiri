@@ -35,7 +35,7 @@ pub fn start_with_stack(cpu: usize, func: fn(usize), arg: usize, stack_end: usiz
 
 unsafe extern "Rust" {
     fn kern_miri_alloc_pages(paddr: usize, count: usize);
-    fn kern_miri_copy_cpu_local_section(dst: usize);
+    fn kern_miri_link_section_copy(name: *const u8, name_len: usize, dst: usize);
 }
 
 unsafe extern "C" {
@@ -55,7 +55,8 @@ pub fn copy_section(paddr: usize, vaddr: usize) {
     let pages = section().1.div_ceil(4096);
     unsafe {
         kern_miri_alloc_pages(paddr, pages);
-        kern_miri_copy_cpu_local_section(vaddr);
+        let name = ".cpu_local";
+        kern_miri_link_section_copy(name.as_ptr(), name.len(), vaddr);
     }
 }
 

@@ -830,10 +830,35 @@ pub fn kernel_copy_fallible<'tcx>(
     interp_ok((done, fault))
 }
 
-/// Fills `len` bytes at `dst` with `value` as an instruction that writes byte
-/// by byte (x86 `rep stosb`) does: the fill stops at the first byte whose
-/// write faults. Returns the number of bytes written and the fault, if any.
-/// The bytes are written as [`kernel_copy`] writes them.
+/// Fills `len` bytes at `dst` with `value`, as the kernel's `memset` does. The
+/// bytes are written as [`kernel_copy`] writes them.
+pub fn kernel_fill<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    dst: Pointer,
+    value: u8,
+    len: usize,
+) -> InterpResult<'tcx, ()> {
+    let chunk = len.min(page_size());
+    if chunk > 0 {
+        let kind = MiriMemoryKind::Machine.into();
+        let layout = this.layout_of(Ty::new_array(this.tcx.tcx, this.tcx.types.u8, chunk as u64))?;
+        let tmp = this.allocate(layout, kind)?;
+        this.write_bytes_ptr(tmp.ptr(), std::iter::repeat_n(value, chunk))?;
+        let mut filled = 0;
+        while filled < len {
+            let n = chunk.min(len - filled);
+            let at = dst.wrapping_offset(Size::from_bytes(filled as u64), this);
+            kernel_copy(this, at, tmp.ptr(), n)?;
+            filled += n;
+        }
+        this.deallocate_ptr(tmp.ptr(), None, kind)?;
+    }
+    interp_ok(())
+}
+
+/// [`kernel_fill`] as an instruction that writes byte by byte (x86 `rep
+/// stosb`) does: the fill stops at the first byte whose write faults. Returns
+/// the number of bytes written and the fault, if any.
 pub fn kernel_fill_fallible<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
     dst: Pointer,
@@ -842,21 +867,7 @@ pub fn kernel_fill_fallible<'tcx>(
 ) -> InterpResult<'tcx, (usize, Option<PageFault>)> {
     let fault = first_page_fault(dst, len, true);
     let done = fault.map_or(len, |fault| fault.vaddr - dst.addr().bytes() as usize);
-    let chunk = done.min(page_size());
-    if chunk > 0 {
-        let kind = MiriMemoryKind::Machine.into();
-        let layout = this.layout_of(Ty::new_array(this.tcx.tcx, this.tcx.types.u8, chunk as u64))?;
-        let tmp = this.allocate(layout, kind)?;
-        this.write_bytes_ptr(tmp.ptr(), std::iter::repeat_n(value, chunk))?;
-        let mut filled = 0;
-        while filled < done {
-            let n = chunk.min(done - filled);
-            let at = dst.wrapping_offset(Size::from_bytes(filled as u64), this);
-            kernel_copy(this, at, tmp.ptr(), n)?;
-            filled += n;
-        }
-        this.deallocate_ptr(tmp.ptr(), None, kind)?;
-    }
+    kernel_fill(this, dst, value, done)?;
     interp_ok((done, fault))
 }
 
