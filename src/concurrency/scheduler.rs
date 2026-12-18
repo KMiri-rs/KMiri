@@ -453,6 +453,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if let Some(clock) = pending.clock {
                 ecx.acquire_clock(&clock)?;
             }
+            // What the devices did by DMA before an interrupt happens before
+            // what the CPU does after it takes one. Which device sent this
+            // one is not looked at.
+            ecx.devices_to_thread();
             let interrupted_depth = ecx.active_thread_stack().len();
             let event_id = pending.event_id;
             let vector = pending.vector;

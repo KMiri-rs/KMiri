@@ -52,7 +52,7 @@ pub use self::config_toml::*;
 pub use self::console_output::console_shows;
 pub use self::cpuid::{TARGET_FEATURES, cpuid};
 pub use self::cpu_regs::cpu_reg_reset;
-pub use self::dma::{DmaMappings, dma_map, dma_unmap};
+pub use self::dma::{DmaMappings, dma_map, dma_unmap, handed_over, volatile_handed_over};
 pub use self::ioapic::*;
 pub use self::irq_points::*;
 pub use self::page_table::*;

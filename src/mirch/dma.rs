@@ -21,15 +21,38 @@
 //! allocation that the device touches is first exposed (with its root tag)
 //! and stays exposed.
 //!
-//! The access is made on the CPU thread whose MMIO access made the device act:
-//! KMiri has no separate device agent. So another CPU that reads what the
-//! device wrote to an interpreter allocation must synchronize with that CPU,
-//! or the read is reported as a data race; on hardware it would synchronize
-//! with the device's completion instead. Untyped pages are not checked for
-//! data races, so rings and buffers there are not affected.
+//! # Data races
+//!
+//! To the kernel that announces what it hands over, the devices are a party
+//! to data races, apart from every thread (all devices are one party). What
+//! they read and write in an interpreter allocation is an access of theirs,
+//! and an access of a thread to the same bytes that is not ordered with it is
+//! a data race. These order the two:
+//!
+//! - handing memory over, and a store to a register of a device that does
+//!   DMA: what the thread did before happens before what the devices do from
+//!   then on;
+//! - taking memory back, a load from a register of such a device, and an
+//!   interrupt that the CPU takes: what the devices did before happens before
+//!   what the thread does from then on;
+//! - a volatile or an atomic access to memory that is handed over: both, the
+//!   second after the access. Memory that a device may change is accessed
+//!   this way, so such an access never races with the devices; an access of
+//!   another kind does unless one of the above came between.
+//!
+//! This orders more than hardware does (a device works on after it sent an
+//! interrupt, and one device is not another), which can hide a data race but
+//! never reports one that is not there. Untyped pages are not checked for
+//! data races, so rings and buffers there are not affected. A device's own
+//! memory (`device_memory_write`) changes with the store that makes it
+//! change, as a register does: the access is the thread's.
+//!
+//! To a kernel that does not announce what it hands over, a device's access
+//! is made on the CPU thread that is active when the device acts.
 
 use rustc_abi::{Align, Size};
 use rustc_middle::mir::interpret::{AllocInit, alloc_range};
+use rustc_middle::ty;
 
 use super::config::{boot_pt_linear_mapping_base_vaddr, total_mem_size};
 use super::physical_mem::kernel_copy;
@@ -42,6 +65,7 @@ pub fn device_write<'tcx>(
     bytes: &[u8],
 ) -> InterpResult<'tcx> {
     dma(this, |this| {
+        this.set_devices_act(true);
         check_mapped(this, paddr, bytes.len(), true)?;
         let pieces = pieces(this, paddr, bytes.len(), Memory::Ram)?;
         write_pieces(this, pieces, bytes)
@@ -57,6 +81,7 @@ fn dma<'tcx, T>(
     this.machine.in_dma = true;
     let value = access(this)?;
     this.machine.in_dma = false;
+    this.set_devices_act(false);
     interp_ok(value)
 }
 
@@ -103,6 +128,7 @@ pub fn device_read<'tcx>(
     len: usize,
 ) -> InterpResult<'tcx, Vec<u8>> {
     dma(this, |this| {
+        this.set_devices_act(true);
         check_mapped(this, paddr, len, false)?;
         let pieces = pieces(this, paddr, len, Memory::Ram)?;
         read_pieces(this, pieces, len)
@@ -233,6 +259,7 @@ pub fn dma_map<'tcx>(
     let mappings = &mut this.machine.dma_mappings;
     mappings.used = true;
     mappings.live.push(DmaMapping { vaddr, len, frames, read, write });
+    this.thread_to_devices(true);
     interp_ok(())
 }
 
@@ -247,7 +274,54 @@ pub fn dma_unmap<'tcx>(this: &mut MiriInterpCx<'tcx>, ptr: Pointer, len: u64) ->
         );
     };
     live.swap_remove(index);
+    this.devices_to_thread();
     interp_ok(())
+}
+
+/// Whether some of the `len` bytes at `offset` in the interpreter allocation
+/// `alloc_id` are handed to devices.
+pub fn handed_over(this: &MiriInterpCx<'_>, alloc_id: AllocId, offset: u64, len: u64) -> bool {
+    let live = &this.machine.dma_mappings.live;
+    if live.is_empty() || len == 0 {
+        return false;
+    }
+    let Some(&base) = this.machine.alloc_addresses.borrow().base_paddr.get(&alloc_id) else {
+        return false;
+    };
+    let start = base + offset;
+    let end = start.saturating_add(len);
+    live.iter().any(|m| m.frames.iter().any(|&(from, to)| from < end && start < to))
+}
+
+/// Whether `instance` is a volatile access (`volatile_load`, `volatile_store`,
+/// their unaligned forms, `volatile_copy_memory`) by a thread to bytes of an
+/// interpreter allocation that are handed to devices.
+pub fn volatile_handed_over<'tcx>(
+    this: &MiriInterpCx<'tcx>,
+    instance: ty::Instance<'tcx>,
+    args: &[OpTy<'tcx>],
+    dest: &PlaceTy<'tcx>,
+) -> InterpResult<'tcx, bool> {
+    if this.machine.dma_mappings.live.is_empty() || !this.devices_apart() {
+        return interp_ok(false);
+    }
+    let name = this.tcx.item_name(instance.def_id());
+    let accesses: Vec<(Pointer, u64)> = match (name.as_str(), args) {
+        ("volatile_load" | "unaligned_volatile_load", [ptr]) =>
+            vec![(this.read_pointer(ptr)?, dest.layout.size.bytes())],
+        ("volatile_store" | "unaligned_volatile_store", [ptr, val]) =>
+            vec![(this.read_pointer(ptr)?, val.layout.size.bytes())],
+        ("volatile_copy_memory", [dst, src, count]) => {
+            let size = this.layout_of(instance.args.type_at(0))?.size.bytes();
+            let len = size.saturating_mul(this.read_target_usize(count)?);
+            vec![(this.read_pointer(dst)?, len), (this.read_pointer(src)?, len)]
+        }
+        _ => return interp_ok(false),
+    };
+    interp_ok(accesses.into_iter().any(|(ptr, len)| {
+        this.ptr_try_get_alloc_id(ptr, 0)
+            .is_ok_and(|(alloc_id, offset, _)| handed_over(this, alloc_id, offset.bytes(), len))
+    }))
 }
 
 /// Checks that the kernel handed all of the `len` bytes at physical address

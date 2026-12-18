@@ -50,23 +50,39 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         // pages, which hold raw bytes rather than an interpreter allocation.
         // Or one in the register window of a device on the device bus, or
         // outside RAM where there is no device. Or the kernel's `memcpy`.
+        // A volatile access to memory that the kernel handed to devices
+        // synchronizes with them, before it and after it (`mirch/dma.rs`).
+        let handed_over = ecx.machine.kmiri_toml.is_some()
+            && crate::mirch::volatile_handed_over(ecx, instance, args, dest)?;
+        if handed_over {
+            ecx.devices_to_thread();
+        }
         if ecx.machine.kmiri_toml.is_some()
             && (crate::mirch::volatile_on_device(ecx, instance, args, dest)?
                 || crate::mirch::volatile_outside_ram(ecx, instance, args, dest)?
                 || crate::mirch::volatile_on_untyped(ecx, instance, args, dest)?)
         {
+            if handed_over {
+                ecx.thread_to_devices(false);
+            }
             ecx.return_to_block(ret)?;
             return interp_ok(None);
         }
 
         // See if the core engine can handle this intrinsic.
         if ecx.eval_intrinsic(instance, args, dest, ret)? {
+            if handed_over {
+                ecx.thread_to_devices(false);
+            }
             return interp_ok(None);
         }
         let intrinsic_name = ecx.tcx.item_name(instance.def_id());
         let intrinsic_name = intrinsic_name.as_str();
 
         let res = ecx.emulate_intrinsic_by_name(intrinsic_name, instance.args, args, dest, ret)?;
+        if handed_over {
+            ecx.thread_to_devices(false);
+        }
         res.jump_to_next_block(ecx, dest, ret, Some(unwind), |ecx| {
             // We haven't handled the intrinsic, let's see if we can use a fallback body.
             if ecx.tcx.intrinsic(instance.def_id()).unwrap().must_be_overridden {

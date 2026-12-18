@@ -506,6 +506,11 @@ impl PciHost {
 }
 
 impl Device for PciHost {
+    /// The functions behind the host bridge may.
+    fn does_dma(&self) -> bool {
+        true
+    }
+
     fn window(&self) -> (u64, u64) {
         (self.ecam_base, self.ecam_size)
     }
