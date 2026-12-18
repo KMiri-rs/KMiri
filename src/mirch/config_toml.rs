@@ -596,7 +596,9 @@ pub enum IrqInjectMode {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IrqInjectToml {
-    /// The vector. Defaults to the timer vector (`kern_miri_set_timer_vector`).
+    /// The vector. Without one the entry raises the timer interrupt, as the
+    /// injection counters of `[irq]` do: the CPU's local timer expires at the
+    /// point (`MiriMachine::local_timer`).
     #[serde(default)]
     pub vector: Option<u8>,
     pub function: String,
@@ -635,7 +637,13 @@ pub struct IrqConfigToml {
     /// reset with them masked, as CPUs started by `kern_miri_start_cpu`
     /// already do; `true` keeps the earlier behaviour.
     enabled_at_start: bool,
-    /// What the three injection counters below count.
+    /// What the three injection counters below count. Each gives the CPU a
+    /// timer interrupt: its local timer (of the CLINT or its local APIC)
+    /// expires early, with time moving on to when it expires, if it runs and
+    /// its interrupt is not masked (`MiriMachine::maybe_queue_timer_irq`).
+    /// They start to act on a CPU once it has taken a first interrupt of its
+    /// timer: they shorten the wait between two ticks, and leave alone a
+    /// timer that the kernel does not use as its tick yet.
     unit: IrqUnit,
     tick_interval_basic_blocks: u64,
     inject_at_basic_blocks: Vec<u64>,
@@ -884,13 +892,10 @@ impl KMiriConfigToml {
         if let Some(clint) = &config.clint
             && (!config.irq.enabled()
                 || clint.basic_blocks_per_tick == 0
-                || clint.base_addr.checked_add(CLINT_WINDOW).is_none()
-                || config.irq.tick_interval_basic_blocks != 0
-                || !config.irq.inject_at_basic_blocks.is_empty()
-                || config.irq.random_injection_rate != 0.0)
+                || clint.base_addr.checked_add(CLINT_WINDOW).is_none())
         {
             return Err(format!(
-                "invalid `[clint]` in `{}`: the CLINT needs `[irq] enabled = true`, `basic_blocks_per_tick` must be at least 1, the register window must fit in the address space, and the CLINT's timer replaces the injected one (`[irq]` `tick_interval_basic_blocks`, `inject_at_basic_blocks`, `random_injection_rate`)",
+                "invalid `[clint]` in `{}`: the CLINT needs `[irq] enabled = true`, `basic_blocks_per_tick` must be at least 1, and the register window must fit in the address space",
                 path.display()
             ));
         }

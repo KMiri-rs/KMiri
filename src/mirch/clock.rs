@@ -5,7 +5,9 @@
 //! executes. When every CPU waits for an interrupt, it jumps to the earliest
 //! event that can wake one (`concurrency/scheduler.rs`): a CLINT timer
 //! compare value, the next periodic tick of `[irq]`, or the next time a device
-//! changes by itself. A store to the CLINT's `mtime` sets it.
+//! changes by itself. When an injection counter of `[irq]` makes the local
+//! timer of a CPU expire early, it jumps to when that timer expires
+//! (`MiriMachine::local_timer`). A store to the CLINT's `mtime` sets it.
 //!
 //! The rate is `basic_blocks_per_tick` of `[clint]` if the KMiri config has
 //! one, as the CLINT's `mtime` was the machine's only time before; without a

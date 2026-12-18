@@ -184,16 +184,16 @@ pub(crate) fn irq_point_reached<'tcx>(
     ecx: &mut MiriInterpCx<'tcx>,
     cpu: usize,
     after_return: bool,
-) -> Option<PendingIrq> {
+) -> InterpResult<'tcx, Option<PendingIrq>> {
     if !ecx.machine.irq_points.active {
-        return None;
+        return interp_ok(None);
     }
     ecx.machine.count_held_steps();
     if after_return {
-        return None;
+        return interp_ok(None);
     }
-    let frame = ecx.active_thread_stack().last()?;
-    let loc = frame.current_loc().left()?;
+    let Some(frame) = ecx.active_thread_stack().last() else { return interp_ok(None) };
+    let Some(loc) = frame.current_loc().left() else { return interp_ok(None) };
     let instance = frame.instance();
     let statement_count = frame.body().basic_blocks[loc.block].statements.len();
     let span = frame.current_span();
@@ -227,7 +227,7 @@ pub(crate) fn irq_point_reached<'tcx>(
         })
         .collect();
     if !eligible || candidates.is_empty() {
-        return None;
+        return interp_ok(None);
     }
     for i in candidates {
         let inject = ecx.machine.irq_config.inject()[i].clone();
@@ -242,9 +242,26 @@ pub(crate) fn irq_point_reached<'tcx>(
             }
         }
         let machine = &mut ecx.machine;
+        // An entry without a vector raises the timer interrupt: the vector the
+        // kernel registered (`kern_miri_set_timer_vector`), or else the CPU's
+        // local timer expires here (`MiriMachine::local_timer`).
+        let local_timer = if inject.mode == IrqInjectMode::Raise
+            && inject.vector.is_none()
+            && machine.timer_vector.is_none()
+        {
+            machine.local_timer(cpu)
+        } else {
+            None
+        };
         let vector = match inject.mode {
             IrqInjectMode::Raise => {
-                let Some(vector) = inject.vector.or(machine.timer_vector) else { continue };
+                let Some(vector) = inject
+                    .vector
+                    .or(machine.timer_vector)
+                    .or(local_timer.map(|(_, vector)| vector))
+                else {
+                    continue;
+                };
                 vector
             }
             IrqInjectMode::Hold => {
@@ -261,14 +278,25 @@ pub(crate) fn irq_point_reached<'tcx>(
             continue;
         }
         state.done = true;
-        let pending = match inject.mode {
-            IrqInjectMode::Raise => {
-                let event_id = machine.next_irq_event_id;
-                machine.next_irq_event_id = machine.next_irq_event_id.wrapping_add(1);
-                PendingIrq { vector, event_id, source: IrqSource::Injected, clock: None }
+        let pending = if let Some((time, _)) = local_timer {
+            // Time moves on to when the timer expires, its device raises the
+            // interrupt, and that one is delivered here.
+            if time > machine.time_now() {
+                machine.clock.set(time, machine.basic_block_count);
             }
-            IrqInjectMode::Hold => machine.take_vector(cpu, vector),
+            super::advance_devices(ecx)?;
+            ecx.machine.take_vector(cpu, vector)
+        } else {
+            match inject.mode {
+                IrqInjectMode::Raise => {
+                    let event_id = machine.next_irq_event_id;
+                    machine.next_irq_event_id = machine.next_irq_event_id.wrapping_add(1);
+                    PendingIrq { vector, event_id, source: IrqSource::Injected, clock: None }
+                }
+                IrqInjectMode::Hold => machine.take_vector(cpu, vector),
+            }
         };
+        let machine = &mut ecx.machine;
         machine.irq_points.update(&machine.irq_config);
         eprintln!(
             "KMiri IRQ: event={} cpu={cpu} action=injected inject={i} mode={} vector={vector} source={:?} fn={} block={} statement={} occurrence={} global_block_count={}",
@@ -281,7 +309,7 @@ pub(crate) fn irq_point_reached<'tcx>(
             inject.occurrence,
             machine.basic_block_count,
         );
-        return Some(pending);
+        return interp_ok(Some(pending));
     }
-    None
+    interp_ok(None)
 }
