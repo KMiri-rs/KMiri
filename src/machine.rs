@@ -893,6 +893,8 @@ pub struct MiriMachine<'tcx> {
     /// Whether a DMA access (`mirch/dma.rs`) is under way; kept when it
     /// fails, for the error report (`device_acting_note`).
     pub(crate) in_dma: bool,
+    /// What the kernel handed to devices (`kern_miri_dma_map`).
+    pub(crate) dma_mappings: mirch::DmaMappings,
     /// The CLINT of the KMiri config.
     pub(crate) clint: Option<mirch::Clint>,
     /// The PLIC of the KMiri config.
@@ -1497,6 +1499,7 @@ impl<'tcx> MiriMachine<'tcx> {
             },
             device_acting: None,
             in_dma: false,
+            dma_mappings: Default::default(),
             clint: config
                 .kmiri_toml
                 .as_ref()

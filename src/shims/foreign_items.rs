@@ -1748,6 +1748,23 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let size = ecx.read_target_usize(size)?;
                 ecx.kernel_pool_part_died(ptr, size)?;
             }
+            // `kern_miri_dma_map(ptr, len, direction)`: the kernel hands memory to
+            // devices, and `kern_miri_dma_unmap(ptr, len)`: it takes that back
+            // (`mirch/dma.rs`).
+            "kern_miri_dma_map" => {
+                let [ptr, len, direction] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ptr = ecx.read_pointer(ptr)?;
+                let len = ecx.read_target_usize(len)?;
+                let direction = ecx.read_target_usize(direction)?;
+                mirch::dma_map(ecx, ptr, len, direction)?;
+            }
+            "kern_miri_dma_unmap" => {
+                let [ptr, len] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ptr = ecx.read_pointer(ptr)?;
+                let len = ecx.read_target_usize(len)?;
+                mirch::dma_unmap(ecx, ptr, len)?;
+            }
             "kern_miri_object_realloc_begin" => {
                 let [ptr] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let ptr = ecx.read_pointer(ptr)?;

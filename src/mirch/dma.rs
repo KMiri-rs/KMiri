@@ -8,9 +8,18 @@
 //! device write to an immutable static is reported as a write to read-only
 //! memory, as a CPU write would be.
 //!
-//! The device needs no pointer to what it touches, so each allocation it
-//! touches is first exposed (with its root tag), as Miri does for memory
-//! passed to native code, and stays exposed.
+//! What a device may touch is what the kernel handed to devices:
+//! `kern_miri_dma_map(ptr, len, direction)`, until
+//! `kern_miri_dma_unmap(ptr, len)`. An access outside that, or against the
+//! direction (0: the device reads, 1: the device writes, 2: both), is
+//! undefined behavior. The provenance of `ptr` is exposed then, as that of a
+//! pointer passed to native code is, and the device's access is one through
+//! an address with no provenance.
+//!
+//! A kernel whose port does not announce what it hands over never calls
+//! `kern_miri_dma_map`. For it a device may access all of RAM, and each
+//! allocation that the device touches is first exposed (with its root tag)
+//! and stays exposed.
 //!
 //! The access is made on the CPU thread whose MMIO access made the device act:
 //! KMiri has no separate device agent. So another CPU that reads what the
@@ -33,6 +42,7 @@ pub fn device_write<'tcx>(
     bytes: &[u8],
 ) -> InterpResult<'tcx> {
     dma(this, |this| {
+        check_mapped(this, paddr, bytes.len(), true)?;
         let pieces = pieces(this, paddr, bytes.len(), Memory::Ram)?;
         write_pieces(this, pieces, bytes)
     })
@@ -93,6 +103,7 @@ pub fn device_read<'tcx>(
     len: usize,
 ) -> InterpResult<'tcx, Vec<u8>> {
     dma(this, |this| {
+        check_mapped(this, paddr, len, false)?;
         let pieces = pieces(this, paddr, len, Memory::Ram)?;
         read_pieces(this, pieces, len)
     })
@@ -145,6 +156,136 @@ fn read_pieces<'tcx>(
 fn device_ptr(paddr: u64) -> Pointer {
     let vaddr = boot_pt_linear_mapping_base_vaddr() as u64 + paddr;
     Pointer::new(Some(Provenance::Wildcard), Size::from_bytes(vaddr))
+}
+
+/// A range of virtual memory that the kernel handed to devices.
+struct DmaMapping {
+    vaddr: u64,
+    len: u64,
+    /// The physical memory under it when it was handed over, as ranges
+    /// `(start, end)`.
+    frames: Vec<(u64, u64)>,
+    /// Whether a device may read it.
+    read: bool,
+    /// Whether a device may write it.
+    write: bool,
+}
+
+/// What the kernel handed to devices (`kern_miri_dma_map`).
+#[derive(Default)]
+pub struct DmaMappings {
+    /// The mappings not taken back yet.
+    live: Vec<DmaMapping>,
+    /// Whether the kernel ever handed memory over. Until it does, a device
+    /// may access all of RAM.
+    used: bool,
+}
+
+/// `kern_miri_dma_map(ptr, len, direction)`: the kernel hands the `len` bytes
+/// at `ptr` to devices, to read (`direction` 0), to write (1) or both (2).
+pub fn dma_map<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    ptr: Pointer,
+    len: u64,
+    direction: u64,
+) -> InterpResult<'tcx> {
+    let (read, write) = match direction {
+        0 => (true, false),
+        1 => (false, true),
+        2 => (true, true),
+        _ =>
+            throw_unsup_format!(
+                "`kern_miri_dma_map`: direction {direction} is not 0 (the device reads), 1 (the device writes) or 2 (both)"
+            ),
+    };
+    let vaddr = ptr.addr().bytes();
+    let Some(end) = vaddr.checked_add(len) else {
+        throw_ub_format!("`kern_miri_dma_map`: {len} bytes at {vaddr:#x} wrap around");
+    };
+    let page = super::page_size() as u64;
+    let mut frames: Vec<(u64, u64)> = Vec::new();
+    let mut at = vaddr;
+    while at < end {
+        let next = (at - at % page + page).min(end);
+        let v = at as usize;
+        let linear = || {
+            super::try_kernel_code_vaddr_to_paddr(v)
+                .or_else(|| super::try_boot_pt_vaddr_to_paddr(v))
+        };
+        // Not through the TLB: the CPU accesses nothing here.
+        let paddr = match super::physical_mem().page_table() {
+            Some(table) => table.page_walk(v).or_else(linear),
+            None => Some(linear().unwrap_or(v)),
+        };
+        let Some(paddr) = paddr else {
+            throw_ub_format!("`kern_miri_dma_map`: no physical memory is mapped at {at:#x}");
+        };
+        let paddr = paddr as u64;
+        match frames.last_mut() {
+            Some(last) if last.1 == paddr => last.1 = paddr + (next - at),
+            _ => frames.push((paddr, paddr + (next - at))),
+        }
+        at = next;
+    }
+    if let Some(provenance) = ptr.provenance {
+        this.expose_provenance(provenance)?;
+    }
+    let mappings = &mut this.machine.dma_mappings;
+    mappings.used = true;
+    mappings.live.push(DmaMapping { vaddr, len, frames, read, write });
+    interp_ok(())
+}
+
+/// `kern_miri_dma_unmap(ptr, len)`: the kernel takes back what one
+/// `kern_miri_dma_map(ptr, len, _)` handed to devices.
+pub fn dma_unmap<'tcx>(this: &mut MiriInterpCx<'tcx>, ptr: Pointer, len: u64) -> InterpResult<'tcx> {
+    let vaddr = ptr.addr().bytes();
+    let live = &mut this.machine.dma_mappings.live;
+    let Some(index) = live.iter().rposition(|m| m.vaddr == vaddr && m.len == len) else {
+        throw_ub_format!(
+            "`kern_miri_dma_unmap`: the {len} bytes at {vaddr:#x} are not handed to devices (`kern_miri_dma_map`)"
+        );
+    };
+    live.swap_remove(index);
+    interp_ok(())
+}
+
+/// Checks that the kernel handed all of the `len` bytes at physical address
+/// `paddr` to devices, to write if `write` and to read otherwise. A kernel
+/// that never handed anything over is not checked (`DmaMappings::used`).
+fn check_mapped<'tcx>(
+    this: &MiriInterpCx<'tcx>,
+    paddr: u64,
+    len: usize,
+    write: bool,
+) -> InterpResult<'tcx> {
+    let mappings = &this.machine.dma_mappings;
+    if !mappings.used || len == 0 {
+        return interp_ok(());
+    }
+    let end = paddr.saturating_add(len as u64);
+    let mut ranges: Vec<(u64, u64)> = mappings
+        .live
+        .iter()
+        .filter(|m| if write { m.write } else { m.read })
+        .flat_map(|m| m.frames.iter().copied())
+        .filter(|&(start, range_end)| start < end && paddr < range_end)
+        .collect();
+    ranges.sort_unstable();
+    let mut covered = paddr;
+    for (start, range_end) in ranges {
+        if start > covered {
+            break;
+        }
+        covered = covered.max(range_end);
+    }
+    if covered < end {
+        let (did, what) = if write { ("wrote", "write") } else { ("read", "read") };
+        throw_ub_format!(
+            "a device {did} {len} bytes at physical address {paddr:#x}, but the kernel has not handed the byte at {covered:#x} to devices to {what} (`kern_miri_dma_map`)"
+        );
+    }
+    interp_ok(())
 }
 
 /// Splits the `len` bytes at `paddr` at the bounds of the interpreter
@@ -210,7 +351,10 @@ fn pieces<'tcx>(
         if size == 0 || base + size <= paddr {
             continue;
         }
-        crate::alloc_addresses::expose_allocation(paddr as usize, alloc_id, this);
+        // The kernel that announces what it hands over exposed it then.
+        if memory == Memory::Device || !this.machine.dma_mappings.used {
+            crate::alloc_addresses::expose_allocation(paddr as usize, alloc_id, this);
+        }
         cuts.extend([base, base + size].into_iter().filter(|&cut| paddr < cut && cut < end));
     }
     cuts.sort_unstable();
