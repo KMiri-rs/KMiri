@@ -1,0 +1,29 @@
+error: Undefined Behavior: memory access failed: ALLOC has been freed, so this pointer is dangling
+  --> tests/fail/kmiri/stack-frames-freed-local-read.rs:LL:CC
+   |
+LL |         let _value = LOCAL.load(Ordering::SeqCst).read();
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+help: ALLOC was allocated here:
+  --> tests/fail/kmiri/stack-frames-freed-local-read.rs:LL:CC
+   |
+LL |     let mut local = 5u64;
+   |         ^^^^^^^^^
+help: ALLOC was deallocated here:
+  --> tests/fail/kmiri/stack-frames-freed-local-read.rs:LL:CC
+   |
+LL |         kern_miri_dealloc_pages(A, 1);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this is on thread `unnamed-ID`
+note: the current function got called indirectly due to this code
+  --> tests/fail/kmiri/stack-frames-freed-local-read.rs:LL:CC
+   |
+LL |             miri_create_new_thread(other, 0, LINEAR + OTHER_STACK + 4 * PAGE, 4 * PAGE),
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

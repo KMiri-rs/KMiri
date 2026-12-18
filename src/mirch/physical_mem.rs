@@ -360,6 +360,9 @@ pub fn dealloc_pages<'tcx>(
     // So does what is on the freed pages of a pool of `kern_miri_pool_born`.
     this.end_dyn_pool_range(start, end)?;
 
+    // And a thread whose stack is on the freed pages.
+    this.end_threads_on_frames(start, end)?;
+
     let mut global_state = this.machine.alloc_addresses.borrow_mut();
     let physical_mem = physical_mem_mut();
     if let Some(tlb) = &physical_mem.tlb {

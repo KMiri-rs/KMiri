@@ -1324,6 +1324,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             ecx.alloc_id_from_addr(vaddr.bytes(), size)?
         };
 
+        // A local of a thread that ends because its stack memory is gone
+        // (`end_thread_on_stack`): the stack may already be unmapped.
+        if ecx.machine.ended_thread_local.get() == Some(alloc_id) {
+            return Some((alloc_id, Size::ZERO));
+        }
+
         let info = ecx.get_alloc_info(alloc_id);
         if info.kind == AllocKind::TypeId {
             return Some((alloc_id, vaddr));
@@ -1352,19 +1358,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
         let vaddr = vaddr.bytes_usize();
         let boot_pt = false;
+        // The allocation may be dead (a dangling pointer): nothing about it is
+        // looked up here, the access that follows reports it.
         let paddr_fallback = || {
-            // kernel_code_vaddr_to_paddr(addr.bytes_usize())
-            mirch::try_kernel_code_vaddr_to_paddr(vaddr).unwrap_or_else(|| {
-                let kind = ecx
-                    .memory
-                    .alloc_map()
-                    .get(alloc_id)
-                    .unwrap_or_else(|| panic!("{alloc_id:?} vaddr={vaddr:#x} is not in alloc_map"))
-                    .0;
-                log!("vaddr={vaddr:#x} alloc_id={alloc_id:?} kind={kind:?}");
-                // boot_pt = true;
-                mirch::try_boot_pt_vaddr_to_paddr(vaddr).unwrap_or(vaddr)
-            })
+            mirch::try_kernel_code_vaddr_to_paddr(vaddr)
+                .unwrap_or_else(|| mirch::try_boot_pt_vaddr_to_paddr(vaddr).unwrap_or(vaddr))
         };
         let actual_paddr =
             mirch::page_walk_or(vaddr, paddr_fallback).unwrap_or_else(paddr_fallback) as u64;
