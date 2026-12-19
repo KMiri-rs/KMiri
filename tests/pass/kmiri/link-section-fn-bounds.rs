@@ -40,6 +40,12 @@ fn main() {
         found.sort();
         assert_eq!(found, [(0, "read"), (1, "write")]);
     }
+    // The distance between the bounds, as `ktest_array!` of `ostd-test` takes it.
+    let first = __kmiri_fn_bounds_start as *const Entry;
+    let last = __kmiri_fn_bounds_end as *const Entry;
+    assert_eq!(unsafe { last.offset_from(first) }, 2);
+    assert_eq!(unsafe { first.offset_from(last) }, -2);
+    assert_eq!(unsafe { last.offset_from_unsigned(first) }, 2);
     // The elements are the statics themselves.
     let first = unsafe { &*(__kmiri_fn_bounds_start as *const Entry) };
     assert!(std::ptr::eq(first, &READ) || std::ptr::eq(first, &WRITE));

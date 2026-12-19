@@ -2553,8 +2553,9 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
     ) -> Option<(AllocId, Size, Self::ProvenanceExtra)> {
         // A linker symbol declared as a function (`[layout]`, or a bound of a
         // `[[link_section]]`) is only an address: an access through it reaches
-        // the memory at that address, as natively.
-        if size > 0
+        // the memory at that address, as natively. Also backwards: the distance
+        // between two bounds (`offset_from`) is checked from the end bound too.
+        if size != 0
             && let Provenance::Concrete { alloc_id, .. } = ptr.provenance
             && ecx.machine.alloc_addresses.borrow().layout_fn_vaddr.contains_key(&alloc_id)
             && let Some((alloc_id, offset)) =
