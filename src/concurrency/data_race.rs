@@ -260,6 +260,22 @@ struct AtomicMemoryCellClocks {
     /// how a program accesses its memory is not known.
     user_read: VClock,
     user_write: VClock,
+
+    /// KMiri: likewise the last read and the last write of each thread by an
+    /// access of the kernel that may fault (`GlobalState::set_fallible_act`).
+    fallible_read: VClock,
+    fallible_write: VClock,
+}
+
+/// KMiri: who makes an access that is not one of the kernel's Rust code
+/// (`GlobalState::outside_act`).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Outside {
+    /// A user program (`shims/kmiri_user.rs`).
+    User,
+    /// An access of the kernel that may fault: natively an assembly routine
+    /// with an exception table entry.
+    Fallible,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -329,6 +345,9 @@ enum AccessType {
     /// KMiri: an access by a user program (`GlobalState::set_user_act`).
     UserRead,
     UserWrite,
+    /// KMiri: an access of the kernel that may fault (`GlobalState::set_fallible_act`).
+    FallibleRead,
+    FallibleWrite,
 }
 
 /// Per-byte vector clock metadata for data-race detection.
@@ -421,9 +440,10 @@ pub struct GlobalState {
     /// KMiri: whether the devices act now, in place of the active thread.
     devices_act: Cell<bool>,
 
-    /// KMiri: whether the accesses to memory that follow are those of a user
-    /// program (`shims/kmiri_user.rs`), which the active thread runs.
-    user_act: Cell<bool>,
+    /// KMiri: whether the plain accesses to memory that follow are not the
+    /// kernel's Rust code's, and whose they are: a user program's, which the
+    /// active thread runs, or an access of the kernel that may fault.
+    outside_act: Cell<Option<Outside>>,
 
     /// We make SC fences act like RMWs on a global location.
     /// To implement that, they all release and acquire into this clock.
@@ -470,6 +490,8 @@ impl AccessType {
             AccessType::AtomicRmw => "atomic read-modify-write",
             AccessType::UserRead => "read by a user program",
             AccessType::UserWrite => "write by a user program",
+            AccessType::FallibleRead => "read that may fault",
+            AccessType::FallibleWrite => "write that may fault",
         });
 
         if let Some(ty) = ty {
@@ -483,18 +505,25 @@ impl AccessType {
         match self {
             AccessType::AtomicLoad | AccessType::AtomicStore | AccessType::AtomicRmw => true,
             // As an atomic access, it races with non-atomic ones only.
-            AccessType::UserRead | AccessType::UserWrite => true,
+            AccessType::UserRead
+            | AccessType::UserWrite
+            | AccessType::FallibleRead
+            | AccessType::FallibleWrite => true,
             AccessType::NaRead(_) | AccessType::NaWrite(_) => false,
         }
     }
 
     fn is_read(self) -> bool {
         match self {
-            AccessType::AtomicLoad | AccessType::NaRead(_) | AccessType::UserRead => true,
+            AccessType::AtomicLoad
+            | AccessType::NaRead(_)
+            | AccessType::UserRead
+            | AccessType::FallibleRead => true,
             AccessType::NaWrite(_)
             | AccessType::AtomicStore
             | AccessType::AtomicRmw
-            | AccessType::UserWrite => false,
+            | AccessType::UserWrite
+            | AccessType::FallibleWrite => false,
         }
     }
 
@@ -515,12 +544,14 @@ impl AtomicMemoryCellClocks {
             size: Some(size),
             user_read: Default::default(),
             user_write: Default::default(),
+            fallible_read: Default::default(),
+            fallible_write: Default::default(),
         }
     }
 
-    /// KMiri: for a location that only a user program accessed so far: no
-    /// atomic access gave it a size.
-    fn of_user() -> Self {
+    /// KMiri: for a location that no atomic access gave a size so far: only a
+    /// user program or an access that may fault touched it.
+    fn of_outside() -> Self {
         AtomicMemoryCellClocks {
             read_vector: Default::default(),
             write_vector: Default::default(),
@@ -528,6 +559,8 @@ impl AtomicMemoryCellClocks {
             size: None,
             user_read: Default::default(),
             user_write: Default::default(),
+            fallible_read: Default::default(),
+            fallible_write: Default::default(),
         }
     }
 }
@@ -755,9 +788,12 @@ impl MemoryCellClocks {
         if !self.write_was_before(&thread_clocks.clock) {
             return Err(DataRace);
         }
-        // Check synchronization with atomic writes, and with those of a user program.
+        // Check synchronization with atomic writes, and with those from outside the kernel's
+        // Rust code.
         if !self.atomic().is_none_or(|atomic| {
-            atomic.write_vector <= thread_clocks.clock && atomic.user_write <= thread_clocks.clock
+            atomic.write_vector <= thread_clocks.clock
+                && atomic.user_write <= thread_clocks.clock
+                && atomic.fallible_write <= thread_clocks.clock
         }) {
             return Err(DataRace);
         }
@@ -766,12 +802,14 @@ impl MemoryCellClocks {
         Ok(())
     }
 
-    /// KMiri: detects the races of an access by a user program: with the
-    /// non-atomic accesses of the kernel, as for a relaxed atomic access.
-    fn user_access_detect(
+    /// KMiri: detects the races of an access by a user program, or of one of
+    /// the kernel that may fault: with the non-atomic accesses of the kernel,
+    /// as for a relaxed atomic access.
+    fn outside_access_detect(
         &mut self,
         thread_clocks: &mut ThreadClockSet,
         index: VectorIdx,
+        who: Outside,
         write: bool,
         current_span: Span,
     ) -> Result<(), DataRace> {
@@ -785,13 +823,17 @@ impl MemoryCellClocks {
             return Err(DataRace);
         }
         let atomic =
-            self.atomic_ops.get_or_insert_with(|| Box::new(AtomicMemoryCellClocks::of_user()));
+            self.atomic_ops.get_or_insert_with(|| Box::new(AtomicMemoryCellClocks::of_outside()));
+        let (read_vector, write_vector) = match who {
+            Outside::User => (&mut atomic.user_read, &mut atomic.user_write),
+            Outside::Fallible => (&mut atomic.fallible_read, &mut atomic.fallible_write),
+        };
         if write {
-            atomic.user_write.set_at_index(&thread_clocks.clock, index);
+            write_vector.set_at_index(&thread_clocks.clock, index);
             // As a relaxed store, it ends the release sequence of the location.
             atomic.sync_vector.clone_from(&thread_clocks.fence_release);
         } else {
-            atomic.user_read.set_at_index(&thread_clocks.clock, index);
+            read_vector.set_at_index(&thread_clocks.clock, index);
         }
         Ok(())
     }
@@ -819,6 +861,8 @@ impl MemoryCellClocks {
                 && atomic.read_vector <= thread_clocks.clock
                 && atomic.user_write <= thread_clocks.clock
                 && atomic.user_read <= thread_clocks.clock
+                && atomic.fallible_write <= thread_clocks.clock
+                && atomic.fallible_read <= thread_clocks.clock
         }) {
             return Err(DataRace);
         }
@@ -1075,6 +1119,14 @@ pub trait EvalContextExt<'tcx>: MiriInterpCxExt<'tcx> {
         }
     }
 
+    /// KMiri: `GlobalState::set_fallible_act`, if data races are detected.
+    fn set_fallible_act(&self, act: bool) {
+        let ecx = self.eval_context_ref();
+        if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
+            data_race.set_fallible_act(act);
+        }
+    }
+
     /// KMiri: `GlobalState::thread_to_devices`, if data races are detected.
     fn thread_to_devices(&self, create: bool) {
         let ecx = self.eval_context_ref();
@@ -1285,6 +1337,17 @@ impl VClockAlloc {
                 let Some(idx) = Self::find_gt_index(&atomic.user_read, &active_clocks.clock)
             {
                 (AccessType::UserRead, idx, &atomic.user_read)
+            } else if !access.is_atomic() &&
+                let Some(atomic) = mem_clocks.atomic() &&
+                let Some(idx) = Self::find_gt_index(&atomic.fallible_write, &active_clocks.clock)
+            {
+                (AccessType::FallibleWrite, idx, &atomic.fallible_write)
+            } else if !access.is_atomic() &&
+                !access.is_read() &&
+                let Some(atomic) = mem_clocks.atomic() &&
+                let Some(idx) = Self::find_gt_index(&atomic.fallible_read, &active_clocks.clock)
+            {
+                (AccessType::FallibleRead, idx, &atomic.fallible_read)
             // Then check races with non-atomic writes/reads.
             } else if mem_clocks.write.1 > active_clocks.clock[mem_clocks.write.0] {
                 write_clock = mem_clocks.write();
@@ -1382,11 +1445,21 @@ impl VClockAlloc {
         for (mem_clocks_range, mem_clocks) in
             alloc_ranges.iter_mut(access_range.start, access_range.size)
         {
-            // KMiri: the read is a user program's.
-            let (detected, access) = if global.user_act.get() && read_type == NaReadType::Read {
+            // KMiri: the read is a user program's, or one that may fault.
+            let outside = global.outside_act.get().filter(|_| read_type == NaReadType::Read);
+            let (detected, access) = if let Some(who) = outside {
                 (
-                    mem_clocks.user_access_detect(&mut thread_clocks, index, false, current_span),
-                    AccessType::UserRead,
+                    mem_clocks.outside_access_detect(
+                        &mut thread_clocks,
+                        index,
+                        who,
+                        false,
+                        current_span,
+                    ),
+                    match who {
+                        Outside::User => AccessType::UserRead,
+                        Outside::Fallible => AccessType::FallibleRead,
+                    },
                 )
             } else {
                 (
@@ -1438,11 +1511,21 @@ impl VClockAlloc {
         for (mem_clocks_range, mem_clocks) in
             self.alloc_ranges.borrow_mut().iter_mut(access_range.start, access_range.size)
         {
-            // KMiri: the write is a user program's.
-            let (detected, access) = if global.user_act.get() && write_type == NaWriteType::Write {
+            // KMiri: the write is a user program's, or one that may fault.
+            let outside = global.outside_act.get().filter(|_| write_type == NaWriteType::Write);
+            let (detected, access) = if let Some(who) = outside {
                 (
-                    mem_clocks.user_access_detect(&mut thread_clocks, index, true, current_span),
-                    AccessType::UserWrite,
+                    mem_clocks.outside_access_detect(
+                        &mut thread_clocks,
+                        index,
+                        who,
+                        true,
+                        current_span,
+                    ),
+                    match who {
+                        Outside::User => AccessType::UserWrite,
+                        Outside::Fallible => AccessType::FallibleWrite,
+                    },
                 )
             } else {
                 (
@@ -1469,8 +1552,9 @@ impl VClockAlloc {
                 );
             }
         }
-        // KMiri: after a write of a user program the clock moves on, as after an atomic store.
-        if global.user_act.get() && write_type == NaWriteType::Write {
+        // KMiri: after a write from outside the kernel's Rust code the clock moves on, as after
+        // an atomic store.
+        if global.outside_act.get().is_some() && write_type == NaWriteType::Write {
             thread_clocks.increment_clock(index, current_span);
         }
         interp_ok(())
@@ -1843,7 +1927,7 @@ impl GlobalState {
             reuse_candidates: RefCell::new(FxHashSet::default()),
             devices: Cell::new(None),
             devices_act: Cell::new(false),
-            user_act: Cell::new(false),
+            outside_act: Cell::new(None),
             last_sc_fence: RefCell::new(VClock::default()),
             last_sc_write_per_thread: RefCell::new(VClock::default()),
             track_outdated_loads: config.track_outdated_loads,
@@ -2246,7 +2330,19 @@ impl GlobalState {
     /// program may write at any time, and that is no race. To the detector
     /// they are what a relaxed atomic access of each byte would be.
     pub fn set_user_act(&self, act: bool) {
-        self.user_act.set(act);
+        self.outside_act.set(act.then_some(Outside::User));
+    }
+
+    /// KMiri: whether the accesses to memory that follow are those of an
+    /// access of the kernel that may fault (`kern_miri_copy` and
+    /// `kern_miri_fill` with a fault record). Natively that is an assembly
+    /// routine with an exception table entry, not a `memcpy` of Rust: it
+    /// reads what a user program may write at the same time, or what another
+    /// such routine does. To the detector its accesses are of the kind of a
+    /// user program's, on both sides of a copy: they race with the
+    /// non-atomic accesses of the kernel only.
+    pub fn set_fallible_act(&self, act: bool) {
+        self.outside_act.set(act.then_some(Outside::Fallible));
     }
 
     /// KMiri: whether an access to memory that the devices have synchronizes

@@ -2067,6 +2067,13 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // it is done as the forms without `fault` above do it, and an address
             // that is not mapped is reported.
             //
+            // To the data race detector a copy or a fill with `fault` is no access
+            // of Rust code, as natively it is an assembly routine: it races with
+            // the non-atomic accesses of the kernel only, not with atomic ones, a
+            // user program or another such routine (`GlobalState::set_fallible_act`).
+            // With a null `fault` it is Rust's `memcpy` or `memset`, a non-atomic
+            // access.
+            //
             // `kern_miri_copy(dst, src, len, fault) -> usize`, `kern_miri_fill(dst,
             // value, len, fault) -> usize`, `kern_miri_atomic_load_u32(ptr, fault) ->
             // u32` and `kern_miri_atomic_cmpxchg_u32(ptr, expected, new, fault) ->
@@ -2082,7 +2089,10 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     mirch::kernel_copy(ecx, dst, src, len)?;
                     len
                 } else {
-                    let (done, page_fault) = mirch::kernel_copy_fallible(ecx, dst, src, len)?;
+                    ecx.set_fallible_act(true);
+                    let copied = mirch::kernel_copy_fallible(ecx, dst, src, len);
+                    ecx.set_fallible_act(false);
+                    let (done, page_fault) = copied?;
                     mirch::write_page_fault(ecx, fault, page_fault)?;
                     done
                 };
@@ -2099,7 +2109,10 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     mirch::kernel_fill(ecx, dst, value, len)?;
                     len
                 } else {
-                    let (done, page_fault) = mirch::kernel_fill_fallible(ecx, dst, value, len)?;
+                    ecx.set_fallible_act(true);
+                    let filled = mirch::kernel_fill_fallible(ecx, dst, value, len);
+                    ecx.set_fallible_act(false);
+                    let (done, page_fault) = filled?;
                     mirch::write_page_fault(ecx, fault, page_fault)?;
                     done
                 };
