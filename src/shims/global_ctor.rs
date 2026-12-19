@@ -53,8 +53,17 @@ impl<'tcx> GlobalCtorState<'tcx> {
                         // Read the standard `.init_array` section on platforms that use ELF, or WASM,
                         // which supports the same linker directive.
                         // FIXME: Add support for `.init_array.N` and `.ctors`?
-                        BinaryFormat::Elf | BinaryFormat::Wasm =>
-                            ecx.lookup_link_section(|section| section == ".init_array")?,
+                        BinaryFormat::Elf | BinaryFormat::Wasm => {
+                            // A kernel has no runtime that would run them. One whose machine
+                            // lays `.init_array` out as a `[[link_section]]` walks the section
+                            // itself; running them here too would run them twice.
+                            if ecx.machine.kmiri_toml.as_ref().is_some_and(|toml| {
+                                toml.link_sections().iter().any(|s| s.name == ".init_array")
+                            }) {
+                                break 'new_state Done;
+                            }
+                            ecx.lookup_link_section(|section| section == ".init_array")?
+                        }
 
                         // Other platforms have no global ctor support.
                         _ => break 'new_state Done,
