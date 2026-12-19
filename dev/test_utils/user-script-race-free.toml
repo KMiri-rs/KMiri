@@ -1,0 +1,6 @@
+page_table = false
+total_mem_size = 0x08000000
+
+# The two programs of the user-script-race-free test.
+[user]
+program = ["user-script-race-a.steps.toml", "user-script-race-b.steps.toml"]

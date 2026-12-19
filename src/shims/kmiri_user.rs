@@ -148,8 +148,21 @@
 //! A user access goes through the current page table with the permissions of
 //! user mode (`PageTable::user_walk`); without them the step is a page fault
 //! for the kernel to handle. Without a page table, the port layer decides
-//! (event 3). The memory must be untyped pages, as the frames
-//! of a user address space are. The steps of a program, and those of a child,
+//! (event 3). The memory is untyped pages, as the frames of a user address
+//! space are, or an object of the kernel that the program has mapped.
+//!
+//! # Data races
+//!
+//! The program runs as the task that calls for its step, in user mode: its
+//! accesses are that thread's, after what the task did in the kernel before.
+//! To the data race detector an access of the program to an object of the
+//! kernel is what a relaxed atomic access of each byte would be
+//! (`GlobalState::set_user_act`): a non-atomic access of the kernel on
+//! another CPU that is not synchronized with it is a data race, an atomic one
+//! is not (the kernel loads with an atomic load what a program may write at
+//! any time), whatever the sizes of the two. Two programs race with each
+//! other as they like: that is theirs. Untyped pages are no objects of Rust,
+//! and the detector does not see them. The steps of a program, and those of a child,
 //! must end with its exit: running past their end is an error.
 
 use std::collections::BTreeMap;
@@ -852,15 +865,26 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             for (off, at, n) in chunks {
                 if write {
                     match at {
-                        UserBytes::Allocation(ptr) =>
-                            this.write_bytes_ptr(ptr, data[off..off + n].iter().copied())?,
+                        UserBytes::Allocation(ptr) => {
+                            this.set_user_act(true);
+                            let written =
+                                this.write_bytes_ptr(ptr, data[off..off + n].iter().copied());
+                            this.set_user_act(false);
+                            written?
+                        }
                         UserBytes::Physical(paddr) =>
                             mirch::physical_write_bytes(paddr, &data[off..off + n], this)?,
                     }
                 } else {
                     let got = match at {
-                        UserBytes::Allocation(ptr) =>
-                            this.read_bytes_ptr_strip_provenance(ptr, Size::from_bytes(n))?.to_vec(),
+                        UserBytes::Allocation(ptr) => {
+                            this.set_user_act(true);
+                            let read = this
+                                .read_bytes_ptr_strip_provenance(ptr, Size::from_bytes(n))
+                                .map(|bytes| bytes.to_vec());
+                            this.set_user_act(false);
+                            read?
+                        }
                         // SAFETY: `untyped_paddr` checked that the bytes lie in
                         // the simulated physical memory.
                         UserBytes::Physical(paddr) =>

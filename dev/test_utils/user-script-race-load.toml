@@ -1,0 +1,12 @@
+page_table = false
+total_mem_size = 0x08000000
+
+# The program of the user-script-race-kernel-write test: it reads the word of
+# the kernel at `$start`.
+[[user.step]]
+load = "$start"
+size = 4
+name = "word"
+
+[[user.step]]
+nr = 1
