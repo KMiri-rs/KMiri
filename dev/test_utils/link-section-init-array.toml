@@ -1,0 +1,7 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[[link_section]]
+name = ".init_array"
+start = "__sinit_array"
+end = "__einit_array"
