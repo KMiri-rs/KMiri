@@ -3,8 +3,11 @@
 //! `[pci]` with the default of one bus (`buses = 1`): the memory-mapped
 //! configuration space is the 1 MiB of bus 0 and the MCFG table describes
 //! buses 0 to 0. Bus 0 shows the same devices as with QEMU's 256 buses
-//! (`pci-config-ecam.rs`); past the window the bus floats, so bus 1 reads as
-//! all ones and its writes are dropped.
+//! (`pci-config-ecam.rs`). Past the window the machine has nothing: where bus 1
+//! would be, a load reads 0 and a store is dropped, as at any address outside
+//! RAM that is no device's. (QEMU's q35 has all 256 buses, and an absent
+//! function of any of them reads all ones; a kernel that follows the MCFG
+//! table does not look past bus 0 here.)
 
 #[path = "../../../dev/test_utils/pci_util.rs"]
 mod utils;
@@ -27,10 +30,10 @@ fn main() {
         assert_eq!(port_read(1, 0, 4), 0x1044_1af4);
         let read = |address: usize| kern_miri_mmio_read(at(LINEAR + address), 4);
         assert_eq!(read(ecam_address(0, 31, 7, 0xffc)), 0xffff_ffff, "last function of bus 0");
-        assert_eq!(read(ecam_address(1, 1, 0, 0)), 0xffff_ffff, "bus 1");
+        assert_eq!(read(ecam_address(1, 1, 0, 0)), 0, "bus 1");
         let command = ecam_read(1, 4, 2);
         kern_miri_mmio_write(at(LINEAR + ecam_address(1, 1, 0, 4)), 4, 0x6);
-        assert_eq!(read(ecam_address(1, 1, 0, 4)), 0xffff_ffff, "bus 1 after a write");
+        assert_eq!(read(ecam_address(1, 1, 0, 4)), 0, "bus 1 after a write");
         assert_eq!(ecam_read(1, 4, 2), command, "the device on bus 0 is untouched");
 
         // The MCFG table: segment 0, buses 0 to 0.

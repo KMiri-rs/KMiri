@@ -11,7 +11,7 @@
 //!   never exposed, and a pointer to it taken before still reads it.
 //! - A request past the end of the disk fails with an I/O error and writes
 //!   no data.
-//! - Away from the device's registers, the MMIO bus still floats.
+//! - Away from the device's registers nothing is there: a load reads 0.
 //! - After a reset, a driver that does not accept `VIRTIO_F_VERSION_1` is
 //!   taken, as QEMU takes it; one that accepts a feature the device does not
 //!   offer is refused: `FEATURES_OK` does not stick.
@@ -52,7 +52,7 @@ fn main() {
         assert_eq!(request(T_IN, 8, data), 1, "VIRTIO_BLK_S_IOERR");
         assert_eq!(phys::<u8>(data).read_volatile(), 0x5a, "no data written");
 
-        assert_eq!(kern_miri_mmio_read(at(LINEAR + DEVICE + 0x200), 4), 0xffff_ffff);
+        assert_eq!(kern_miri_mmio_read(at(LINEAR + DEVICE + 0x200), 4), 0);
 
         reg_write(0x070, 0);
         reg_write(0x070, 1 | 2);

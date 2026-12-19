@@ -18,8 +18,8 @@
 //!
 //! An access that overlaps a device's window goes to that device, which
 //! reports one that is not exactly one of its registers. An access outside
-//! every window is not a device access: the caller handles it as memory, or
-//! as the floating bus outside RAM.
+//! every window is not a device access: the caller handles it as memory, or,
+//! outside RAM, as an address where the machine has nothing.
 //!
 //! A device is taken out of the machine while it acts, so that it can use the
 //! interpreter: access memory (DMA, `dma.rs`), read the time, wake a CPU.
@@ -549,10 +549,12 @@ pub fn volatile_on_device<'tcx>(
 
 /// Performs the volatile load or store `instance` if its address maps outside
 /// RAM, on x86-64, and returns whether it did. `volatile_on_device` comes
-/// first, so no device is there. Nothing else is modelled outside RAM, so the
-/// bus floats, as for ports: a load reads all ones and a store is dropped, and
-/// drivers take their own "device absent" paths. On other architectures such
-/// an access is an access fault; it is left to be reported.
+/// first, so no device is there, and nothing else is modelled outside RAM: a
+/// load reads 0 and a store is dropped, as on QEMU's PC at an address that is
+/// neither RAM nor a device's (`dev/qemu-reference/unassigned`; a port that
+/// nothing decodes reads all ones), and drivers take their own "device
+/// absent" paths. On other architectures such an access is an access fault;
+/// it is left to be reported.
 pub fn volatile_outside_ram<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
     instance: ty::Instance<'tcx>,
@@ -575,7 +577,7 @@ pub fn volatile_outside_ram<'tcx>(
     if load {
         let dest = this.force_allocation(dest)?;
         let size = dest.layout.size.bytes_usize();
-        this.write_bytes_ptr(dest.ptr(), std::iter::repeat_n(0xff, size))?;
+        this.write_bytes_ptr(dest.ptr(), std::iter::repeat_n(0, size))?;
     }
     interp_ok(true)
 }

@@ -13,7 +13,8 @@
 //!   the low register reads 0xffffc00c (the address bits above 14, and the
 //!   64-bit prefetchable flags) and the high one 0xffffffff.
 //! - The BAR is in the address space while the memory space bit of the command
-//!   register is set and its address is not 0. Elsewhere the bus floats.
+//!   register is set and its address is not 0. Otherwise nothing is at its
+//!   address, where a load reads 0.
 //! - Moving the BAR moves the registers with it.
 
 #[path = "../../../dev/test_utils/pci_util.rs"]
@@ -55,20 +56,20 @@ fn main() {
         let common = |bar: usize| kern_miri_mmio_read(at(LINEAR + bar + 0x12), 2);
         assert_eq!(common(0xfe00_0000), 1);
         assert_eq!(common(0xfe00_4000), 1);
-        // Memory space off: the bus floats.
+        // Memory space off: nothing is there.
         ecam_write(1, 4, 2, 0);
-        assert_eq!(common(0xfe00_0000), 0xffff);
+        assert_eq!(common(0xfe00_0000), 0);
         assert_eq!(common(0xfe00_4000), 1);
         ecam_write(1, 4, 2, 2);
         assert_eq!(common(0xfe00_0000), 1);
         // Moved.
         ecam_write(1, BAR4, 4, 0xfe10_0000);
         assert_eq!(ecam_read(1, BAR4, 4), 0xfe10_000c);
-        assert_eq!(common(0xfe00_0000), 0xffff);
+        assert_eq!(common(0xfe00_0000), 0);
         assert_eq!(common(0xfe10_0000), 1);
         // Moved above 4 GiB.
         ecam_write(1, BAR5, 4, 1);
-        assert_eq!(common(0xfe10_0000), 0xffff);
+        assert_eq!(common(0xfe10_0000), 0);
         assert_eq!(bar_read(0x1_fe10_0000, 0x12, 2), 1);
     }
 }

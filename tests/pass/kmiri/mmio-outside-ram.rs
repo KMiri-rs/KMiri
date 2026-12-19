@@ -5,9 +5,9 @@
 //! `IoMem`).
 //!
 //! An address that maps to RAM is accessed like any other memory. One that
-//! maps outside RAM (RAM is 128 MiB here) has no device behind it, so the bus
-//! floats: a read returns all ones for the access width and a write is
-//! dropped, which is what drivers see natively when no device is present.
+//! maps outside RAM (RAM is 128 MiB here) has no device behind it: a read
+//! returns 0 and a write is dropped, which is what drivers see on QEMU's PC
+//! when no device is present (`qemu-ref-unassigned.rs`).
 
 use std::ptr;
 
@@ -29,13 +29,13 @@ fn main() {
         prepare_paging();
 
         let dev = ptr::with_exposed_provenance_mut::<u8>(LINEAR + DEVICE);
-        assert_eq!(kern_miri_mmio_read(dev, 1), 0xff);
-        assert_eq!(kern_miri_mmio_read(dev, 2), 0xffff);
-        assert_eq!(kern_miri_mmio_read(dev, 4), 0xffff_ffff);
-        assert_eq!(kern_miri_mmio_read(dev, 8), u64::MAX);
-        // Writes are dropped: reading back still sees the floating bus.
+        assert_eq!(kern_miri_mmio_read(dev, 1), 0);
+        assert_eq!(kern_miri_mmio_read(dev, 2), 0);
+        assert_eq!(kern_miri_mmio_read(dev, 4), 0);
+        assert_eq!(kern_miri_mmio_read(dev, 8), 0);
+        // Writes are dropped.
         kern_miri_mmio_write(dev, 4, 0x1234_5678);
-        assert_eq!(kern_miri_mmio_read(dev, 4), 0xffff_ffff);
+        assert_eq!(kern_miri_mmio_read(dev, 4), 0);
 
         // RAM is ordinary memory.
         let mut ram: u32 = 0;
