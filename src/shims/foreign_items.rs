@@ -1967,9 +1967,9 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // KMiri models RAM, and the devices that its config names. An address
             // that maps to RAM is accessed like any other memory, with all checks.
             // One in a device's register window is handled by the device. Nothing
-            // else is modelled outside RAM, so that bus floats, as for ports: a read
-            // returns all ones and a write is dropped, and drivers take their own
-            // "device absent" paths.
+            // else is modelled outside RAM: a read returns 0 and a write is dropped,
+            // as on QEMU's PC at an address that is neither RAM nor a device's, and
+            // drivers take their own "device absent" paths.
             "kern_miri_mmio_read" | "kern_miri_mmio_write" => {
                 let is_read = link_name.as_str() == "kern_miri_mmio_read";
                 let (ptr, size, value) = if is_read {
@@ -2004,7 +2004,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         let read = if let Some(read) = device {
                             read.into()
                         } else if outside.is_some() {
-                            u128::MAX >> (128 - 8 * size)
+                            0
                         } else {
                             let place = ecx.ptr_to_mplace(ptr, layout);
                             ecx.read_scalar(&place)?.to_uint(layout.size)?

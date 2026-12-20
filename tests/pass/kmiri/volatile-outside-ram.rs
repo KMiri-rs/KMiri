@@ -1,11 +1,11 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
 //! A volatile load or store at an address that maps outside RAM (RAM is
-//! 128 MiB here) and has no device behind it: the bus floats. A load reads all
-//! ones for the width of the access and a store is dropped, which is what a
-//! driver sees natively when no device is present. This is what
-//! `kern_miri_mmio_read` and `kern_miri_mmio_write` do (`mmio-floating-bus.rs`);
-//! a kernel's `IoMem` can use the volatile accesses it uses natively.
+//! 128 MiB here) and has no device behind it: a load reads 0 and a store is
+//! dropped, which is what a driver sees on QEMU's PC when no device is present
+//! (`qemu-ref-unassigned.rs`). This is what `kern_miri_mmio_read` and
+//! `kern_miri_mmio_write` do (`mmio-outside-ram.rs`); a kernel's `IoMem` can
+//! use the volatile accesses it uses natively.
 //!
 //! An address that maps to RAM is accessed like any other memory.
 
@@ -24,16 +24,16 @@ fn main() {
         prepare_paging();
 
         let dev = ptr::with_exposed_provenance_mut::<u8>(LINEAR + DEVICE);
-        assert_eq!(dev.read_volatile(), 0xff);
-        assert_eq!(dev.cast::<u16>().read_volatile(), 0xffff);
-        assert_eq!(dev.cast::<u32>().read_volatile(), 0xffff_ffff);
-        assert_eq!(dev.cast::<u64>().read_volatile(), u64::MAX);
+        assert_eq!(dev.read_volatile(), 0);
+        assert_eq!(dev.cast::<u16>().read_volatile(), 0);
+        assert_eq!(dev.cast::<u32>().read_volatile(), 0);
+        assert_eq!(dev.cast::<u64>().read_volatile(), 0);
         // A type that is not an integer, at an address computed as an integer.
         let mac = ptr::with_exposed_provenance::<[u8; 6]>(LINEAR + DEVICE + 1);
-        assert_eq!(mac.read_volatile(), [0xff; 6]);
-        // Stores are dropped: reading back still sees the floating bus.
+        assert_eq!(mac.read_volatile(), [0; 6]);
+        // Stores are dropped.
         dev.cast::<u32>().write_volatile(0x1234_5678);
-        assert_eq!(dev.cast::<u32>().read_volatile(), 0xffff_ffff);
+        assert_eq!(dev.cast::<u32>().read_volatile(), 0);
 
         // RAM is ordinary memory.
         let mut ram: u32 = 0;

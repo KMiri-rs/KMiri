@@ -25,6 +25,7 @@ fails on any line where KMiri's model answers differently from QEMU.
   `i8042`, `ioapic`, `lapic`, `hpet`, `pci-virtio-rng` (the PCI host bridge
   and configuration space, the virtio PCI transport and MSI-X, seen through
   an entropy device; `NAME/qemu-args` adds the device to QEMU's machine),
+  `unassigned` (addresses and a port where the PC has nothing),
   `riscv-plic`, `riscv-clint`, `riscv-virtio-mmio`, `riscv-pflash`, what a
   driver finds of a virtio device before it sets it up (`pci-virtio-net`,
   `pci-virtio-console`, `pci-virtio-blk`, `riscv-virtio-gpu`), and the
@@ -84,6 +85,7 @@ Differences between the models and QEMU that these tests showed, all fixed:
 | PLIC | a source is pending from the moment its device asserts its line until it is claimed, also if the line falls before that, and it can become pending again while it is claimed; the model had it pending while the line was high and the source not claimed. The enable bit of source 0 can be written |
 | CLINT | `mtimecmp` is 0 as the machine starts, so the timer interrupt is pending until the program moves `mtimecmp`; the model started without a timer interrupt |
 | RISC-V interrupts | of several pending interrupts the software interrupt is taken first, then the timer, then the external one; the model took the external one first |
+| memory outside RAM (PC) | a load at an address that is neither RAM nor a device's reads 0; the model read all ones, as it does at a port that nothing decodes (where QEMU reads all ones too) |
 
 No difference was found in the I/O APIC, in the HPET's registers, in the
 interrupt counts of the PIT's other modes, the local APIC timer and the HPET,

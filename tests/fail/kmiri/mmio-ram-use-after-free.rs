@@ -1,4 +1,4 @@
-//! The floating MMIO bus is only for addresses outside RAM. An MMIO access to
+//! Only an address outside RAM reads 0 where there is no device. An MMIO access to
 //! RAM is checked like any other access, so one through a dangling pointer is
 //! still reported.
 

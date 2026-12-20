@@ -671,6 +671,21 @@ def riscv_pflash():
         ("rd32", "erased-without-confirm", f + 8), ("rd32", "erased-without-confirm.16", f + 0x10),
     ]
 
+def unassigned():
+    steps = []
+    for name, addr in (("above-ram", 0x1000_0000), ("below-pci-hole", 0x8000_0000),
+                       ("pci-hole", 0xc000_0000), ("chipset", 0xfed2_0000)):
+        steps += [
+            ("rd32", name, addr), ("rd16", f"{name}.16", addr), ("rd8", f"{name}.8", addr),
+            ("wr32", addr, 0x12345678), ("rd32", f"{name}.after-wr32", addr),
+            ("wr8", addr + 1, 0x9a), ("rd32", f"{name}.after-wr8", addr),
+        ]
+    return steps + [
+        ("#", "A port that nothing decodes."),
+        ("inb", "port", 0x1234), ("inl", "port.32", 0x1234),
+        ("outb", 0x1234, 0x12), ("inb", "port.after-outb", 0x1234),
+    ]
+
 DEVICES = {
     "uart16550": (
         "The 16550 UART at COM1 (ports 0x3f8 to 0x3ff): its registers as a driver finds\n"
@@ -760,6 +775,11 @@ DEVICES = {
         "an image): erase, program with accesses of 4, 2 and 1 bytes, the status\n"
         "register, and the ways back to the array.",
         "qemu-ref-riscv-pflash.toml", riscv_pflash, RV_QEMU_ARGS),
+    "unassigned": (
+        "Physical addresses of the PC that are neither RAM (the guest has 64 MiB, the\n"
+        "test 128 MiB) nor a device's: what a load reads there and what is left of a\n"
+        "store. And a port that nothing decodes.",
+        "physical-copy.toml", unassigned),
 }
 
 def c_guest(name, doc, steps):
