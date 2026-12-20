@@ -1025,32 +1025,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let ret = ecx.semihosting_call(op, param)?;
                 ecx.write_scalar(Scalar::from_target_usize(ret, ecx), dest)?;
             }
-            "kern_miri_record_time" => {
-                use std::time::{SystemTime, UNIX_EPOCH};
-                let [test_id] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let _test_id = ecx.read_target_usize(test_id)?;
-                let now = SystemTime::now();
-                let since_epoch = now.duration_since(UNIX_EPOCH).unwrap();
-                ecx.machine.record.push(since_epoch);
-            }
             // OS thread operations
-            "kern_miri_get_cpu_local_base" => {
-                let current_cpu = ecx.machine.threads.active_cpu;
-                ecx.write_scalar(
-                    Scalar::from_target_usize(
-                        ecx.machine.threads.cpu_local_base[current_cpu] as u64,
-                        ecx,
-                    ),
-                    dest,
-                )?;
-            }
-            "kern_miri_set_cpu_local_base" => {
-                let [cpu_base] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let cpu_base = ecx.read_target_usize(cpu_base)?;
-                let current_cpu = ecx.machine.threads.active_cpu;
-                ecx.machine.threads.cpu_local_base[current_cpu] = cpu_base as usize;
-            }
             "kern_miri_irq_is_enabled" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 if !ecx.machine.irq_config.enabled() {
@@ -1289,13 +1264,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
             }
-            // The size of the machine's RAM, which starts at physical address 0: what a
-            // firmware memory map reports to the kernel.
-            "kern_miri_ram_size" => {
-                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let size = mirch::total_mem_size();
-                ecx.write_scalar(Scalar::from_target_usize(size.try_into().unwrap(), ecx), dest)?;
-            }
             // Firmware memory map query primitives: returns the machine's RAM and
             // reserved entries; omitted ranges below `total_mem_size` are non-RAM holes.
             "kern_miri_memory_map_len" => {
@@ -1348,17 +1316,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_scalar(Scalar::from_target_usize(size, ecx), &place)?;
                 ecx.write_scalar(Scalar::from_target_usize(base, ecx), dest)?;
             }
-            // Whether the KMiri config has a user program (`shims/kmiri_user.rs`).
-            "kern_miri_user_script" => {
-                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let has = ecx
-                    .machine
-                    .kmiri_toml
-                    .as_ref()
-                    .and_then(|toml| toml.user())
-                    .is_some_and(|user| !user.programs.is_empty());
-                ecx.write_scalar(Scalar::from_bool(has), dest)?;
-            }
             // What the user program does next (`shims/kmiri_user.rs`).
             "kern_miri_user_step" => {
                 let [ctx, pc, prev_ret, out] =
@@ -1403,21 +1360,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let rsdp = ecx.acpi_rsdp()?;
                 ecx.write_scalar(Scalar::from_target_usize(rsdp, ecx), dest)?;
-            }
-            // `cpuid` on the current CPU (`mirch/cpuid.rs`): writes EAX, EBX,
-            // ECX and EDX to `regs`.
-            "kern_miri_cpuid" => {
-                let [leaf, subleaf, regs] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let leaf = ecx.read_scalar(leaf)?.to_u32()?;
-                let subleaf = ecx.read_scalar(subleaf)?.to_u32()?;
-                let regs = ecx.read_pointer(regs)?;
-                let values = ecx.kmiri_cpuid_values(leaf, subleaf);
-                for (i, value) in values.into_iter().enumerate() {
-                    let reg = regs.wrapping_offset(Size::from_bytes(4 * i as u64), ecx);
-                    let reg = ecx.ptr_to_mplace(reg, ecx.machine.layouts.u32);
-                    ecx.write_scalar(Scalar::from_u32(value), &reg)?;
-                }
             }
             "kern_miri_cpu_reg_read" | "kern_miri_cpu_reg_write" => {
                 // A register of the current CPU (`mirch/cpu_regs.rs`).
@@ -1464,14 +1406,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         ecx.machine.cpu_regs.borrow_mut().insert((cpu, kind, index), value);
                     }
                 }
-            }
-            "kern_miri_cpu_count" => {
-                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let num_cpus = ecx.machine.threads.num_cpus();
-                ecx.write_scalar(
-                    Scalar::from_target_usize(num_cpus.try_into().unwrap(), ecx),
-                    dest,
-                )?;
             }
             "kern_miri_current_cpu" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
@@ -1617,7 +1551,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_scalar(Scalar::from_target_usize(id.to_u32().into(), ecx), dest)?;
             }
             // `kern_miri_context_switch`, earlier `miri_switch_to`.
-            "kern_miri_context_switch" | "miri_switch_to" | "miri_switch_to_after_return" => {
+            "kern_miri_context_switch" | "miri_switch_to" => {
                 // The argument is the thread id read from the next task's saved
                 // context. Natively, a context that does not hold a valid resume
                 // point crashes the CPU; here it stops the program.
@@ -1639,26 +1573,10 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         "the program aborted execution due to wrong switch".to_owned()
                     ))
                 };
-                if link_name.as_str() != "miri_switch_to_after_return" {
-                    if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
-                        data_race.hand_over_cpu(&ecx.machine.threads, thread_id);
-                    }
-                    ecx.machine.threads.switch_to(thread_id);
-                } else {
-                    // An exiting kernel task must finish its entry and TLS destructors
-                    // before switching away, so its stack is reclaimed normally.
-                    let mut on_stack_empty = ecx.active_thread_mut().on_stack_empty.take().unwrap();
-                    ecx.active_thread_mut().on_stack_empty = Some(Box::new(move |this| {
-                        let result = on_stack_empty(this)?;
-                        if result.is_ready() {
-                            if let Some(data_race) = this.machine.data_race.as_vclocks_ref() {
-                                data_race.hand_over_cpu(&this.machine.threads, thread_id);
-                            }
-                            this.machine.threads.switch_to(thread_id);
-                        }
-                        interp_ok(result)
-                    }));
+                if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
+                    data_race.hand_over_cpu(&ecx.machine.threads, thread_id);
                 }
+                ecx.machine.threads.switch_to(thread_id);
             }
             // OS memory
             "kern_miri_alloc_pages" => {
@@ -1805,8 +1723,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 mirch::tlb_flush_all(global);
             }
             // `kern_miri_link_section_copy(name, name_len, dst)`: copies the link
-            // section `name` to `dst` (`copy_cpu_local_section`). The earlier form
-            // is `kern_miri_copy_cpu_local_section(dst)`, for `.cpu_local`.
+            // section `name` to `dst` (`copy_cpu_local_section`).
             "kern_miri_link_section_copy" => {
                 let [name, name_len, dst] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
@@ -1821,42 +1738,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
                 ecx.copy_cpu_local_section(dst)?;
-            }
-            "kern_miri_copy_cpu_local_section" => {
-                let [dst] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let dst = ecx.read_target_usize(dst)? as usize;
-                ecx.copy_cpu_local_section(dst)?;
-            }
-            "kern_miri_get_cpu_local_va" => {
-                let [cpu_local_va] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let vaddr = ecx.read_target_usize(cpu_local_va)? as usize;
-                ecx.write_scalar(Scalar::from_target_usize(vaddr as u64, ecx), dest)?;
-                // let cpu = this.machine.threads.active_cpu;
-                // if cpu == 0 {
-                //     this.write_scalar(
-                //         Scalar::from_target_usize(vaddr as u64, this),
-                //         dest,
-                //     )?;
-                // } else {
-                //     let actual_vaddr = *this.machine.cpu_alloc.borrow().get(&(cpu, vaddr)).unwrap_or_else(|| {
-                //         println!("something wrong: {:x}", vaddr);
-                //         println!("{:?}", this.machine.cpu_alloc);
-                //         panic!();
-                //     });
-                //     this.write_scalar(
-                //         Scalar::from_target_usize(actual_vaddr as u64, this),
-                //         dest,
-                //     )?;
-                //     // else {
-                //     //     let alloc_id = this.alloc_id_from_addr()
-                //     //     let mut global_state = this.machine.alloc_addresses.borrow_mut();
-                //     //     let old_allocation = {
-                //     //         let alloc_id = global_state.base_ad
-                //     //     };
-                //     //     let allocation = Allocation::uninit()
-                //     // }
-                // }
             }
             // x86 port I/O. No device is modelled behind any port, so the bus
             // floats, as on a PC where nothing decodes the port: a read returns
@@ -1892,62 +1773,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     throw_unsup_format!("`{link_name}`: unsupported access size {size}");
                 }
                 mirch::device_port_access(ecx, port, size, Some(value))?;
-            }
-            // MMIO: one load or store of `size` bytes at a kernel virtual address.
-            // Natively a single `mov` goes to whatever decodes the physical address.
-            // KMiri models RAM, and the devices that its config names. An address
-            // that maps to RAM is accessed like any other memory, with all checks.
-            // One in a device's register window is handled by the device. Nothing
-            // else is modelled outside RAM: a read returns 0 and a write is dropped,
-            // as on QEMU's PC at an address that is neither RAM nor a device's, and
-            // drivers take their own "device absent" paths.
-            "kern_miri_mmio_read" | "kern_miri_mmio_write" => {
-                let is_read = link_name.as_str() == "kern_miri_mmio_read";
-                let (ptr, size, value) = if is_read {
-                    let [ptr, size] =
-                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                    (ptr, size, None)
-                } else {
-                    let [ptr, size, value] =
-                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                    (ptr, size, Some(value))
-                };
-                let ptr = ecx.read_pointer(ptr)?;
-                let size = ecx.read_target_usize(size)?;
-                if !matches!(size, 1 | 2 | 4 | 8) {
-                    throw_unsup_format!("`{link_name}`: unsupported access size {size}");
-                }
-                let layout = ecx.machine.layouts.uint(Size::from_bytes(size)).unwrap();
-                let value = match value {
-                    None => None,
-                    Some(value) => Some(ecx.read_scalar(value)?.to_u64()?),
-                };
-                let outside = mirch::outside_ram_paddr(ptr.addr().bytes() as usize);
-                let device = match outside {
-                    Some(paddr) => {
-                        let access = mirch::DeviceAccess { paddr: paddr as u64, size, ty: None };
-                        mirch::device_access(ecx, &access, value)?
-                    }
-                    None => None,
-                };
-                match value {
-                    None => {
-                        let read = if let Some(read) = device {
-                            read.into()
-                        } else if outside.is_some() {
-                            0
-                        } else {
-                            let place = ecx.ptr_to_mplace(ptr, layout);
-                            ecx.read_scalar(&place)?.to_uint(layout.size)?
-                        };
-                        ecx.write_scalar(Scalar::from_u64(read as u64), dest)?;
-                    }
-                    Some(value) =>
-                        if outside.is_none() {
-                            let place = ecx.ptr_to_mplace(ptr, layout);
-                            ecx.write_scalar(Scalar::from_uint(value, layout.size), &place)?;
-                        },
-                }
             }
             // Atomic access to a kernel address that may name raw physical memory
             // (the kernel's fallible atomics, e.g. on a futex word in a frame).

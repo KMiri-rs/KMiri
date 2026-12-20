@@ -17,7 +17,6 @@ mod utils;
 use utils::*;
 
 unsafe extern "Rust" {
-    fn kern_miri_user_script() -> bool;
     fn kern_miri_user_step(
         ctx: usize,
         pc: *mut usize,
@@ -35,8 +34,6 @@ const M: usize = 0x200_0000;
 const LEN: usize = 0x1000;
 
 fn main() {
-    assert!(unsafe { kern_miri_user_script() });
-
     // The start registers: flash, memory, its size, the break.
     let mut ret = 0x8010_0000;
     let mut more = [M, LEN, M + LEN];

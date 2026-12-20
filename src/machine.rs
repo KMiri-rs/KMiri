@@ -621,7 +621,7 @@ pub struct MiriMachine<'tcx> {
     pub cpu_local_alloc_set: RefCell<FxHashSet<AllocId>>,
 
     /// The copies of the CPU-local section that the program made with
-    /// `kern_miri_copy_cpu_local_section`.
+    /// `kern_miri_link_section_copy`.
     pub cpu_local_copies: RefCell<Vec<crate::alloc_addresses::CpuLocalCopy>>,
 
     /// Environment variables.
@@ -860,9 +860,6 @@ pub struct MiriMachine<'tcx> {
 
     /// Whether Miri artificially introduces short reads/writes on file descriptors.
     pub short_fd_operations: bool,
-
-    /// A record of the time spent in each test (A workaround for evaluation).
-    pub(crate) record: Vec<std::time::Duration>,
 
     /// Optional interactive debugger handle.
     pub debugger: Option<crate::debugger::MiriDebuggerHandle<'tcx>>,
@@ -1595,7 +1592,6 @@ impl<'tcx> MiriMachine<'tcx> {
             stack_frames: Default::default(),
             ended_thread_local: Default::default(),
             pt_checker: None,
-            record: Vec::new(),
             debugger: None,
             debugger_output: RefCell::new(Vec::new()),
             exit_called: false,
@@ -2119,7 +2115,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         // KMiri: `core::arch::x86_64::__cpuid_count` is the `cpuid` instruction in inline asm.
-        // Answer it from KMiri's CPUID table, as `kern_miri_cpuid` does.
+        // Answer it from KMiri's CPUID table (`mirch/cpuid.rs`).
         if ecx.machine.kmiri_toml.is_some() && ecx.is_kmiri_cpuid_count(instance) {
             let args = MiriInterpCx::copy_fn_args(args);
             ecx.kmiri_cpuid_count(abi, &args, dest)?;

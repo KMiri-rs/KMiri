@@ -1,4 +1,4 @@
-//! The CPUID of KMiri's x86 CPUs (`kern_miri_cpuid`).
+//! The CPUID of KMiri's x86 CPUs.
 //!
 //! An x86 kernel learns from the `cpuid` instruction what its CPU is and
 //! which features it has. KMiri interprets the kernel rather than running it

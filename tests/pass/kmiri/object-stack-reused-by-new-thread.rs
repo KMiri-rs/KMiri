@@ -23,7 +23,6 @@ unsafe extern "Rust" {
         stack_size: usize,
     ) -> usize;
     fn kern_miri_context_switch(thread: usize);
-    fn miri_switch_to_after_return(thread: usize);
 }
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,6 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const STACK: usize = 0x10000;
 static OLD: AtomicUsize = AtomicUsize::new(0);
 static REAPER: AtomicUsize = AtomicUsize::new(0);
+static NEW: AtomicUsize = AtomicUsize::new(0);
 static STACK_PTR: AtomicUsize = AtomicUsize::new(0);
 static DONE: AtomicUsize = AtomicUsize::new(0);
 
@@ -53,9 +53,9 @@ fn reaper(_: usize) {
         kern_miri_object_died(stack);
         let stack = kern_miri_object_born(block(0), STACK, 16);
         let new = kern_miri_context_create(new_thread, 5, stack.addr() + STACK, STACK);
-        // Hands over once this entry returns, so only the old thread is left
-        // unfinished, and it has ended with its stack.
-        miri_switch_to_after_return(new);
+        // This entry returns, so only the old thread is left unfinished, and it
+        // has ended with its stack.
+        NEW.store(new, Ordering::SeqCst);
     }
 }
 
@@ -67,6 +67,7 @@ fn main() {
         OLD.store(old, Ordering::SeqCst);
         REAPER.store(kern_miri_context_create(reaper, 0, 0x6000000, 0x100000), Ordering::SeqCst);
         kern_miri_context_switch(old);
+        kern_miri_context_switch(NEW.load(Ordering::SeqCst));
     }
     assert_eq!(DONE.load(Ordering::SeqCst), 5);
 }

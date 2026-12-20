@@ -17,7 +17,6 @@ unsafe extern "Rust" {
         stack_size: usize,
     ) -> usize;
     fn kern_miri_context_switch(thread: usize);
-    fn miri_switch_to_after_return(thread: usize);
 }
 
 static A: AtomicUsize = AtomicUsize::new(0);
@@ -48,7 +47,6 @@ fn a(_: usize) {
     irq::raise(40);
     std::hint::black_box(());
     step(5);
-    unsafe { miri_switch_to_after_return(B.load(Ordering::SeqCst)) };
 }
 
 fn b(_: usize) {
@@ -67,6 +65,8 @@ fn main() {
         A.store(kern_miri_context_create(a, 0, 0x7000000, 0x100000), Ordering::SeqCst);
         B.store(kern_miri_context_create(b, 0, 0x7200000, 0x100000), Ordering::SeqCst);
         kern_miri_context_switch(A.load(Ordering::SeqCst));
+        // A returned; B is still where it switched to A.
+        kern_miri_context_switch(B.load(Ordering::SeqCst));
     }
     assert_eq!(STEP.load(Ordering::SeqCst), 7);
 }

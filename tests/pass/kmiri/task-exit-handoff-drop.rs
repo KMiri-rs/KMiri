@@ -13,7 +13,6 @@ unsafe extern "Rust" {
         stack_size: usize,
     ) -> usize;
     fn kern_miri_context_switch(thread: usize);
-    fn miri_switch_to_after_return(thread: usize);
 }
 
 struct Finish;
@@ -38,8 +37,6 @@ impl Drop for FinishTls {
 fn first(_: usize) {
     let _finish = Finish;
     TLS.with(|_| {});
-    // The successor must wait for both the entry's Drop and its TLS destructors.
-    unsafe { miri_switch_to_after_return(SECOND.load(Ordering::SeqCst)) };
     assert_eq!(PHASE.swap(1, Ordering::SeqCst), 0);
 }
 
@@ -55,6 +52,10 @@ fn main() {
         let first_id = kern_miri_context_create(first, 0, 0x7000000, 0x100000);
         SECOND.store(kern_miri_context_create(second, 0, 0x7200000, 0x100000), Ordering::SeqCst);
         kern_miri_context_switch(first_id);
+        // The bootstrap context runs again only after the entry's Drop and its
+        // TLS destructors.
+        assert_eq!(PHASE.load(Ordering::SeqCst), 3);
+        kern_miri_context_switch(SECOND.load(Ordering::SeqCst));
     }
     assert_eq!(PHASE.load(Ordering::SeqCst), 4);
 }

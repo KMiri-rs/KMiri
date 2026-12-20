@@ -1,13 +1,9 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
-//! KMiri models the CPU-local base register and the `.cpu_local` section the way
-//! hardware and the linker do, so that a kernel's own boot code sets the base.
-//!
-//! - The base register starts at its reset value 0. Before this was modeled, KMiri
-//!   preset it to the section start, which hid accesses made before the kernel
-//!   set it (Asterinas #1069).
-//! - `__cpu_local_start` / `__cpu_local_end` bound the section that holds the
-//!   `.cpu_local` statics, as the linker script provides them on hardware.
+//! KMiri models the `.cpu_local` section the way the linker does, so that a
+//! kernel's own boot code sets its CPU-local base register to it:
+//! `__cpu_local_start` / `__cpu_local_end` bound the section that holds the
+//! `.cpu_local` statics, as the linker script provides them on hardware.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -15,11 +11,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static FIRST: AtomicU32 = AtomicU32::new(1);
 #[unsafe(link_section = ".cpu_local")]
 static SECOND: AtomicU32 = AtomicU32::new(2);
-
-unsafe extern "Rust" {
-    fn kern_miri_get_cpu_local_base() -> usize;
-    fn kern_miri_set_cpu_local_base(base_vaddr: usize);
-}
 
 unsafe extern "C" {
     fn __cpu_local_start();
@@ -36,14 +27,8 @@ fn main() {
         assert!(start <= addr && addr + size_of::<AtomicU32>() <= end);
     }
 
-    unsafe {
-        assert_eq!(kern_miri_get_cpu_local_base(), 0);
-        kern_miri_set_cpu_local_base(start);
-        assert_eq!(kern_miri_get_cpu_local_base(), start);
-    }
-
-    // Base + offset reaches the variable once the base is set.
+    // Base + offset reaches the variable.
     let offset = &SECOND as *const AtomicU32 as usize - start;
-    let local = unsafe { &*((kern_miri_get_cpu_local_base() + offset) as *const AtomicU32) };
+    let local = unsafe { &*((start + offset) as *const AtomicU32) };
     assert_eq!(local.load(Ordering::Relaxed), 2);
 }
