@@ -1896,13 +1896,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
             // Fallback to shims in submodules.
             _ => {
-                if let res = shims::kmiri_passthrough::EvalContextExt::emulate_bitmap_passthrough(
-                    ecx, link_name, abi, args, dest,
-                )? && !matches!(res, EmulateItemResult::NotSupported)
-                {
-                    return interp_ok(res);
-                }
-
                 // Math shims
                 if let res = shims::math::EvalContextExt::emulate_foreign_item_inner(
                     ecx, link_name, abi, args, dest,
