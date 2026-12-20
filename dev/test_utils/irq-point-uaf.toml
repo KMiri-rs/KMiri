@@ -9,3 +9,6 @@ enabled = true
 function = "read_slot"
 block = 0
 statement = 5
+
+# The timer is the local APIC's (`irq::start_timer`).
+[lapic]

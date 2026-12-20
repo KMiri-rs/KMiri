@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq-rand-timer.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq-rand-timer.toml -Zmiri-permissive-provenance
 //! A halted CPU still receives timer IRQs while another CPU is spinning.
 
 #[path = "../../../dev/test_utils/irq.rs"]
@@ -18,6 +18,11 @@ extern "Rust" fn handler(vector: u8) {
 }
 
 fn cpu1_entry(_: usize) {
+    // A CPU starts with interrupts off, and each CPU has the timer of its
+    // own local APIC.
+    irq::enable();
+    irq::start_timer(32);
+    CPU1_TIMER_RAN.store(false, Ordering::Release);
     while !CPU1_TIMER_RAN.load(Ordering::Acquire) {
         irq::halt();
     }
@@ -26,7 +31,7 @@ fn cpu1_entry(_: usize) {
 
 fn main() {
     irq::register_entry(handler);
-    irq::set_timer_vector(32);
+    irq::start_timer(32);
     smp::start(1, cpu1_entry, 0);
     while !DONE.load(Ordering::Acquire) {
         std::hint::spin_loop();

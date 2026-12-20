@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-resume.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-resume.toml -Zmiri-permissive-provenance
 // Interrupts at program points in the middle of a basic block: the interrupted
 // function goes on with the statement that was next, so each statement runs
 // exactly once. An `[[irq.inject]]` entry can raise any vector.
@@ -31,7 +31,9 @@ fn resume_probe(seed: u32) -> u32 {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
+    // The interrupt that `start_timer` waits for went to `entry` as well.
+    COUNT.store(0, Ordering::Relaxed);
     assert_eq!(resume_probe(0), 31);
     assert_eq!(COUNT.load(Ordering::Relaxed), 3);
     let vectors: Vec<u8> = VECTORS.iter().map(|v| v.load(Ordering::Relaxed)).collect();

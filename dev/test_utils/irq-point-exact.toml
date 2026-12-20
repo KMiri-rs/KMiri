@@ -11,3 +11,6 @@ enabled = true
 function = "outer"
 exact = true
 block = 1
+
+# The timer is the local APIC's (`irq::start_timer`).
+[lapic]

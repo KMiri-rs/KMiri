@@ -797,7 +797,6 @@ pub struct MiriMachine<'tcx> {
     pub(crate) smp_rng: StdRng,
     pub(crate) next_irq_event_id: u64,
     pub(crate) irq_entry: Option<Instance<'tcx>>,
-    pub(crate) timer_vector: Option<u8>,
     /// The time that went by while every CPU was halted, which the periodic
     /// tick of `[irq]` (`tick_interval_basic_blocks`) counts on top of
     /// `irq_count`, as a timer counts time whether or not a CPU executes.
@@ -1033,20 +1032,6 @@ impl<'tcx> MiriMachine<'tcx> {
         self.clock.set(time, self.basic_block_count);
     }
 
-    /// When the periodic tick of `[irq]` (`tick_interval_basic_blocks`) fires
-    /// next if every CPU stays halted until then, if it fires at all. The tick
-    /// excludes a CLINT, so the time is one tick per basic block and the tick
-    /// fires every `tick_interval_basic_blocks` ticks of it; while every CPU is
-    /// halted one count of the counter (`unit`) is one tick of time.
-    pub(crate) fn next_periodic_tick_time(&self) -> Option<u64> {
-        let interval = self.irq_config.tick_interval_basic_blocks();
-        if interval == 0 || self.irq_entry.is_none() || self.timer_vector.is_none() {
-            return None;
-        }
-        let since_last = self.irq_count().wrapping_add(self.periodic_tick_phase) % interval;
-        Some(self.time_now().saturating_add(interval - since_last))
-    }
-
     /// For an error in a DMA access (`mirch/dma.rs`): which device made the
     /// access, and what the code in the report is.
     pub(crate) fn device_acting_note(&self) -> Option<String> {
@@ -1205,8 +1190,6 @@ impl<'tcx> MiriMachine<'tcx> {
     /// which came by itself, they do nothing. Before that the kernel does not
     /// use the timer as its tick yet; it may be measuring the timer's rate
     /// with it, a long count that is not meant to expire.
-    /// For a kernel that registered a timer vector instead
-    /// (`kern_miri_set_timer_vector`), that vector is queued.
     pub(crate) fn maybe_queue_timer_irq(&mut self, cpu: usize) -> Option<(u64, u8, IrqSource)> {
         // A tick while a handler runs with interrupts off is dropped, not kept
         // pending until the handler returns. A handler that turns interrupts
@@ -1231,8 +1214,6 @@ impl<'tcx> MiriMachine<'tcx> {
         let vectors = self.irq_config.random_vectors();
         let (vector, source) = if !(periodic || fixed) && !vectors.is_empty() {
             (vectors[self.irq_rng.random_range(0..vectors.len())], IrqSource::Injected)
-        } else if let Some(vector) = self.timer_vector {
-            (vector, IrqSource::Timer)
         } else {
             if !self.irq_cpus[cpu].local_timer_ticked {
                 return None;
@@ -1538,7 +1519,6 @@ impl<'tcx> MiriMachine<'tcx> {
             smp_rng,
             next_irq_event_id: 0,
             irq_entry: None,
-            timer_vector: None,
             periodic_tick_phase: 0,
             monotonic_clock: MonotonicClock::new(config.isolated_op == IsolatedOp::Allow),
             semihosting_cmdline: config.args.join(" "),

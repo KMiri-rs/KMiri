@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
 //! `kern_miri_wait_for_interrupt(enable_irq)` stops the CPU until an interrupt
 //! is pending. With `true` it turns interrupts on first, in one step (x86
 //! `sti; hlt`), and the interrupt is taken. With `false` interrupts stay as
@@ -28,7 +28,7 @@ fn ticks() -> usize {
 
 fn main() {
     irq::register_entry(handler);
-    irq::set_timer_vector(32);
+    irq::start_timer(32);
 
     irq::disable();
     let before = ticks();

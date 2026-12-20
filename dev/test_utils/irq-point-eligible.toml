@@ -10,3 +10,6 @@ function = "eligible_probe"
 within = "main"
 block = 0
 occurrence = 2
+
+# The timer is the local APIC's (`irq::start_timer`).
+[lapic]

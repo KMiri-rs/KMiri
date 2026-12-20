@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-eligible.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-eligible.toml -Zmiri-permissive-provenance
 // An `[[irq.inject]]` entry counts only the times its point is reached with
 // interrupts enabled.
 
@@ -21,7 +21,7 @@ fn eligible_probe() {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
     irq::disable();
     eligible_probe(); // call 0: not counted
     irq::enable();

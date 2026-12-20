@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -20,7 +20,9 @@ extern "Rust" fn entry(vector: u8) {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(TIMER_VECTOR);
+    irq::start_timer(TIMER_VECTOR);
+    // The interrupt that `start_timer` waits for does not count.
+    TIMER_RUNS.store(0, Ordering::SeqCst);
     while TIMER_RUNS.load(Ordering::SeqCst) == 0 {
         std::hint::spin_loop();
     }

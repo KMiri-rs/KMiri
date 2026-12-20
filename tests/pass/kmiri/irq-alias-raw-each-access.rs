@@ -1,7 +1,7 @@
 // Fresh raw accesses do not keep a mutable-reference tag across an IRQ.
 // The loop has no IRQ API or yielding call, so timer injection remains asynchronous.
 // Expect no aliasing UB; this is not an atomicity or lost-update guarantee.
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -23,7 +23,7 @@ extern "Rust" fn entry(vector: u8) {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(TIMER_VECTOR);
+    irq::start_timer(TIMER_VECTOR);
     for _ in 0..1000 {
         unsafe {
             *core::ptr::addr_of_mut!(STATE) = *core::ptr::addr_of_mut!(STATE) + 1;

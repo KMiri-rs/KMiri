@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml -Zmiri-permissive-provenance
 //! A timer tick while a handler runs with interrupts off is dropped; once the
 //! handler turns interrupts on, ticks arrive in it as nested interrupts.
 
@@ -40,7 +40,7 @@ extern "Rust" fn handler(vector: u8) {
 
 fn main() {
     irq::register_entry(handler);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
     irq::raise(50);
     std::hint::black_box(());
 }

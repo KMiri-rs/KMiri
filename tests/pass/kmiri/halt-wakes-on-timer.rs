@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
 //! A single halted CPU wakes when the periodic timer fires.
 
 #[path = "../../../dev/test_utils/irq.rs"]
@@ -16,7 +16,7 @@ extern "Rust" fn handler(vector: u8) {
 
 fn main() {
     irq::register_entry(handler);
-    irq::set_timer_vector(32);
+    irq::start_timer(32);
     irq::halt();
     assert!(TIMER_RAN.load(Ordering::Acquire));
 }

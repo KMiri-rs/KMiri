@@ -1,7 +1,7 @@
 // An asynchronous IRQ invalidates the task's long-lived mutable reference.
 // The loop uses no IRQ API or yielding call: only MIR block boundaries trigger ticks.
 // A later loop write must fail Tree Borrows after the handler disables its tag.
-//@compile-flags: -Zmiri-tree-borrows -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//@compile-flags: -Zmiri-tree-borrows -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -23,7 +23,7 @@ extern "Rust" fn entry(vector: u8) {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(TIMER_VECTOR);
+    irq::start_timer(TIMER_VECTOR);
     let r = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
     for i in 0..1000 {
         *r = i; //~ ERROR: is forbidden

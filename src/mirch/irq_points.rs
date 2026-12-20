@@ -271,24 +271,16 @@ pub(crate) fn irq_point_reached<'tcx>(
             }
         }
         let machine = &mut ecx.machine;
-        // An entry without a vector raises the timer interrupt: the vector the
-        // kernel registered (`kern_miri_set_timer_vector`), or else the CPU's
+        // An entry without a vector raises the timer interrupt: the CPU's
         // local timer expires here (`MiriMachine::local_timer`).
-        let local_timer = if inject.mode == IrqInjectMode::Raise
-            && inject.vector.is_none()
-            && machine.timer_vector.is_none()
-        {
+        let local_timer = if inject.mode == IrqInjectMode::Raise && inject.vector.is_none() {
             machine.local_timer(cpu)
         } else {
             None
         };
         let vector = match inject.mode {
             IrqInjectMode::Raise => {
-                let Some(vector) = inject
-                    .vector
-                    .or(machine.timer_vector)
-                    .or(local_timer.map(|(_, vector)| vector))
-                else {
+                let Some(vector) = inject.vector.or(local_timer.map(|(_, vector)| vector)) else {
                     continue;
                 };
                 vector
