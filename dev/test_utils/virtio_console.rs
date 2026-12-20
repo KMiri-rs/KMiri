@@ -61,6 +61,8 @@ pub unsafe fn init_queues(device: u32, features: u64, queues: &[usize]) {
         kern_miri_alloc_pages(SRC, 3);
         kern_miri_alloc_pages(BUFFERS, 1);
         zero_frames(BUFFERS, 1);
+        hand_over(SRC, 3 * 0x1000);
+        hand_over(BUFFERS, 0x1000);
         reset_queues(device, features, queues);
     }
 }

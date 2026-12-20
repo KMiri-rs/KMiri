@@ -57,6 +57,7 @@ fn main() {
         let data = DST;
         kern_miri_alloc_pages(data, 1);
         zero_frames(data, 1);
+        hand_over(data, 0x1000);
         request(0, data, 32);
         while ENTRIES.load(Ordering::SeqCst) < 1 {
             std::hint::black_box(());

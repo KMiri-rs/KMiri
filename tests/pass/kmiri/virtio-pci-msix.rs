@@ -98,6 +98,7 @@ fn main() {
         irq::enable();
         let data = DST;
         kern_miri_alloc_pages(data, 1);
+        hand_over(data, 0x1000);
         // MSI-X disabled: nothing is sent, nothing is pending.
         rng_request(bar, data, 16);
         assert_eq!(runs(), 0);

@@ -41,6 +41,7 @@ fn main() {
         ecam_write(slot, 0x98 + 2, 2, 1 << 15);
         irq::enable();
         kern_miri_alloc_pages(DST, 1);
+        hand_over(DST, 0x1000);
         rng_request(bar, DST, 16);
         assert_eq!(used_idx(), 1);
         assert_eq!(RUNS.load(Ordering::SeqCst), 0);

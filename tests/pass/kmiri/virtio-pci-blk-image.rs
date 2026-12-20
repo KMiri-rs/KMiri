@@ -19,6 +19,7 @@ fn main() {
         let data = DST;
         kern_miri_alloc_pages(data, 1);
         zero_frames(data, 1);
+        hand_over(data, 0x1000);
         assert_eq!(blk_request(bar, 0, 0, data), 0);
         for i in 0..512 {
             let expected = image.get(i).copied().unwrap_or(0);

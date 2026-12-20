@@ -5,10 +5,11 @@
 //! device reads the rings and writes the data and the status byte by DMA.
 //!
 //! - A read into untyped pages fills them with the disk's bytes.
-//! - A write from untyped pages, read back into a mutable static, returns
-//!   those bytes: the device writes an interpreter allocation like any
-//!   write through a pointer cast from its address. The static's address was
-//!   never exposed, and a pointer to it taken before still reads it.
+//! - A write from untyped pages, read back into a mutable static handed to
+//!   the device, returns those bytes: the device writes an interpreter
+//!   allocation like any write through a pointer cast from its address. Only
+//!   handing the static over exposed its address, and a pointer to it taken
+//!   before still reads it.
 //! - A request past the end of the disk fails with an I/O error and writes
 //!   no data.
 //! - Away from the device's registers nothing is there: a load reads 0.
@@ -30,6 +31,7 @@ fn main() {
 
         let data = DST;
         kern_miri_alloc_pages(data, 1);
+        hand_over(data, 0x1000);
         assert_eq!(request(T_IN, 1, data), 0);
         for i in 0..512 {
             assert_eq!(phys::<u8>(data + i).read_volatile(), disk_byte(512 + i));
@@ -44,7 +46,9 @@ fn main() {
         assert_eq!(request(T_OUT, 3, data), 0);
         let before = (&raw const BUF).cast::<u8>();
         let buf = (&raw mut BUF).addr() - KERNEL;
+        kern_miri_dma_map(before, 512, 1);
         assert_eq!(request(T_IN, 3, buf), 0);
+        kern_miri_dma_unmap(before, 512);
         for i in 0..512 {
             assert_eq!(before.add(i).read(), i as u8 ^ 0x5a);
         }

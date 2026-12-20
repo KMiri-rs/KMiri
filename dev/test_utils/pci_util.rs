@@ -2,7 +2,7 @@
 //! by the memory-mapped window, and a minimal driver for the modern virtio PCI
 //! transport of the devices in `pci.toml` (queue 0 of 4 entries), on top of
 //! the `physical_copy` fixture. The rings, and the request header and status
-//! byte, are on untyped pages at `RINGS`.
+//! byte, are on untyped pages at `RINGS`, handed to the device.
 
 #![allow(dead_code)]
 
@@ -132,6 +132,7 @@ pub unsafe fn init_device_accepting(slot: usize, accepted: u64) -> usize {
         paging();
         kern_miri_alloc_pages(RINGS, 1);
         zero_frames(RINGS, 1);
+        hand_over(RINGS, 0x1000);
         let command = ecam_read(slot, 4, 2);
         ecam_write(slot, 4, 2, command | 4);
         let bar = bar4(slot);

@@ -19,12 +19,17 @@ static mut FRAME: [u32; 256] = [0; 256];
 fn main() {
     unsafe {
         init_device();
+        // The driver hands the frame buffer to the device, and takes it back
+        // once the transfer is done.
+        let handed = (&raw mut FRAME).cast::<u8>();
+        kern_miri_dma_map(handed, 1024, 0);
         let frame = &mut *(&raw mut FRAME);
         frame[0] = 0xff03_0201;
         let addr = frame.as_mut_ptr().addr() - KERNEL;
         assert_eq!(simple(&create_2d(1, 1, 16, 16)), OK);
         assert_eq!(simple(&attach(1, addr, 1024)), OK);
         assert_eq!(simple(&transfer([0, 0, 16, 16], 0, 1)), OK);
+        kern_miri_dma_unmap(handed, 1024);
         frame[0] = 0xff09_0000; //~ ERROR: Undefined Behavior
     }
 }

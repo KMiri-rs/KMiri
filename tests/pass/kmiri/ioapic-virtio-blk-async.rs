@@ -60,6 +60,7 @@ fn main() {
         let data = DST;
         kern_miri_alloc_pages(data, 1);
         zero_frames(data, 1);
+        hand_over(data, 0x1000);
         ioapic_write(rte(PIN) + 1, 0);
         ioapic_write(rte(PIN), u32::from(VECTOR));
 

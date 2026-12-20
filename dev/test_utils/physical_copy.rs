@@ -16,6 +16,16 @@ unsafe extern "Rust" {
     pub fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
     pub fn kern_miri_fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize;
     pub fn kern_miri_set_root_page_table(paddr: usize);
+    pub fn kern_miri_dma_map(ptr: *const u8, len: usize, direction: usize);
+    pub fn kern_miri_dma_unmap(ptr: *const u8, len: usize);
+}
+
+/// Hands the `len` bytes of physical memory at `paddr` to devices to read
+/// and write (`kern_miri_dma_map`), through the linear mapping of
+/// `prepare_paging`, as a kernel hands over the memory of its rings and
+/// buffers.
+pub unsafe fn hand_over(paddr: usize, len: usize) {
+    unsafe { kern_miri_dma_map(at(LINEAR + paddr), len, 2) }
 }
 
 /// Zeroes `count` frames from physical address `paddr` on, through the linear
