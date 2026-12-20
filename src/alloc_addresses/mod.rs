@@ -1408,9 +1408,12 @@ impl<'tcx> MiriMachine<'tcx> {
         // `int_to_ptr_map`.
         let paddr = *global_state.base_paddr.get(&dead_id).unwrap();
         // kmiri: a pool is not in `int_to_ptr_map` (`kernel_object.rs`), nor
-        // is a vmap object (`vmap.rs`).
+        // is a vmap object (`vmap.rs`), nor an object whose reallocation the
+        // program began and did not end (`suspended_objects`).
         let vmap = global_state.vmap_objects.remove(&dead_id).is_some();
-        if kind != MemoryKind::Machine(MiriMemoryKind::Pool) && !vmap {
+        let suspended =
+            global_state.suspended_objects.get(&paddr).is_some_and(|&(_, id)| id == dead_id);
+        if kind != MemoryKind::Machine(MiriMemoryKind::Pool) && !vmap && !suspended {
             let Some(pos) = global_state.int_to_ptr_pos(paddr, dead_id) else {
                 panic!("paddr={paddr:#x} {dead_id:?} is not in int_to_ptr_map");
             };
