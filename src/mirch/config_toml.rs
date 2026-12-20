@@ -628,7 +628,10 @@ pub enum IrqInjectMode {
 /// whose name is `function`), the
 /// `occurrence`-th time a CPU reaches that point with interrupts enabled and
 /// outside any handler, and only while a function whose name contains
-/// `within`, if given, is on the stack.
+/// `within`, if given, is on the stack. Each entry counts the reaches of its
+/// point by itself; when two entries at one point are due at the same reach,
+/// the first in the config is delivered there and the other at the next reach
+/// that counts.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IrqInjectToml {

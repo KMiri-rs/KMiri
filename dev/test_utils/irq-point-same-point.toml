@@ -1,0 +1,30 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[irq]
+enabled = true
+
+# Three entries at the entry of `tick`: the 1st reach, the 2nd reach, and the
+# 2nd reach again. Each counts the reaches by itself; the third is due at the
+# same reach as the second, which comes first in the config, so it arrives at
+# the next reach, the 3rd.
+[[irq.inject]]
+vector = 41
+function = "tick"
+exact = true
+block = 0
+occurrence = 1
+
+[[irq.inject]]
+vector = 42
+function = "tick"
+exact = true
+block = 0
+occurrence = 2
+
+[[irq.inject]]
+vector = 43
+function = "tick"
+exact = true
+block = 0
+occurrence = 2
