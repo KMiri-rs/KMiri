@@ -1026,9 +1026,11 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // `kern_miri_wait_for_interrupt(enable_irq: bool)`: the CPU stops until
             // an interrupt is pending, after turning interrupts on if `enable_irq`
             // (x86 `sti; hlt`, which no interrupt can come between). Without
-            // `enable_irq` the interrupt flag is left alone, like RISC-V `wfi`: an
-            // interrupt that becomes pending wakes the CPU even while interrupts are
-            // off, and is then taken only once they are on.
+            // `enable_irq` the interrupt flag is left alone. With interrupts off,
+            // the instruction decides: RISC-V `wfi` (a machine with a CLINT or a
+            // PLIC) wakes when an interrupt becomes pending, which is then taken
+            // only once interrupts are on; x86 `hlt` (any other machine) is woken
+            // by no maskable interrupt, so the CPU stays halted.
             "kern_miri_wait_for_interrupt" => {
                 let [enable] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let enable = ecx.read_scalar(enable)?.to_bool()?;
@@ -1052,7 +1054,10 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     if enable {
                         ecx.machine.irq_cpus[cpu].enabled = true;
                     }
-                    if !ecx.machine.irq_pending(cpu) {
+                    let riscv = ecx.machine.clint.is_some() || ecx.machine.plic.is_some();
+                    if !ecx.machine.irq_cpus[cpu].enabled && !riscv {
+                        ecx.machine.threads.halt_cpu_for_good(cpu);
+                    } else if !ecx.machine.irq_pending(cpu) {
                         ecx.machine.threads.set_cpu_halted(cpu, true);
                     }
                 }

@@ -2,8 +2,9 @@
 //! `kern_miri_wait_for_interrupt(enable_irq)` stops the CPU until an interrupt
 //! is pending. With `true` it turns interrupts on first, in one step (x86
 //! `sti; hlt`), and the interrupt is taken. With `false` interrupts stay as
-//! they are (`wfi`): with them off the wait still ends when an interrupt is
-//! pending, which is taken once they are turned on.
+//! they are: here they are on (x86 `hlt`), so the interrupt is taken too. With
+//! them off an x86 CPU is not woken (`fail/kmiri/wait-for-interrupt-cli-hlt.rs`),
+//! a RISC-V one is (`wait-for-interrupt-keeps-flag.rs`).
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -36,14 +37,8 @@ fn main() {
     assert!(unsafe { kern_miri_irq_is_enabled() });
     assert!(ticks() > before);
 
-    irq::disable();
     let before = ticks();
     unsafe { kern_miri_wait_for_interrupt(false) };
-    assert!(!unsafe { kern_miri_irq_is_enabled() });
-    assert_eq!(ticks(), before);
-    irq::enable();
-    for _ in 0..4 {
-        std::hint::black_box(());
-    }
+    assert!(unsafe { kern_miri_irq_is_enabled() });
     assert!(ticks() > before);
 }
