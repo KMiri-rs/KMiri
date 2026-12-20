@@ -529,6 +529,10 @@ pub struct ThreadManager<'tcx> {
     /// An array stores the mapping between CPU number and the `ThreadId`.
     cpu_to_threads: Vec<Option<ThreadId>>,
     cpu_halted: Vec<bool>,
+    /// CPUs halted with interrupts off on x86 (`cli; hlt`). Only an NMI, SMI or
+    /// INIT would wake such a CPU, and KMiri models none of them, so no
+    /// interrupt it queues wakes the CPU.
+    cpu_halted_for_good: Vec<bool>,
     /// The context each CPU started in (its boot context), once started.
     cpu_boot_threads: Vec<Option<ThreadId>>,
     /// Threads used in the program.
@@ -637,6 +641,7 @@ impl<'tcx> ThreadManager<'tcx> {
             active_thread: ThreadId::MAIN_THREAD,
             cpu_to_threads,
             cpu_halted: vec![false; num_cpus],
+            cpu_halted_for_good: vec![false; num_cpus],
             cpu_boot_threads,
             active_cpu: 0,
             next_cpu: None,
@@ -729,8 +734,22 @@ impl<'tcx> ThreadManager<'tcx> {
             .any(|(&thread, &halted)| halted && thread == Some(id))
     }
 
+    /// Halts `cpu`, or wakes it for an interrupt; a CPU halted for good stays halted.
     pub fn set_cpu_halted(&mut self, cpu: usize, halted: bool) {
+        if !halted && self.cpu_halted_for_good[cpu] {
+            return;
+        }
         self.cpu_halted[cpu] = halted;
+    }
+
+    /// Halts `cpu` so that no interrupt wakes it (x86 `cli; hlt`).
+    pub fn halt_cpu_for_good(&mut self, cpu: usize) {
+        self.cpu_halted[cpu] = true;
+        self.cpu_halted_for_good[cpu] = true;
+    }
+
+    pub fn is_cpu_halted_for_good(&self, cpu: usize) -> bool {
+        self.cpu_halted_for_good[cpu]
     }
 
     /// Moves execution to `cpu`.

@@ -153,8 +153,12 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
             // would happen before. A CPU halted in `hlt` on hardware likewise
             // sleeps until its timer interrupts while the machine's clock (the
             // TSC on x86) keeps counting.
+            // A CPU halted for good (x86 `cli; hlt`) is not woken by anything.
             let halted: Vec<usize> = (0..ecx.machine.threads.num_cpus())
-                .filter(|&c| ecx.machine.threads.is_cpu_halted(c))
+                .filter(|&c| {
+                    ecx.machine.threads.is_cpu_halted(c)
+                        && !ecx.machine.threads.is_cpu_halted_for_good(c)
+                })
                 .collect();
             // A CPU whose timer interrupt is masked is not woken by it.
             let timer_cpus: Vec<usize> = halted
@@ -172,7 +176,7 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
             // nothing is taken to wake one.
             const MAX_IDLE_TICKS: u64 = 3_600_000_000_000;
             let give_up = ecx.machine.time_now().saturating_add(MAX_IDLE_TICKS);
-            loop {
+            while !halted.is_empty() {
                 let now = ecx.machine.time_now();
                 let clint = ecx.machine.clint.as_ref();
                 let Some(next) = timer_cpus
