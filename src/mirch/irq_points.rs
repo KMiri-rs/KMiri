@@ -18,6 +18,10 @@
 //! the `occurrence`-th time that happens, and delivers it there; after
 //! `max_hold_steps` steps of holding, the interrupts are let through. Either
 //! mode acts once.
+//!
+//! A `[[smp.switch]]` point (`SmpSwitchToml`) is matched the same way, at any
+//! reach whatever the interrupt state: the CPU there lets another running CPU
+//! take the next steps.
 
 use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_middle::mir;
@@ -25,7 +29,7 @@ use rustc_middle::ty::Instance;
 use rustc_middle::ty::print::with_no_trimmed_paths;
 
 use crate::machine::{IrqSource, PendingIrq};
-use crate::mirch::{IrqConfigToml, IrqInjectMode};
+use crate::mirch::{IrqConfigToml, IrqInjectMode, SmpConfigToml, SmpSwitchToml};
 use crate::*;
 
 #[derive(Default)]
@@ -43,6 +47,8 @@ struct InstancePoints {
     /// The `[[irq.inject]]` entries whose `function` the name contains, or
     /// is, for an entry with `exact`.
     inject: Vec<usize>,
+    /// Likewise the `[[smp.switch]]` entries.
+    switch: Vec<usize>,
     /// Whether the name contains one of `list_points`.
     list: bool,
 }
@@ -56,16 +62,21 @@ pub struct IrqPoints<'tcx> {
     held: [u64; 4],
     /// Whether there is anything to do after a step.
     active: bool,
+    /// The `[[smp.switch]]` entries, and how often each point was reached.
+    switch: Vec<SmpSwitchToml>,
+    switch_reached: Vec<u64>,
 }
 
 impl<'tcx> IrqPoints<'tcx> {
-    pub fn new(config: &IrqConfigToml) -> Self {
+    pub fn new(config: &IrqConfigToml, smp: &SmpConfigToml) -> Self {
         let mut points = Self {
             states: config.inject().iter().map(|_| InjectState::default()).collect(),
             instances: FxHashMap::default(),
             listed: FxHashSet::default(),
             held: [0; 4],
             active: false,
+            switch: smp.switch_points().to_vec(),
+            switch_reached: vec![0; smp.switch_points().len()],
         };
         points.update(config);
         points
@@ -90,28 +101,44 @@ impl<'tcx> IrqPoints<'tcx> {
                 self.held[usize::from(vector / 64)] |= 1 << (vector % 64);
             }
         }
-        self.active = !config.list_points().is_empty() || self.states.iter().any(|s| !s.done);
+        self.active = !config.list_points().is_empty()
+            || self.states.iter().any(|s| !s.done)
+            || !self.switch.is_empty();
     }
 
     fn instance(&mut self, config: &IrqConfigToml, instance: Instance<'tcx>) -> &InstancePoints {
+        let switch_points = &self.switch;
         self.instances.entry(instance).or_insert_with(|| {
             let name = with_no_trimmed_paths!(instance.to_string());
+            let names = |function: &str, exact: bool| {
+                if exact { name == function } else { name.contains(function) }
+            };
             let inject = config
                 .inject()
                 .iter()
                 .enumerate()
-                .filter(|(_, inject)| {
-                    if inject.exact {
-                        name == inject.function
-                    } else {
-                        name.contains(inject.function.as_str())
-                    }
-                })
+                .filter(|(_, inject)| names(&inject.function, inject.exact))
+                .map(|(i, _)| i)
+                .collect();
+            let switch = switch_points
+                .iter()
+                .enumerate()
+                .filter(|(_, point)| names(&point.function, point.exact))
                 .map(|(i, _)| i)
                 .collect();
             let list = config.list_points().iter().any(|s| name.contains(s.as_str()));
-            InstancePoints { name, inject, list }
+            InstancePoints { name, inject, switch, list }
         })
+    }
+
+    /// Whether a function whose name contains `within` is on the stack.
+    fn within_on_stack(
+        &mut self,
+        config: &IrqConfigToml,
+        stack: Vec<Instance<'tcx>>,
+        within: &str,
+    ) -> bool {
+        stack.into_iter().any(|instance| self.instance(config, instance).name.contains(within))
     }
 }
 
@@ -235,9 +262,7 @@ pub(crate) fn irq_point_reached<'tcx>(
             let stack: Vec<Instance<'tcx>> =
                 ecx.active_thread_stack().iter().map(|frame| frame.instance()).collect();
             let machine = &mut ecx.machine;
-            if !stack.into_iter().any(|instance| {
-                machine.irq_points.instance(&machine.irq_config, instance).name.contains(within.as_str())
-            }) {
+            if !machine.irq_points.within_on_stack(&machine.irq_config, stack, within) {
                 continue;
             }
         }
@@ -312,4 +337,61 @@ pub(crate) fn irq_point_reached<'tcx>(
         return interp_ok(Some(pending));
     }
     interp_ok(None)
+}
+
+/// Runs after each step of the context on CPU `cpu`, after
+/// `irq_point_reached`: at a `[[smp.switch]]` point, lets another running CPU
+/// take the next steps. `after_return` as for `irq_point_reached`.
+pub(crate) fn smp_switch_point_reached<'tcx>(
+    ecx: &mut MiriInterpCx<'tcx>,
+    cpu: usize,
+    after_return: bool,
+) {
+    if ecx.machine.irq_points.switch.is_empty() || after_return {
+        return;
+    }
+    let Some(frame) = ecx.active_thread_stack().last() else { return };
+    let Some(loc) = frame.current_loc().left() else { return };
+    let instance = frame.instance();
+
+    let machine = &mut ecx.machine;
+    machine.irq_points.instance(&machine.irq_config, instance);
+    let points = &machine.irq_points;
+    let candidates: Vec<usize> = points.instances[&instance]
+        .switch
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let point = &points.switch[i];
+            point.block == loc.block.as_u32() && point.statement == loc.statement_index
+        })
+        .collect();
+    for i in candidates {
+        let point = ecx.machine.irq_points.switch[i].clone();
+        if let Some(within) = &point.within {
+            let stack: Vec<Instance<'tcx>> =
+                ecx.active_thread_stack().iter().map(|frame| frame.instance()).collect();
+            let machine = &mut ecx.machine;
+            if !machine.irq_points.within_on_stack(&machine.irq_config, stack, within) {
+                continue;
+            }
+        }
+        let reached = &mut ecx.machine.irq_points.switch_reached[i];
+        *reached += 1;
+        let reached = *reached;
+        if point.occurrence.is_some_and(|occurrence| occurrence != reached) {
+            continue;
+        }
+        // With no other running CPU, this one goes on.
+        let moved = !ecx.machine.threads.other_runnable_cpus().is_empty();
+        ecx.yield_to_other_cpu();
+        eprintln!(
+            "KMiri SMP: cpu={cpu} action=switch-point switch={i} fn={} block={} statement={} reach={reached} moved={moved} global_block_count={}",
+            ecx.machine.irq_points.instances[&instance].name,
+            loc.block.index(),
+            loc.statement_index,
+            ecx.machine.basic_block_count,
+        );
+        return;
+    }
 }

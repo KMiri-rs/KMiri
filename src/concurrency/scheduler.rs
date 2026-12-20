@@ -434,6 +434,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             crate::mirch::advance_due_devices(ecx)?;
         }
         let at_point = crate::mirch::irq_point_reached(ecx, cpu, returned.is_some())?;
+        crate::mirch::smp_switch_point_reached(ecx, cpu, returned.is_some());
         let top_loc = ecx.active_thread_stack().last().and_then(|frame| frame.current_loc().left());
         let pending = if at_point.is_some() {
             at_point
