@@ -3,7 +3,8 @@
 //! A `run` step of the user script (see user-script-run) on a machine with a
 //! CLINT (RISC-V), whose time is in ticks of `mtime`: 10 MHz on QEMU's
 //! `virt`, so half a millisecond is 5000 ticks. The timer, set a millisecond
-//! ahead, fires in the program's second run (2 ms), not in its first.
+//! ahead, fires in the program's second run (2 ms), not in its first, and
+//! cuts that run in two.
 
 #[path = "../../../dev/test_utils/clint.rs"]
 mod clint;
@@ -65,7 +66,7 @@ fn main() {
             event => panic!("event {event}"),
         }
     }
-    assert_eq!(ran, 2);
+    assert_eq!(ran, 3);
     assert_eq!(FROM_USER.load(Ordering::SeqCst), 1, "the timer, once");
     assert!(clint::mtime() - start >= 25_000);
 }

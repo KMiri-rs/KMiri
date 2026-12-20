@@ -127,9 +127,18 @@
 //!   integer of N bytes (little endian, zero-extended) from its memory and
 //!   later steps use it as `$name`: a file descriptor that `pipe` wrote to
 //!   memory. An `expect` checks it as it checks a return value.
-//! - `run = "<nanoseconds>"`: the program computes for that long: the
-//!   machine's time moves on by it (in the machine's ticks, `clock.rs`). Without such a step the program takes no
-//!   time, and a timer never fires while the CPU is in user mode.
+//! - `run = "<nanoseconds>"`: the program computes for that long (in the
+//!   machine's ticks, `clock.rs`). Its CPU stays in user mode meanwhile,
+//!   executing nothing of the kernel, while the other CPUs go on as they do
+//!   at the same time on a machine: the time it takes is the time they take
+//!   (`MiriMachine::start_user_run`). An interrupt that comes in that time
+//!   takes the CPU out of user mode (`kern_miri_user_step` returns 2 for the
+//!   kernel to let it in): the program has computed until then, and computes
+//!   the rest of the time when the kernel returns to it, on whichever CPU.
+//!   Without such a step the program takes no time, and a timer never fires
+//!   while the CPU is in user mode. With the interrupts of `[irq]` off,
+//!   nothing can take the CPU out of user mode: the time moves on by the whole
+//!   run at once.
 //!
 //! The steps follow one another, but the program may look at what the kernel
 //! gave it and take another way: a step can have a `label`, a step with a
@@ -231,6 +240,22 @@ pub struct Cursor {
     /// For a step with a `child` whose system call was made: the values then,
     /// which the child starts with, until it takes its first step.
     forks: BTreeMap<usize, BTreeMap<String, u64>>,
+    /// The `run` step under way and the ticks of it that are left: an
+    /// interrupt took the CPU out of user mode before its end.
+    run: Option<(usize, u64)>,
+}
+
+/// A program that computes in user mode (`run`) on a CPU, which is halted
+/// meanwhile (`MiriMachine::start_user_run`).
+#[derive(Debug, Clone, Copy)]
+pub struct UserRun {
+    /// Its cursor (`UserScript::cursors`).
+    pub cursor: usize,
+    /// When it began to compute, and when it is done if nothing interrupts it.
+    pub start: u64,
+    pub end: u64,
+    /// When it stopped: an interrupt woke the CPU, or the time was over.
+    pub stopped: Option<u64>,
 }
 
 impl UserScript {
@@ -254,6 +279,7 @@ impl UserScript {
             values,
             allowed: None,
             forks: BTreeMap::new(),
+            run: None,
         });
         self.positions += len.max(1);
         self.cursors.len() - 1
@@ -433,6 +459,20 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         // The kernel returns to user mode: its references to user memory end.
         this.end_user_views()?;
         let mut all = std::mem::take(&mut *this.machine.user_script.borrow_mut());
+        // What the programs whose run stopped computed: from its start until
+        // it stopped. A CPU that is still halted runs its program on.
+        for cpu in 0..this.machine.user_runs.len() {
+            let Some(run) = this.machine.user_runs[cpu] else { continue };
+            let stopped = match run.stopped {
+                Some(time) => time,
+                None if this.machine.threads.is_cpu_halted(cpu) => continue,
+                None => this.machine.time_now(),
+            };
+            if let Some((_, left)) = &mut all.cursors[run.cursor].run {
+                *left = left.saturating_sub(stopped.min(run.end).saturating_sub(run.start));
+            }
+            this.machine.user_runs[cpu] = None;
+        }
         let result = this.kmiri_user_resume(&mut all, ctx, pc, prev_ret, more, args);
         *this.machine.user_script.borrow_mut() = all;
         result
@@ -612,6 +652,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let cursor = &mut all.cursors[k];
         let steps = programs[cursor.program].steps(cursor.list);
         let (event, i) = this.kmiri_cursor_step(steps, &who, cursor, prev_ret, more)?;
+        if let (UserEvent::Ran, Some((_, left))) = (&event, cursor.run) {
+            this.machine.start_user_run(k, left);
+        }
         if matches!(event, UserEvent::Syscall(_)) && steps[i].child.is_some() {
             cursor.forks.insert(i, cursor.values.clone());
         }
@@ -710,6 +753,22 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             if let Some(run) = &step.run {
                 let nanos = eval_step(run, &st.values)?;
+                if this.machine.irq_config.enabled() {
+                    let left = match st.run {
+                        Some((j, left)) if j == i => left,
+                        _ => this.machine.clock.ticks_from_nanos(nanos),
+                    };
+                    if left > 0 {
+                        // The caller halts the CPU until the run is over or an
+                        // interrupt comes; then the kernel resumes this step.
+                        st.run = Some((i, left));
+                        return interp_ok((UserEvent::Ran, i));
+                    }
+                    st.run = None;
+                    eprintln!("[kmiri user] {who}step {i}: ran for {nanos} ns");
+                    st.next = go_on(steps, i, who, None)?;
+                    continue;
+                }
                 let now = this.machine.time_now();
                 let blocks = this.machine.basic_block_count;
                 let ticks = this.machine.clock.ticks_from_nanos(nanos);

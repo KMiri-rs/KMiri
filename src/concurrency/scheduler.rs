@@ -169,20 +169,31 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                         && ecx.machine.irq_source_enabled(c, crate::mirch::CLINT_TIMER_VECTOR)
                 })
                 .collect();
-            let mut woken: Vec<usize> = Vec::new();
+            // A CPU whose user program computes (`MiriMachine::start_user_run`)
+            // wakes when it is done.
+            let run_ends: Vec<(usize, u64)> = halted
+                .iter()
+                .filter_map(|&c| ecx.machine.user_run_end(c).map(|end| (c, end)))
+                .collect();
+            let run_over = |ecx: &MiriInterpCx<'tcx>, c: usize| {
+                run_ends.iter().any(|&(cpu, end)| cpu == c && end <= ecx.machine.time_now())
+            };
+            let mut woken: Vec<usize> =
+                halted.iter().copied().filter(|&c| run_over(ecx, c)).collect();
             // A device may change by itself forever without waking a CPU (a
             // running timer whose interrupt is masked). When device changes
             // have woken none for this long (an hour, in nanoseconds on x86),
             // nothing is taken to wake one.
             const MAX_IDLE_TICKS: u64 = 3_600_000_000_000;
             let give_up = ecx.machine.time_now().saturating_add(MAX_IDLE_TICKS);
-            while !halted.is_empty() {
+            while woken.is_empty() && !halted.is_empty() {
                 let now = ecx.machine.time_now();
                 let clint = ecx.machine.clint.as_ref();
                 let Some(next) = timer_cpus
                     .iter()
                     .filter_map(|&c| clint.map(|clint| clint.mtimecmp(c)))
                     .chain([ecx.machine.next_device_event])
+                    .chain(run_ends.iter().map(|&(_, end)| end))
                     .filter(|&t| t > now && t != u64::MAX)
                     .min()
                 else {
@@ -190,7 +201,11 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 };
                 ecx.machine.skip_halted_time(next);
                 crate::mirch::advance_devices(ecx)?;
-                woken = halted.iter().copied().filter(|&c| ecx.machine.irq_pending(c)).collect();
+                woken = halted
+                    .iter()
+                    .copied()
+                    .filter(|&c| ecx.machine.irq_wakes(c) || run_over(ecx, c))
+                    .collect();
                 if !woken.is_empty() || next >= give_up {
                     break;
                 }

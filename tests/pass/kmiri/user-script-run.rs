@@ -5,7 +5,9 @@
 //! `kern_miri_user_step` returns 2. The CPU was in user mode with interrupts
 //! on all that time, so the kernel lets the interrupts that became pending in,
 //! as interrupts from user mode: here the local APIC timer, set to 1 ms before
-//! the program starts, fires during the program's first 2 ms.
+//! the program starts, fires during the program's first 2 ms. The interrupt
+//! takes the CPU out of the program (2 is returned at 1 ms); the program
+//! computes for the other millisecond when the kernel returns to it.
 
 #[path = "../../../dev/test_utils/physical_copy.rs"]
 mod utils;
@@ -73,6 +75,6 @@ fn main() {
             event => panic!("event {event}"),
         }
     }
-    assert_eq!(ran, 2);
+    assert_eq!(ran, 3);
     assert_eq!(read(CURRENT_COUNT), 0);
 }
