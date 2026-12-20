@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
 //! Two IPIs of the same vector sent while the target CPU has IRQs disabled
 //! coalesce into one delivery; a subsequent send after delivery runs it again.
 

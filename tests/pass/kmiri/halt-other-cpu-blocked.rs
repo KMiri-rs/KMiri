@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
 //! A halted CPU must not run while the only other CPU is blocked (here: sleeping).
 //! It wakes on the IPI that the other CPU sends once it runs again.
 

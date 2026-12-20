@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
 //! A halted CPU wakes immediately when an IPI is queued to it.
 
 #[path = "../../../dev/test_utils/irq.rs"]

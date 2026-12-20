@@ -1,5 +1,5 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
-//! Writes before `send_ipi` happen-before the IPI handler on the target CPU.
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
+//! Writes before an IPI is sent happen-before the IPI handler on the target CPU.
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;

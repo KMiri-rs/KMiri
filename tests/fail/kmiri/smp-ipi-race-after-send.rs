@@ -1,5 +1,5 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
-//! A write after `send_ipi` is not ordered before the IPI handler on the target
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
+//! A write after an IPI is sent is not ordered before the IPI handler on the target
 //! CPU, so a concurrent write in the handler is a data race.
 
 #[path = "../../../dev/test_utils/irq.rs"]
