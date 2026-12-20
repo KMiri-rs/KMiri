@@ -58,7 +58,7 @@ pub unsafe fn init_boot_pt() -> PageTable {
     *(paddr_to_mem(BOOT_PT_KERNEL_PDPT_PADDR) as *mut usize).add(pt_kernel_offset_level_3) =
         PageTable::HUGE_BIT_MASK;
 
-    super::type_pages_at(BOOT_PT_PADDR, 3, PTE_SIZE, mirch::TypedKind::PageTable).unwrap();
+    super::type_pages_at(BOOT_PT_PADDR, 3, mirch::TypedKind::PageTable).unwrap();
 
     page_table
 }

@@ -5,7 +5,7 @@
 //! with `(paddr_to_vaddr(pt) as *mut Entry).add(i)`. This is in bounds for every
 //! `i` in the page.
 //!
-//!   NODE (retyped PageTable, entry size 8)
+//!   NODE (a block, `kern_miri_pool_born`)
 //!   ┌──────┬──────┬─────┬────────┬─────┬────────┐
 //!   │  e0  │  e1  │ ... │  e255  │ ... │  e511  │
 //!   └──────┴──────┴─────┴────────┴─────┴────────┘
@@ -24,7 +24,7 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(NODE, 1);
-        kern_miri_retype_pages(NODE, 1, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + NODE), 0x1000, 0x1000);
         let base = ptr::with_exposed_provenance_mut::<u64>(KERNEL + NODE);
         for i in [0usize, 1, 2, 255, 511] {
             base.add(i).write(0x1000 * i as u64 | 1);

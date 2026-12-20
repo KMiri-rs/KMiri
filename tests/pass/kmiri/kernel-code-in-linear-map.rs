@@ -27,7 +27,7 @@ fn main() {
     // `LINEAR` onto physical 0, as the boot page table has it.
     unsafe {
         kern_miri_alloc_pages(PT, 1);
-        kern_miri_retype_pages(PT, 1, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(LINEAR + PT), 0x1000, 0x1000);
         at(LINEAR + PT + ((LINEAR >> 39) & 511) * 8).cast::<usize>().write(0x81);
         kern_miri_set_root_page_table(PT);
     }

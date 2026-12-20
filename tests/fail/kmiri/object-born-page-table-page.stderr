@@ -1,8 +1,8 @@
-error: unsupported operation: KMiri: the allocator handed out the block $HEX..$HEX, which is neither in a slab slot nor on allocated untyped pages
+error: unsupported operation: KMiri: the allocator handed out the block $HEX..$HEX, which is not on allocated untyped pages
   --> tests/fail/kmiri/object-born-page-table-page.rs:LL:CC
    |
-LL |         kern_miri_object_born(at(LINEAR + PT), 8, 8);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         kern_miri_object_born(at(LINEAR + $HEX), 8, 8);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

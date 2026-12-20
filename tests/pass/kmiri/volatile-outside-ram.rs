@@ -3,9 +3,8 @@
 //! A volatile load or store at an address that maps outside RAM (RAM is
 //! 128 MiB here) and has no device behind it: a load reads 0 and a store is
 //! dropped, which is what a driver sees on QEMU's PC when no device is present
-//! (`qemu-ref-unassigned.rs`). This is what `kern_miri_mmio_read` and
-//! `kern_miri_mmio_write` do (`mmio-outside-ram.rs`); a kernel's `IoMem` can
-//! use the volatile accesses it uses natively.
+//! (`qemu-ref-unassigned.rs`). A kernel's `IoMem` uses the volatile accesses
+//! it uses natively.
 //!
 //! An address that maps to RAM is accessed like any other memory.
 

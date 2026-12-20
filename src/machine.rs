@@ -621,10 +621,8 @@ pub struct MiriMachine<'tcx> {
     pub cpu_local_alloc_set: RefCell<FxHashSet<AllocId>>,
 
     /// The copies of the CPU-local section that the program made with
-    /// `kern_miri_copy_cpu_local_section`.
+    /// `kern_miri_link_section_copy`.
     pub cpu_local_copies: RefCell<Vec<crate::alloc_addresses::CpuLocalCopy>>,
-    /// When each page was last typed, by page index: its slots exist from then on.
-    pub typed_page_made_at: RefCell<FxHashMap<usize, crate::concurrency::data_race::MadeAt>>,
 
     /// Environment variables.
     pub(crate) env_vars: EnvVars<'tcx>,
@@ -673,7 +671,7 @@ pub struct MiriMachine<'tcx> {
     pub(crate) blocking_io: BlockingIoManager,
 
     /// Task pointer to `ThreadId` mapping.
-    /// Threads that run kernel tasks (created by `miri_create_new_thread` or
+    /// Threads that run kernel tasks (created by `kern_miri_context_create` or
     /// `kern_miri_init_ap`). A task finds its thread through the id stored in
     /// its saved context, not through this set.
     pub(crate) kernel_threads: FxHashSet<ThreadId>,
@@ -862,9 +860,6 @@ pub struct MiriMachine<'tcx> {
 
     /// Whether Miri artificially introduces short reads/writes on file descriptors.
     pub short_fd_operations: bool,
-
-    /// A record of the time spent in each test (A workaround for evaluation).
-    pub(crate) record: Vec<std::time::Duration>,
 
     /// Optional interactive debugger handle.
     pub debugger: Option<crate::debugger::MiriDebuggerHandle<'tcx>>,
@@ -1592,13 +1587,11 @@ impl<'tcx> MiriMachine<'tcx> {
             short_fd_operations: config.short_fd_operations,
             cpu_local_alloc_set: RefCell::new(FxHashSet::default()),
             cpu_local_copies: RefCell::new(Vec::new()),
-            typed_page_made_at: RefCell::new(FxHashMap::default()),
             kernel_threads: FxHashSet::default(),
             stackless_threads: FxHashSet::default(),
             stack_frames: Default::default(),
             ended_thread_local: Default::default(),
             pt_checker: None,
-            record: Vec::new(),
             debugger: None,
             debugger_output: RefCell::new(Vec::new()),
             exit_called: false,
@@ -2122,7 +2115,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         // KMiri: `core::arch::x86_64::__cpuid_count` is the `cpuid` instruction in inline asm.
-        // Answer it from KMiri's CPUID table, as `kern_miri_cpuid` does.
+        // Answer it from KMiri's CPUID table (`mirch/cpuid.rs`).
         if ecx.machine.kmiri_toml.is_some() && ecx.is_kmiri_cpuid_count(instance) {
             let args = MiriInterpCx::copy_fn_args(args);
             ecx.kmiri_cpuid_count(abi, &args, dest)?;
@@ -2800,7 +2793,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
                     None => global_state.get_base_addr(alloc_id) + offset,
                 }
             } as usize;
-            if let PageState::Typed { page_type, slot_size: _ } =
+            if let PageState::Typed { page_type } =
                 mirch::physical_mem().page_states[paddr / mirch::page_size()]
             {
                 if page_type == TypedKind::PageTable {

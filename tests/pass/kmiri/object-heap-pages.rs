@@ -1,8 +1,8 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
 //! A kernel with a page table hands out objects from slab slots and from
-//! untyped pages. An object born in a free slab slot replaces the allocation
-//! that stood for the free slot; after it dies, the allocator writes the
+//! untyped pages. An object is born in a free slab slot, which the allocator
+//! reached through its address; after it dies, the allocator writes the
 //! free-list link again and the slot is handed out to an object of another
 //! size. An object on untyped pages spans pages and is reached through its
 //! pointer and through its address.
@@ -25,13 +25,13 @@ unsafe extern "Rust" {
 /// Untyped pages for large objects, after the slab page at `DST`.
 const DST2: usize = DST + 0x1000;
 
-/// A slab page at `DST` with 32-byte slots; slot 0 is free, with its
-/// free-list link written through its address (which gives it the allocation
-/// standing for the free slot). Returns the slot.
+/// A slab page at `DST` with 32-byte slots, a block of its own
+/// (`kern_miri_pool_born`); slot 0 is free, with its free-list link written
+/// through its address. Returns the slot.
 unsafe fn slab_slot() -> *mut u8 {
     unsafe {
         kern_miri_alloc_pages(DST, 1);
-        kern_miri_retype_pages(DST, 1, TypedKind::Slab, 32);
+        kern_miri_pool_born(at(KERNEL + DST), 0x1000, 0x1000);
         let slot = at(LINEAR + DST);
         slot.cast::<usize>().write(0);
         slot

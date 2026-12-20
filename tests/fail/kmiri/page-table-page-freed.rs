@@ -20,7 +20,7 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(NODE, 1);
-        kern_miri_retype_pages(NODE, 1, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + NODE), 0x1000, 0x1000);
         let entry = ptr::with_exposed_provenance_mut::<u64>(KERNEL + NODE + 5 * 8);
         entry.write(0x1003);
         kern_miri_dealloc_pages(NODE, 1);

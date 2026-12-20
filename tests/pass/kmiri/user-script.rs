@@ -71,7 +71,7 @@ fn copy(dst: *mut u8, src: *const u8, len: usize) {
 fn main() {
     unsafe {
         kern_miri_alloc_pages(PT, 3);
-        kern_miri_retype_pages(PT, 3, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + PT), 3 * 0x1000, 0x1000);
         pte(PT, (LINEAR >> 39) & 511, 0x81);
         pte(PT, (U >> 39) & 511, PDPT | PRESENT | WRITABLE | USER);
         pte(PDPT, (U >> 30) & 511, PD | PRESENT | WRITABLE | USER);

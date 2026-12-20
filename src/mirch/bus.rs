@@ -1,14 +1,10 @@
 //! The device bus: the register windows of the devices that the KMiri config
 //! names, in one table of physical address ranges.
 //!
-//! A kernel reaches a device register in one of two ways, and both go through
-//! this table:
-//!
-//! - a volatile load or store (`volatile_on_device`). Its address is
-//!   translated by the current page table if there is one; without one (a
-//!   kernel without an MMU) it is the physical address.
-//! - `kern_miri_mmio_read` / `kern_miri_mmio_write` (`foreign_items.rs`), for
-//!   kernel virtual addresses that map outside RAM.
+//! A kernel reaches a device register with a volatile load or store
+//! (`volatile_on_device`), which goes through this table. Its address is
+//! translated by the current page table if there is one; without one (a
+//! kernel without an MMU) it is the physical address.
 //!
 //! A port access (`kern_miri_port_read` / `kern_miri_port_write`) goes to the
 //! device that decodes its port (`Device::port_ranges`), the first port of an
@@ -40,9 +36,8 @@ use crate::*;
 pub struct DeviceAccess<'tcx> {
     pub paddr: u64,
     pub size: u64,
-    /// The type of a volatile access; `None` for an integer: an access of
-    /// `kern_miri_mmio_*`, or a piece of one of another type that
-    /// `volatile_on_device` splits.
+    /// The type of a volatile access; `None` for an integer: a piece of an
+    /// access of another type that `volatile_on_device` splits.
     pub ty: Option<Ty<'tcx>>,
 }
 

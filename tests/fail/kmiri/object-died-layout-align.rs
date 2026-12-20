@@ -18,13 +18,13 @@ unsafe extern "Rust" {
     fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
 
-/// A slab page at `DST` with 32-byte slots; slot 0 is free, with its
-/// free-list link written through its address (which gives it the allocation
-/// standing for the free slot). Returns the slot.
+/// A slab page at `DST` with 32-byte slots, a block of its own
+/// (`kern_miri_pool_born`); slot 0 is free, with its free-list link written
+/// through its address. Returns the slot.
 unsafe fn slab_slot() -> *mut u8 {
     unsafe {
         kern_miri_alloc_pages(DST, 1);
-        kern_miri_retype_pages(DST, 1, TypedKind::Slab, 32);
+        kern_miri_pool_born(at(KERNEL + DST), 0x1000, 0x1000);
         let slot = at(LINEAR + DST);
         slot.cast::<usize>().write(0);
         slot

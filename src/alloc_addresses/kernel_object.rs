@@ -3,10 +3,10 @@
 //! A `[[pool]]` in the KMiri config is memory that an allocator of the kernel
 //! manages. The allocator runs unchanged and reaches the pool through
 //! addresses. A kernel with a page table instead hands out objects from pages
-//! it allocated through `kern_miri_alloc_pages`: from a slot of a slab page
-//! (typed `Slab`), or from untyped pages starting at a page boundary. At the
-//! boundary of the allocator, the kernel tells KMiri which blocks it hands out
-//! and which it takes back:
+//! it allocated through `kern_miri_alloc_pages`: from a block that it made a
+//! pool (`kern_miri_pool_born`), or from untyped pages starting at a page
+//! boundary. At the boundary of the allocator, the kernel tells KMiri which
+//! blocks it hands out and which it takes back:
 //!
 //! - `kern_miri_object_born(ptr, size, align)`, after the allocator returned a
 //!   block: KMiri makes an allocation of exactly `size` uninitialized bytes at
@@ -40,16 +40,14 @@
 //!   bytes. Its owner uses it through addresses, as a whole, or as the memory
 //!   of another allocator, which hands out objects from it as from a
 //!   `[[pool]]`. Pools do not overlap each other.
-//! - `kern_miri_pool_died(ptr)`, before the block goes back to the lower
-//!   allocator: the pool ends, and so does every object still in it, as if
-//!   freed. A later access to the block is a use-after-free, and a second
-//!   `kern_miri_pool_died` a double free.
-//! - `kern_miri_pool_part_died(ptr, size)`, before `size` bytes at `ptr` go
-//!   back to the lower allocator: a page allocator takes a block back in
-//!   parts (a block of eight pages page by page), or several blocks at once.
-//!   Every byte must be in a live pool. Those bytes end, with the objects in
-//!   them; what is left of a pool stays, each remainder a pool of its own
-//!   for `kern_miri_pool_died`, and still one block for an access, which may
+//! - `kern_miri_pool_died(ptr, size)`, before `size` bytes at `ptr` go back
+//!   to the lower allocator: a whole block, a part of one (a page allocator
+//!   takes a block of eight pages back page by page), or several blocks at
+//!   once. Every byte must be in a live pool. Those bytes end, and so does
+//!   every object still in them, as if freed: a later access to them is a
+//!   use-after-free, and a second `kern_miri_pool_died` a double free. What
+//!   is left of a pool stays, each remainder a pool of its own for
+//!   `kern_miri_pool_died`, and still one block for an access, which may
 //!   span remainders but not the bytes that ended.
 //!
 //! An address resolves to the innermost live allocation: a local variable, the
@@ -423,10 +421,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         if on_frames {
             // The frames are no longer raw memory: what only works on untyped
-            // pages (`kern_miri_copy_untyped`, a volatile access to raw bytes)
-            // does not reach under the pool.
+            // pages (a volatile access to raw bytes) does not reach under the
+            // pool.
             let page_size = mirch::page_size();
-            let state = PageState::Typed { page_type: TypedKind::Pool, slot_size: page_size };
+            let state = PageState::Typed { page_type: TypedKind::Pool };
             for page in (paddr as usize..(paddr + size) as usize).step_by(page_size) {
                 mirch::set_page_state(page, state);
             }
@@ -435,29 +433,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(())
     }
 
-    /// `kern_miri_pool_died`: the pool that starts at `ptr` goes back to the
-    /// lower allocator.
-    fn kernel_pool_died(&mut self, ptr: Pointer) -> InterpResult<'tcx> {
-        let this = self.eval_context_mut();
-        let addr = ptr.addr().bytes();
-        let paddr = this.object_paddr(addr)?;
-        if !this.machine.alloc_addresses.borrow().dyn_pools.contains_key(&paddr) {
-            if let Some((base, size, _)) = this.dyn_pool_at(paddr) {
-                throw_ub_format!(
-                    "freeing {addr:#x}, which is inside the pool at physical address {base:#x}..{:#x} but not at its start",
-                    base + size
-                );
-            }
-            throw_ub_format!(
-                "freeing the pool at {addr:#x}, which is not a live pool: it was already freed, or never handed out"
-            );
-        }
-        this.end_dyn_pool(paddr)
-    }
-
-    /// `kern_miri_pool_part_died`: `size` bytes at `ptr`, all in live pools,
+    /// `kern_miri_pool_died`: `size` bytes at `ptr`, all in live pools,
     /// go back to the lower allocator.
-    fn kernel_pool_part_died(&mut self, ptr: Pointer, size: u64) -> InterpResult<'tcx> {
+    fn kernel_pool_died(&mut self, ptr: Pointer, size: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
         let paddr = this.object_paddr(addr)?;
@@ -617,40 +595,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let addr = ptr.addr().bytes();
         this.no_object_in_vmap(addr)?;
         let paddr = this.object_paddr(addr)?;
-        this.end_free_slot(addr, paddr)?;
         this.check_new_object(addr, paddr, size, align)?;
         let allocation = this.new_object_allocation(paddr, size, align);
         interp_ok(this.insert_object(addr, paddr, size, allocation))
-    }
-
-    /// A free slot of a slab page has an allocation standing for it once the
-    /// allocator reached it through its address, e.g. to write the free-list
-    /// link into it (see `lazy_alloc_typed_slot_allocation`). An object born
-    /// at `paddr` replaces that allocation: left in place, it would make the
-    /// bytes of the slot past the end of the object accessible.
-    fn end_free_slot(&mut self, addr: u64, paddr: u64) -> InterpResult<'tcx> {
-        let this = self.eval_context_mut();
-        let free_id = {
-            let global_state = this.machine.alloc_addresses.borrow();
-            let map = &global_state.int_to_ptr_map;
-            let pos = map.partition_point(|&(base, _)| base < paddr);
-            let free_slots = &mirch::physical_mem().free_slab_slots;
-            map.iter_from(pos)
-                .take_while(|&&(base, _)| base == paddr)
-                .map(|&(_, id)| id)
-                .find(|id| free_slots.contains(id))
-        };
-        let Some(free_id) = free_id else {
-            return interp_ok(());
-        };
-        mirch::physical_mem_mut().free_slab_slots.remove(&free_id);
-        let info = this.get_alloc_info(free_id);
-        // Free it through its address: the slot is reached that way.
-        this.deallocate_ptr(
-            Pointer::new(Some(Provenance::Wildcard), Size::from_bytes(addr)),
-            Some((info.size, info.align)),
-            MemoryKind::Machine(MiriMemoryKind::Kernel),
-        )
     }
 
     /// `kern_miri_object_died`: the object at `ptr` goes back to the allocator.
@@ -703,7 +650,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         // pool, which shows what the object holds. Elsewhere nothing would.
         if this.pool_alloc_at(this.object_paddr(addr)?).is_none() {
             throw_unsup_format!(
-                "KMiri: reallocating the kernel object at {addr:#x}, which is not in a `[[pool]]`"
+                "KMiri: reallocating the kernel object at {addr:#x}, which is not in a pool"
             );
         }
         let (paddr, size, alloc_id) = this.take_live_object(ptr, "reallocating")?;
@@ -860,9 +807,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(())
     }
 
-    /// Checks that a block handed out by a kernel with a page table either
-    /// starts a slot of a slab page and fits in it, or covers allocated
-    /// untyped pages from a page boundary, and that it overlaps no allocation.
+    /// Checks that a block handed out by a kernel with a page table covers
+    /// allocated untyped pages from a page boundary, and that it overlaps no
+    /// allocation.
     fn check_object_on_heap_pages(
         &self,
         addr: u64,
@@ -875,15 +822,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let page_state =
             |paddr: u64| mirch::physical_mem().page_states.get((paddr / page_size) as usize).copied();
         match page_state(paddr) {
-            Some(PageState::Typed { page_type: TypedKind::Slab, slot_size }) => {
-                let (slot_start, slot_len, _) =
-                    mirch::typed_object_span(paddr as usize, TypedKind::Slab, slot_size);
-                if slot_start as u64 != paddr || size > slot_len as u64 {
-                    throw_unsup_format!(
-                        "KMiri: the allocator handed out the block {addr:#x}..{end:#x}, which is not at the start of a {slot_len}-byte slab slot or does not fit in it"
-                    );
-                }
-            }
             Some(PageState::Untyped) => {
                 if paddr % page_size != 0 {
                     throw_unsup_format!(
@@ -903,12 +841,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             _ =>
                 throw_unsup_format!(
-                    "KMiri: the allocator handed out the block {addr:#x}..{end:#x}, which is neither in a slab slot nor on allocated untyped pages"
+                    "KMiri: the allocator handed out the block {addr:#x}..{end:#x}, which is not on allocated untyped pages"
                 ),
         }
         // Nothing else may live there, e.g. a CPU-local variable or a
-        // page-table entry. (The allocation that stood for a free slab slot
-        // was ended by `end_free_slot`.)
+        // page-table entry.
         let global_state = ecx.machine.alloc_addresses.borrow();
         let map = &global_state.int_to_ptr_map;
         let pos = map.partition_point(|&(base, _)| base < (paddr + size).max(paddr + 1));
@@ -1191,7 +1128,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
 /// An access to `offset..offset + size` of the allocation `alloc_id`: when
 /// that is a block of which parts went back to the allocator
-/// (`kern_miri_pool_part_died`), all of the range must still be live.
+/// (`kern_miri_pool_died`), all of the range must still be live.
 pub(crate) fn check_split_pool_access<'tcx>(
     machine: &MiriMachine<'tcx>,
     alloc_id: AllocId,

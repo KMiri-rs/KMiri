@@ -1,7 +1,8 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
-//! The accesses that may page-fault (`kern_miri_*_fallible`) stop at the first
-//! byte that the page table does not let them access and describe the fault.
+//! The accesses that may page-fault (`kern_miri_copy` and the others, with a
+//! `fault`) stop at the first byte that the page table does not let them
+//! access and describe the fault.
 //!
 //! A four-level page table maps user page U onto frame A writable, U+0x1000
 //! onto frame B read-only, and nothing at U+0x2000.
@@ -43,7 +44,7 @@ fn main() {
     unsafe {
         // PML4, PDPT, PD and PT, one page each.
         kern_miri_alloc_pages(PT, 4);
-        kern_miri_retype_pages(PT, 4, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + PT), 4 * 0x1000, 0x1000);
         let (pdpt, pd, pt) = (PT + 0x1000, PT + 0x2000, PT + 0x3000);
         pte(PT, (U >> 39) & 511, pdpt | PRESENT | WRITABLE);
         pte(pdpt, (U >> 30) & 511, pd | PRESENT | WRITABLE);

@@ -35,7 +35,7 @@ fn main() {
         assert_eq!(at(LINEAR + SRC + PAGE - 4).cast::<u32>().read(), 0x0506_0708);
         zero_frames(SRC + PAGE, 1);
         kern_miri_alloc_pages(DST, 1);
-        kern_miri_copy_untyped(LINEAR + DST, LINEAR + SRC + PAGE, 8);
+        kern_miri_copy(at(LINEAR + DST), at(LINEAR + SRC + PAGE), 8, std::ptr::null_mut());
 
         // Frames go back with the pool on them.
         kern_miri_dealloc_pages(SRC, 2);

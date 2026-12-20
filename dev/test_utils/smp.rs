@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 
 unsafe extern "Rust" {
-    fn kern_miri_cpu_count() -> usize;
     fn kern_miri_current_cpu() -> usize;
     fn kern_miri_start_cpu(
         cpu: usize,
@@ -12,10 +11,6 @@ unsafe extern "Rust" {
         stack_end: usize,
         stack_size: usize,
     );
-}
-
-pub fn count() -> usize {
-    unsafe { kern_miri_cpu_count() }
 }
 
 pub fn current() -> usize {

@@ -531,8 +531,6 @@ pub struct ThreadManager<'tcx> {
     cpu_halted: Vec<bool>,
     /// The context each CPU started in (its boot context), once started.
     cpu_boot_threads: Vec<Option<ThreadId>>,
-    /// An array stores the base virtual address of cpu local variables for each CPU.
-    pub cpu_local_base: Vec<usize>,
     /// Threads used in the program.
     ///
     /// Note that this vector also contains terminated threads.
@@ -635,15 +633,11 @@ impl<'tcx> ThreadManager<'tcx> {
         cpu_to_threads[0] = Some(ThreadId::MAIN_THREAD);
         let mut cpu_boot_threads = vec![None; num_cpus];
         cpu_boot_threads[0] = Some(ThreadId::MAIN_THREAD);
-        // The CPU-local base register holds its reset value 0 until the kernel's boot
-        // code sets it (`kern_miri_set_cpu_local_base`), as on hardware.
-        let cpu_local_base = vec![0; num_cpus];
         Self {
             active_thread: ThreadId::MAIN_THREAD,
             cpu_to_threads,
             cpu_halted: vec![false; num_cpus],
             cpu_boot_threads,
-            cpu_local_base,
             active_cpu: 0,
             next_cpu: None,
             threads,
@@ -684,10 +678,6 @@ impl<'tcx> ThreadManager<'tcx> {
         } else {
             Err(ThreadLookupError::InvalidId)
         }
-    }
-
-    pub fn current_cpu_local_base(&self) -> usize {
-        self.cpu_local_base[self.active_cpu]
     }
 
     /// The number of simulated CPUs, including those not started yet.
@@ -997,7 +987,7 @@ impl<'tcx> ThreadManager<'tcx> {
     }
 
     /// Whether the program asked the active CPU to switch to another context
-    /// (`miri_switch_to`).
+    /// (`kern_miri_context_switch`).
     pub fn switch_requested(&self) -> bool {
         self.next_thread[self.active_cpu].is_some()
     }
@@ -1005,8 +995,7 @@ impl<'tcx> ThreadManager<'tcx> {
     pub fn schedule_switch_thread_and_cpu(
         &mut self,
     ) -> Option<InterpResult<'tcx, SchedulingAction>> {
-        // A terminating kernel task may have queued a successor from on_stack_empty.
-        // Honor it before falling back to the main thread.
+        // The program asked this CPU to switch to another context.
         if let Some(id) = self.next_thread[self.active_cpu] {
             assert_ne!(self.active_thread, id);
             if let Some(other) = self.cpu_to_threads.iter().position(|&t| t == Some(id)) {
@@ -1302,12 +1291,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             ecx.unblock_thread(thread, unblock_reason)?;
         }
 
-        // Kernel tasks return to their queued successor, or to the bootstrap
-        // thread. That handoff waits for this entry and its destructors to end.
+        // A kernel context whose entry returns on CPU 0 hands over to the bootstrap
+        // thread, once this entry and its destructors have ended.
         // Ordinary std/pthread threads must still use their explicit join path.
         let cpu = ecx.machine.threads.active_cpu;
-        let successor =
-            ecx.machine.threads.next_thread[cpu].or((cpu == 0).then_some(ThreadId::MAIN_THREAD));
+        let successor = (cpu == 0).then_some(ThreadId::MAIN_THREAD);
         // On a started CPU, a context that returns with no successor just stops that
         // CPU: nothing runs after it there, so it synchronizes with nobody.
         if ecx.machine.kernel_threads.contains(&thread_id)

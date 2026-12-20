@@ -3,8 +3,7 @@
 //! Where a kernel natively returns to user mode, its port layer calls
 //! `kern_miri_user_step(ctx, pc, prev_ret, out)`, and KMiri takes the next
 //! step of the user program that runs there, from the `[user]` steps of its
-//! config (`kern_miri_user_script()` tells whether the config has any). The
-//! call returns what the user program does next:
+//! config. The call returns what the user program does next:
 //!
 //! - 0, a system call: `out[0]` is its number and `out[1..7]` are its six
 //!   arguments. `prev_ret` of the next call is its return value.

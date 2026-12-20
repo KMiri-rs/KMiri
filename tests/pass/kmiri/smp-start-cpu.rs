@@ -23,7 +23,6 @@ fn entry(arg: usize) {
 }
 
 fn main() {
-    assert_eq!(smp::count(), 2);
     assert_eq!(smp::current(), 0);
     unsafe { *DATA.0.get() = 40 };
     smp::start(1, entry, 2);

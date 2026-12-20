@@ -12,8 +12,7 @@ use std::ptr;
 
 unsafe extern "Rust" {
     pub fn kern_miri_alloc_pages(paddr: usize, count: usize);
-    pub fn kern_miri_retype_pages(paddr: usize, count: usize, kind: TypedKind, slot_size: usize);
-    pub fn kern_miri_copy_untyped(dst: usize, src: usize, len: usize);
+    pub fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
     pub fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
     pub fn kern_miri_fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize;
     pub fn kern_miri_set_root_page_table(paddr: usize);
@@ -58,15 +57,6 @@ pub unsafe fn volatile_write(ptr: *mut u8, size: usize, value: u64) {
     }
 }
 
-#[repr(usize)]
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum TypedKind {
-    Slab = 1,
-    PageTable = 2,
-    Stack = 3,
-    Interpreter = 4,
-}
-
 // Test memory layout (physical addresses unless noted):
 // - SRC / DST: the physical pages used as copy source and destination, placed
 //   inside the huge `LINEAR` window so `LINEAR + X` reaches them.
@@ -97,8 +87,9 @@ pub fn at(vaddr: usize) -> *mut u8 {
 // whole test physical memory.
 //
 // Steps:
-// 1. `PT` receives one page, retyped as a page-table page (slot=8). Writing the
-//    PML4 through the kernel direct map requires the page to be typed.
+// 1. `PT` receives one page, which becomes a block of its own
+//    (`kern_miri_pool_born`): the PML4 is written through the kernel direct
+//    map as typed memory.
 // 2. `root` is the PML4 entry for `LINEAR`'s PML4 index — (LINEAR >> 39) & 511
 //    == 256 — i.e. byte 256 * 8 of the page, accessed via the direct map.
 // 3. `root.write(0x81)` installs PML4[256] = present (bit 0) | huge-page (bit 7,
@@ -109,7 +100,7 @@ pub fn at(vaddr: usize) -> *mut u8 {
 // (64 MiB + 64 KiB) both lie inside that window.
 pub unsafe fn prepare_paging() {
     kern_miri_alloc_pages(PT, 1);
-    kern_miri_retype_pages(PT, 1, TypedKind::PageTable, 8);
+    kern_miri_pool_born(at(KERNEL + PT), 0x1000, 0x1000);
     let root = ptr::with_exposed_provenance_mut::<usize>(KERNEL + PT + ((LINEAR >> 39) & 511) * 8);
     root.write(0x81);
     kern_miri_set_root_page_table(PT);
