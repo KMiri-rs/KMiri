@@ -293,8 +293,8 @@ enum Pending {
     Fault(usize),
     /// The port layer decides whether the access of this step is allowed.
     Access(usize),
-    /// The function of these steps returned, from this step.
-    Return(usize),
+    /// The function of these steps returned.
+    Return,
 }
 
 /// What the user program does next.
@@ -543,7 +543,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 };
                 // The steps of `from` returned to it, or the kernel calls it.
-                let returned = matches!(all.cursors[from].pending, Some(Pending::Return(_)));
+                let returned = matches!(all.cursors[from].pending, Some(Pending::Return));
                 let mut values = all.cursors[from].values.clone();
                 if !returned {
                     name_regs(&mut values, "arg", args[0], [args[1], args[2], 0]);
@@ -571,7 +571,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let known = all.last.get(&ctx).copied();
                 match (at_entry, known) {
                     (None, Some(k))
-                        if matches!(all.cursors[k].pending, Some(Pending::Return(_))) =>
+                        if matches!(all.cursors[k].pending, Some(Pending::Return)) =>
                     {
                         throw_unsup_format!(
                             "user script {}returns to {pc:#x}, the address of no `[[handler]]` table",
@@ -671,7 +671,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 st.next = go_on(steps, i, who, failed)?;
             }
             Some(Pending::Fault(i)) => st.next = i,
-            Some(Pending::Return(_)) => {}
+            Some(Pending::Return) => {}
             Some(Pending::Access(i)) => {
                 st.next = i;
                 if prev_ret != 0 {
@@ -704,7 +704,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if let Some(to) = &step.ret {
                 let to = eval_step(to, &st.values)?;
                 eprintln!("[kmiri user] {who}step {i}: returns to {to:#x}");
-                st.pending = Some(Pending::Return(i));
+                st.pending = Some(Pending::Return);
                 st.next = go_on(steps, i, who, None)?;
                 return interp_ok((UserEvent::Return(to), i));
             }
