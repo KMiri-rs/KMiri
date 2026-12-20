@@ -34,7 +34,7 @@ const ENABLE: u32 = 1 << 15;
 const NO_VECTOR: u64 = 0xffff;
 
 unsafe fn table_write(entry: usize, field: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + TABLE + 16 * entry + 4 * field), 4, value.into()) }
+    unsafe { at(LINEAR + TABLE + 16 * entry + 4 * field).cast::<u32>().write_volatile(value.into()) }
 }
 
 fn main() {

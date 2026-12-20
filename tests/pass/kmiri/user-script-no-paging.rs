@@ -55,7 +55,7 @@ fn main() {
                     // Reads the bytes the program wrote; four results.
                     4 => {
                         let mut bytes = vec![0u8; a1];
-                        unsafe { kern_miri_copy(bytes.as_mut_ptr(), at(a0), a1) };
+                        unsafe { kern_miri_copy(bytes.as_mut_ptr(), at(a0), a1, std::ptr::null_mut()) };
                         assert_eq!(bytes, b"hi");
                         // The last one above `i64::MAX`.
                         (128, [7, 8, 0x8000_0000_0000_0009])

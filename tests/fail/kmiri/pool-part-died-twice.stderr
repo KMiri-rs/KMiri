@@ -1,8 +1,8 @@
 error: Undefined Behavior: freeing $HEX..$HEX, but $HEX is not in a live pool: it was already freed, or never handed out
   --> tests/fail/kmiri/pool-part-died-twice.rs:LL:CC
    |
-LL |         kern_miri_pool_part_died(block($HEX), $HEX);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+LL |         kern_miri_pool_died(block($HEX), $HEX);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
    |
    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information

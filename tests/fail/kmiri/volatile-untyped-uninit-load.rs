@@ -21,7 +21,7 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
-        kern_miri_write_bytes(SRC, [7u8].as_ptr(), 1);
+        write_frames(SRC, [7u8].as_ptr(), 1);
 
         assert_eq!(volatile_load(at(LINEAR + SRC)), 7u8);
         volatile_load::<u8>(at(LINEAR + SRC + 1)); //~ ERROR: uninitialized

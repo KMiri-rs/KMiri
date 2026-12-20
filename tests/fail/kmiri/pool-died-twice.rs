@@ -12,7 +12,7 @@ use pool_born::*;
 fn main() {
     unsafe {
         pool();
-        kern_miri_pool_died(block(0));
-        kern_miri_pool_died(block(0)); //~ ERROR: not a live pool
+        kern_miri_pool_died(block(0), POOL_SIZE);
+        kern_miri_pool_died(block(0), POOL_SIZE); //~ ERROR: not in a live pool
     }
 }

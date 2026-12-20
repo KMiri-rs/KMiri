@@ -16,7 +16,7 @@ fn main() {
         let bar = init_device(slot);
         let table = 0xfebd_0000;
         let write = |offset: usize, value: u32| {
-            kern_miri_mmio_write(at(LINEAR + table + offset), 4, value.into())
+            at(LINEAR + table + offset).cast::<u32>().write_volatile(value.into())
         };
         bar_write(bar, 0x1a, 2, 1);
         write(16, 0xfee0_0010);

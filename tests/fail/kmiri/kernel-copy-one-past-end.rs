@@ -16,6 +16,6 @@ fn main() {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
         let buf = [7u8; 16];
-        kern_miri_copy(at(LINEAR + SRC), buf.as_ptr().add(16), 4); //~ ERROR: Undefined Behavior
+        kern_miri_copy(at(LINEAR + SRC), buf.as_ptr().add(16), 4, std::ptr::null_mut()); //~ ERROR: Undefined Behavior
     }
 }

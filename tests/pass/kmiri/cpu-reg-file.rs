@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 unsafe extern "Rust" {
     fn kern_miri_cpu_reg_read(kind: u32, index: u32) -> u64;
     fn kern_miri_cpu_reg_write(kind: u32, index: u32, value: u64);
-    fn kern_miri_cpuid(leaf: u32, subleaf: u32, regs: *mut [u32; 4]);
 }
 
 const MSR: u32 = 0;
@@ -51,9 +50,7 @@ fn second_cpu(_: usize) {
 }
 
 fn main() {
-    let mut regs = [0; 4];
-    unsafe { kern_miri_cpuid(1, 0, &mut regs) };
-    assert_eq!(regs[3] & 1 << 5, 1 << 5, "MSRs");
+    assert_eq!(std::arch::x86_64::__cpuid(1).edx & 1 << 5, 1 << 5, "MSRs");
 
     // At kernel entry: from `[[cpu_reg]]`, from reset, or 0.
     assert_eq!(read(CR, 0), 0x8005_0033);

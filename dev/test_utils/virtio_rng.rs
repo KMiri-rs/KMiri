@@ -10,11 +10,6 @@ mod physical_copy;
 
 pub use physical_copy::*;
 
-unsafe extern "Rust" {
-    pub fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-    pub fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 /// The physical address of the device's registers, as in `virtio-rng.toml`.
 pub const DEVICE: usize = 0x1000_8000;
 pub const PLIC: usize = 0xc00_0000;
@@ -26,19 +21,19 @@ pub const USED: usize = RINGS + 0x200;
 pub const QUEUE_SIZE: usize = 4;
 
 pub unsafe fn reg_read(offset: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + DEVICE + offset), 4) as u32 }
+    unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().read_volatile() }
 }
 
 pub unsafe fn reg_write(offset: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), 4, value.into()) }
+    unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().write_volatile(value.into()) }
 }
 
 pub unsafe fn plic_read(offset: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + PLIC + offset), 4) as u32 }
+    unsafe { at(LINEAR + PLIC + offset).cast::<u32>().read_volatile() }
 }
 
 pub unsafe fn plic_write(offset: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + PLIC + offset), 4, value.into()) }
+    unsafe { at(LINEAR + PLIC + offset).cast::<u32>().write_volatile(value.into()) }
 }
 
 /// Physical memory at `paddr` as a pointer to `T`, through `LINEAR`.
@@ -53,7 +48,7 @@ pub unsafe fn init_device() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
-        kern_miri_zero(RINGS, 1);
+        zero_frames(RINGS, 1);
 
         assert_eq!(reg_read(0x000), 0x7472_6976);
         assert_eq!(reg_read(0x004), 2);

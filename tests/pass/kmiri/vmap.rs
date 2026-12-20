@@ -52,7 +52,7 @@ fn main() {
 
         // The frames go back to the page allocator, and the range can be
         // mapped again.
-        kern_miri_pool_died(linear(2, 0));
+        kern_miri_pool_died(linear(2, 0), 0x1000);
         kern_miri_dealloc_pages(FRAMES[2], 1);
         let again = kern_miri_vmap_born(utils::at(VM), 0x2000);
         assert_eq!(again.add(0x1008).cast::<u64>().read(), 0x11);

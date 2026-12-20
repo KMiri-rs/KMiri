@@ -43,15 +43,15 @@ const ENABLE: u32 = 1 << 15;
 const FUNCTION_MASK: u32 = 1 << 14;
 
 unsafe fn table_read(entry: usize, field: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + TABLE + 16 * entry + 4 * field), 4) as u32 }
+    unsafe { at(LINEAR + TABLE + 16 * entry + 4 * field).cast::<u32>().read_volatile() }
 }
 
 unsafe fn table_write(entry: usize, field: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + TABLE + 16 * entry + 4 * field), 4, value.into()) }
+    unsafe { at(LINEAR + TABLE + 16 * entry + 4 * field).cast::<u32>().write_volatile(value.into()) }
 }
 
 unsafe fn pending() -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + TABLE + 0x800), 4) as u32 }
+    unsafe { at(LINEAR + TABLE + 0x800).cast::<u32>().read_volatile() }
 }
 
 fn main() {
@@ -80,7 +80,7 @@ fn main() {
         }
         assert_eq!(pending(), 0);
         // An 8-byte access is two 4-byte ones: the data and the vector control.
-        assert_eq!(kern_miri_mmio_read(at(LINEAR + TABLE + 8), 8), 1 << 32);
+        assert_eq!(at(LINEAR + TABLE + 8).cast::<u64>().read_volatile(), 1 << 32);
 
         // The driver's vectors.
         bar_write(bar, 0x10, 2, 0);

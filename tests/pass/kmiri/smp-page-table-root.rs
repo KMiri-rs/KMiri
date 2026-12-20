@@ -19,7 +19,7 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_get_root_page_table() -> usize;
-    fn kern_miri_copy_fallible(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
+    fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
 }
 
 const U: usize = 0x4000_0000;
@@ -52,13 +52,13 @@ unsafe fn build(root: usize, frame: usize) {
 
 fn read() -> u8 {
     let (mut byte, mut fault) = (0u8, [0usize; 2]);
-    assert_eq!(unsafe { kern_miri_copy_fallible(&mut byte, at(U), 1, &mut fault) }, 1);
+    assert_eq!(unsafe { kern_miri_copy(&mut byte, at(U), 1, &mut fault) }, 1);
     byte
 }
 
 fn write(byte: u8) {
     let mut fault = [0usize; 2];
-    assert_eq!(unsafe { kern_miri_copy_fallible(at(U), &byte, 1, &mut fault) }, 1);
+    assert_eq!(unsafe { kern_miri_copy(at(U), &byte, 1, &mut fault) }, 1);
 }
 
 fn wait_for(step: usize) {
@@ -92,8 +92,8 @@ fn main() {
         build(ROOT1, B);
         kern_miri_alloc_pages(A, 1);
         kern_miri_alloc_pages(B, 1);
-        kern_miri_write_bytes(A, &0xa0u8, 1);
-        kern_miri_write_bytes(B, &0xb0u8, 1);
+        write_frames(A, &0xa0u8, 1);
+        write_frames(B, &0xb0u8, 1);
         kern_miri_set_root_page_table(ROOT0);
     }
     assert_eq!(read(), 0xa0);

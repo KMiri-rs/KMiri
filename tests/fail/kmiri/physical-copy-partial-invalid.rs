@@ -28,7 +28,7 @@ fn main() {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 2);
         kern_miri_alloc_pages(DST, 2);
-        kern_miri_zero(SRC, 1); // only the first source page is initialized
+        zero_frames(SRC, 1); // only the first source page is initialized
         kern_miri_copy_untyped(LINEAR + DST + 4090, LINEAR + SRC + 4090, 16);
         kern_miri_retype_pages(DST, 2, TypedKind::Slab, 1);
         // Byte 6 came from the uninitialized second source page.

@@ -18,6 +18,6 @@ fn main() {
         // The static's address is not exposed: the device needs no pointer.
         let victim = (&raw const VICTIM).addr() - KERNEL;
         submit(T_IN, 1, victim);
-        kern_miri_mmio_write(at(LINEAR + DEVICE + 0x050), 4, 0); //~ ERROR: read-only
+        at(LINEAR + DEVICE + 0x050).cast::<u32>().write_volatile(0); //~ ERROR: read-only
     }
 }

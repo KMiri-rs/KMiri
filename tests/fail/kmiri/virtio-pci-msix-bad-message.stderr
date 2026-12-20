@@ -1,18 +1,20 @@
 error: unsupported operation: MSI-X: the message of vector 1 (address $HEX, data 0x41) is not the x86 compatibility format with a fixed delivery mode, physical destination and edge trigger
-  --> tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+  --> tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
    |
-LL |     unsafe { kern_miri_mmio_write(at(LINEAR + bar + offset), size, value) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |             2 => ptr.cast::<u16>().write_volatile(value as u16),
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
    = note: stack backtrace:
-           0: utils::bar_write
+           0: utils::physical_copy::volatile_write
+               at tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
+           1: utils::bar_write
                at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
-           1: utils::notify
+           2: utils::notify
                at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
-           2: utils::rng_request
+           3: utils::rng_request
                at tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
-           3: main
+           4: main
                at tests/fail/kmiri/virtio-pci-msix-bad-message.rs:LL:CC
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace

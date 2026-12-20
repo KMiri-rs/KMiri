@@ -27,6 +27,6 @@ fn main() {
         kern_miri_object_born(ptr::with_exposed_provenance_mut(LINEAR + DST), 4096, 4096);
 
         let pattern = [1u8; 100];
-        kern_miri_copy(at(LINEAR + DST + 4046), pattern.as_ptr().cast(), pattern.len()); //~ ERROR: Undefined Behavior
+        kern_miri_copy(at(LINEAR + DST + 4046), pattern.as_ptr().cast(), pattern.len(), std::ptr::null_mut()); //~ ERROR: Undefined Behavior
     }
 }

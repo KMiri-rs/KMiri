@@ -22,10 +22,10 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
-        kern_miri_write_bytes(SRC, [7u8].as_ptr(), 1);
+        write_frames(SRC, [7u8].as_ptr(), 1);
 
         let mut buf = [MaybeUninit::<u8>::new(0); 2];
-        kern_miri_copy(buf.as_mut_ptr().cast(), at(LINEAR + SRC), 2);
+        kern_miri_copy(buf.as_mut_ptr().cast(), at(LINEAR + SRC), 2, std::ptr::null_mut());
         assert_eq!(black_box(buf[0].assume_init()), 7);
         black_box(buf[1].assume_init()); //~ ERROR: uninitialized
     }

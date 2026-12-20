@@ -26,6 +26,6 @@ fn main() {
         kern_miri_object_born(at(LINEAR + DST + 4096), 4096, 4096);
 
         let mut buf = [0u8; 200];
-        kern_miri_copy(buf.as_mut_ptr(), at(LINEAR + DST + 4000), buf.len()); //~ ERROR: unsupported operation
+        kern_miri_copy(buf.as_mut_ptr(), at(LINEAR + DST + 4000), buf.len(), std::ptr::null_mut()); //~ ERROR: unsupported operation
     }
 }

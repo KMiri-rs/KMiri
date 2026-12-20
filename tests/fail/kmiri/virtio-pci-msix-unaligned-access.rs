@@ -10,6 +10,6 @@ use utils::*;
 fn main() {
     unsafe {
         init_device(SLOT_RNG as usize);
-        kern_miri_mmio_read(at(LINEAR + 0xfebd_0000 + 2), 4); //~ ERROR: unaligned offset
+        at(LINEAR + 0xfebd_0000 + 2).cast::<u32>().read_volatile(); //~ ERROR: unaligned offset
     }
 }

@@ -14,13 +14,13 @@ fn block(offset: usize) -> *mut u8 {
 }
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 fn entry(stack: usize) {
@@ -30,12 +30,12 @@ fn entry(stack: usize) {
 fn main() {
     unsafe {
         let stack = kern_miri_object_born(block(0), 0x10000, 16);
-        let thread = miri_create_new_thread(
+        let thread = kern_miri_context_create(
             entry,
             stack.expose_provenance(),
             stack.addr() + 0x10000,
             0x10000,
         );
-        miri_switch_to(thread);
+        kern_miri_context_switch(thread);
     }
 }

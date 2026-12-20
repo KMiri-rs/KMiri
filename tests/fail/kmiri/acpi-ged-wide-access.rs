@@ -8,13 +8,9 @@ mod utils;
 
 use utils::*;
 
-unsafe extern "Rust" {
-    fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-}
-
 fn main() {
     unsafe {
         prepare_paging();
-        kern_miri_mmio_read(at(LINEAR + 0xfea0_0200), 2); //~ ERROR: only 1-byte integer accesses are modelled
+        at(LINEAR + 0xfea0_0200).cast::<u16>().read_volatile(); //~ ERROR: only 1-byte integer accesses are modelled
     }
 }

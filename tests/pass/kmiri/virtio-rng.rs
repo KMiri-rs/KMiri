@@ -48,7 +48,7 @@ fn main() {
         assert_eq!(reg_read(0x034), 0);
         reg_write(0x030, 0);
         assert_eq!(reg_read(0x034), 1024);
-        assert_eq!(kern_miri_mmio_read(at(LINEAR + DEVICE + 0x100), 4), 0xffff_ffff);
+        assert_eq!(at(LINEAR + DEVICE + 0x100).cast::<u32>().read_volatile(), 0xffff_ffff);
         irq::register_entry(handler);
         plic_write(4 * SOURCE, 1);
         plic_write(0x2000, 1 << SOURCE);
@@ -56,7 +56,7 @@ fn main() {
 
         let data = DST;
         kern_miri_alloc_pages(data, 1);
-        kern_miri_zero(data, 1);
+        zero_frames(data, 1);
         request(0, data, 32);
         while ENTRIES.load(Ordering::SeqCst) < 1 {
             std::hint::black_box(());
@@ -68,7 +68,7 @@ fn main() {
 
         // No interrupt this time.
         phys::<u16>(AVAIL).write_volatile(1);
-        kern_miri_zero(data, 1);
+        zero_frames(data, 1);
         request(1, data, 16);
         assert_eq!(used_idx(), 2);
         assert_eq!(used(1), (1, 16));

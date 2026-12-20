@@ -1,8 +1,8 @@
 error: unsupported operation: kernel copy range at $HEX runs from untyped pages into the interpreter allocation at paddr $HEX
   --> tests/fail/kmiri/kernel-copy-untyped-into-allocation.rs:LL:CC
    |
-LL |         kern_miri_copy(buf.as_mut_ptr(), at(LINEAR + DST + 4000), buf.len());
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         kern_miri_copy(buf.as_mut_ptr(), at(LINEAR + DST + 4000), buf.len(), std::ptr::null_mut());
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

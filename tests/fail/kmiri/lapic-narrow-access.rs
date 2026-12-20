@@ -14,6 +14,6 @@ use utils::*;
 fn main() {
     unsafe {
         prepare_paging();
-        kern_miri_mmio_read(at(LINEAR + LAPIC + ID), 1); //~ ERROR: only 4-byte integer accesses to a register are modelled
+        at(LINEAR + LAPIC + ID).read_volatile(); //~ ERROR: only 4-byte integer accesses to a register are modelled
     }
 }

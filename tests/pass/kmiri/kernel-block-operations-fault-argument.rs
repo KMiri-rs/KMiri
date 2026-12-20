@@ -18,7 +18,7 @@ use std::ptr;
 
 use utils::{
     DST, KERNEL, PT, SRC, TypedKind, at, kern_miri_alloc_pages, kern_miri_retype_pages,
-    kern_miri_set_root_page_table, kern_miri_write_bytes,
+    kern_miri_set_root_page_table, write_frames,
 };
 
 // The fixture declares the earlier form of `kern_miri_copy`, without `fault`.
@@ -63,8 +63,8 @@ fn main() {
         kern_miri_alloc_pages(A, 1);
         kern_miri_alloc_pages(B, 1);
         let data: Vec<u8> = (0..0x2000).map(|i| (i % 251) as u8).collect();
-        kern_miri_write_bytes(A, data.as_ptr(), 0x1000);
-        kern_miri_write_bytes(B, data[0x1000..].as_ptr(), 0x1000);
+        write_frames(A, data.as_ptr(), 0x1000);
+        write_frames(B, data[0x1000..].as_ptr(), 0x1000);
         kern_miri_set_root_page_table(PT);
 
         let mut fault = [0usize; 2];

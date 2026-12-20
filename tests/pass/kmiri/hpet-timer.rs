@@ -104,6 +104,9 @@ fn main() {
     // A timer whose comparator is behind the counter when its interrupt is
     // enabled fires at once.
     write(config, route(2));
+    // Interrupts stay off until the halt turns them on: taken before the
+    // halt, the interrupt would leave it without one to end it.
+    irq::disable();
     write(config, TN_ENABLE | route(2));
     irq::halt();
     assert_eq!(runs(), 2);

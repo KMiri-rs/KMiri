@@ -15,7 +15,7 @@ use std::ptr;
 use utils::*;
 
 unsafe extern "Rust" {
-    fn kern_miri_copy_fallible(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
+    fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
     fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
 }
 
@@ -48,14 +48,14 @@ fn main() {
         let mut fault = [0usize; 2];
         let data: Vec<u8> = (0..0x1400).map(|i| (i % 251) as u8).collect();
         // Kernel to user, across the page boundary: 0x400 bytes into A, the rest into B.
-        let done = kern_miri_copy_fallible(at(U + 0xc00), data.as_ptr(), 0x1400, &mut fault);
+        let done = kern_miri_copy(at(U + 0xc00), data.as_ptr(), 0x1400, &mut fault);
         assert_eq!((done, fault), (0x1400, [0, 0]));
         // Each frame holds its own part, as seen through the linear mapping.
         assert_eq!(std::slice::from_raw_parts(at(KERNEL + A + 0xc00), 0x400), &data[..0x400]);
         assert_eq!(std::slice::from_raw_parts(at(KERNEL + B), 0x1000), &data[0x400..]);
         // User to kernel, back.
         let mut buf = vec![0u8; 0x1400];
-        let done = kern_miri_copy_fallible(buf.as_mut_ptr(), at(U + 0xc00), 0x1400, &mut fault);
+        let done = kern_miri_copy(buf.as_mut_ptr(), at(U + 0xc00), 0x1400, &mut fault);
         assert_eq!((done, fault), (0x1400, [0, 0]));
         assert_eq!(buf, data);
     }

@@ -5,7 +5,6 @@
 
 #![allow(dead_code)]
 
-use std::ptr::{read_volatile, write_volatile};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 unsafe extern "Rust" {
@@ -32,11 +31,6 @@ pub fn outl(port: u16, value: u32) {
 #[path = "physical_copy.rs"]
 mod physical_copy;
 
-unsafe extern "Rust" {
-    fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-    fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 /// Where physical address 0 is: 0 on a machine without page tables, the
 /// linear mapping after `map_devices`.
 static LINEAR: AtomicUsize = AtomicUsize::new(0);
@@ -49,34 +43,16 @@ pub fn map_devices() {
     LINEAR.store(physical_copy::LINEAR, Ordering::Relaxed);
 }
 
-/// A load of `size` bytes at physical address `addr`: through the page tables
-/// after `map_devices`, a volatile load where there are none.
+/// A load of `size` bytes at physical address `addr`: a volatile load,
+/// through the page tables after `map_devices`.
 fn load(addr: usize, size: usize) -> u64 {
     let linear = LINEAR.load(Ordering::Relaxed);
-    unsafe {
-        if linear != 0 {
-            return kern_miri_mmio_read(physical_copy::at(linear + addr), size);
-        }
-        match size {
-            1 => read_volatile(addr as *const u8).into(),
-            2 => read_volatile(addr as *const u16).into(),
-            _ => read_volatile(addr as *const u32).into(),
-        }
-    }
+    unsafe { physical_copy::volatile_read(physical_copy::at(linear + addr), size) }
 }
 
 fn store(addr: usize, size: usize, value: u64) {
     let linear = LINEAR.load(Ordering::Relaxed);
-    unsafe {
-        if linear != 0 {
-            return kern_miri_mmio_write(physical_copy::at(linear + addr), size, value);
-        }
-        match size {
-            1 => write_volatile(addr as *mut u8, value as u8),
-            2 => write_volatile(addr as *mut u16, value as u16),
-            _ => write_volatile(addr as *mut u32, value as u32),
-        }
-    }
+    unsafe { physical_copy::volatile_write(physical_copy::at(linear + addr), size, value) }
 }
 
 /// The 4 bytes at physical address `addr`.

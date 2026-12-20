@@ -57,7 +57,7 @@ fn main() {
         kern_miri_pool_born(block(POOL_SIZE), 0x1000, 0x1000);
         assert_eq!(block(POOL_SIZE).offset_from(block(POOL_SIZE - 0x40)), 0x40);
         block(POOL_SIZE).write(1);
-        kern_miri_pool_died(block(POOL_SIZE));
+        kern_miri_pool_died(block(POOL_SIZE), 0x1000);
 
         // The objects go back to their allocator, which links them into its
         // free list through the pool.
@@ -65,7 +65,7 @@ fn main() {
         freed.cast::<usize>().write(0);
         kern_miri_object_died(object.cast());
 
-        kern_miri_pool_died(block(0));
+        kern_miri_pool_died(block(0), POOL_SIZE);
         kern_miri_dealloc_pages(utils::DST, 2);
         utils::kern_miri_alloc_pages(utils::DST, 2);
         kern_miri_pool_born(block(0), POOL_SIZE, 0x1000);

@@ -31,8 +31,8 @@ fn main() {
         let obj = kern_miri_object_born(ptr::with_exposed_provenance_mut(LINEAR + DST), 8192, 4096);
 
         let pattern: [u8; 100] = core::array::from_fn(|i| i as u8 + 1);
-        kern_miri_write_bytes(SRC, pattern.as_ptr(), pattern.len());
-        kern_miri_copy(at(LINEAR + DST + 4046), at(LINEAR + SRC), pattern.len());
+        write_frames(SRC, pattern.as_ptr(), pattern.len());
+        kern_miri_copy(at(LINEAR + DST + 4046), at(LINEAR + SRC), pattern.len(), std::ptr::null_mut());
         for i in 0..100 {
             assert_eq!(obj.add(4046 + i).read(), i as u8 + 1);
         }
@@ -40,9 +40,9 @@ fn main() {
         for i in 0..10 {
             obj.add(10 + i).write(0xa0 + i as u8);
         }
-        kern_miri_copy(at(LINEAR + SRC + 200), at(LINEAR + DST + 10), 10);
+        kern_miri_copy(at(LINEAR + SRC + 200), at(LINEAR + DST + 10), 10, std::ptr::null_mut());
         let mut out = [0u8; 10];
-        kern_miri_copy(out.as_mut_ptr().cast(), at(LINEAR + SRC + 200), out.len());
+        kern_miri_copy(out.as_mut_ptr().cast(), at(LINEAR + SRC + 200), out.len(), std::ptr::null_mut());
         assert_eq!(out, core::array::from_fn(|i| 0xa0 + i as u8));
     }
 }

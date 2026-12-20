@@ -14,6 +14,6 @@ fn main() {
     unsafe {
         frames();
         let _object = kern_miri_vmap_born(utils::at(VM), 0x3000);
-        kern_miri_pool_died(linear(1, 0)); //~ ERROR: goes back to the page allocator while the vmap object
+        kern_miri_pool_died(linear(1, 0), 0x1000); //~ ERROR: goes back to the page allocator while the vmap object
     }
 }

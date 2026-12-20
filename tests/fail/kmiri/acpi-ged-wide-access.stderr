@@ -1,8 +1,8 @@
 error: unsupported operation: ACPI GED registers: a 2-byte access of type `u16` at $HEX; only 1-byte integer accesses are modelled
   --> tests/fail/kmiri/acpi-ged-wide-access.rs:LL:CC
    |
-LL |         kern_miri_mmio_read(at(LINEAR + $HEX_0200), 2);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         at(LINEAR + $HEX_0200).cast::<u16>().read_volatile();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

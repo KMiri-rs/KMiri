@@ -30,7 +30,7 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 2);
-        kern_miri_zero(SRC, 1);
+        zero_frames(SRC, 1);
         kern_miri_copy_untyped(LINEAR + SRC + 4096, LINEAR + SRC + 4090, 16);
         kern_miri_retype_pages(SRC, 2, TypedKind::Slab, 1);
         // Byte 6 came from the uninitialized second source page.

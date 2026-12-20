@@ -15,13 +15,13 @@ use tlb::*;
 use utils::*;
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 /// The frames of the stack of `other`, in the window at `LINEAR`.
@@ -34,7 +34,7 @@ static LOCAL: AtomicPtr<u64> = AtomicPtr::new(std::ptr::null_mut());
 fn victim(_: usize) {
     let mut local = 5u64;
     LOCAL.store(&raw mut local, Ordering::SeqCst);
-    unsafe { miri_switch_to(OTHER.load(Ordering::SeqCst)) };
+    unsafe { kern_miri_context_switch(OTHER.load(Ordering::SeqCst)) };
 }
 
 fn other(_: usize) {
@@ -55,13 +55,13 @@ fn main() {
         map(1, B | PRESENT | WRITABLE);
         kern_miri_alloc_pages(OTHER_STACK, 4);
         VICTIM.store(
-            miri_create_new_thread(victim, 0, U + 2 * PAGE, 2 * PAGE),
+            kern_miri_context_create(victim, 0, U + 2 * PAGE, 2 * PAGE),
             Ordering::SeqCst,
         );
         OTHER.store(
-            miri_create_new_thread(other, 0, LINEAR + OTHER_STACK + 4 * PAGE, 4 * PAGE),
+            kern_miri_context_create(other, 0, LINEAR + OTHER_STACK + 4 * PAGE, 4 * PAGE),
             Ordering::SeqCst,
         );
-        miri_switch_to(VICTIM.load(Ordering::SeqCst));
+        kern_miri_context_switch(VICTIM.load(Ordering::SeqCst));
     }
 }

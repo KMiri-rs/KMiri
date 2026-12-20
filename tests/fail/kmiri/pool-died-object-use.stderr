@@ -14,8 +14,8 @@ LL |         let object = kern_miri_object_born(block(0x40), 24, 8).cast::<u64>(
 help: ALLOC was deallocated here:
   --> tests/fail/kmiri/pool-died-object-use.rs:LL:CC
    |
-LL |         kern_miri_pool_died(block(0));
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |         kern_miri_pool_died(block(0), POOL_SIZE);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

@@ -27,7 +27,7 @@ fn main() {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 2);
         kern_miri_alloc_pages(DST, 2);
-        kern_miri_zero(SRC, 2);
+        zero_frames(SRC, 2);
         kern_miri_copy_untyped(LINEAR + DST + 4090, LINEAR + SRC + 4090, 16);
         kern_miri_retype_pages(DST, 2, TypedKind::Slab, 1);
         let p = ptr::with_exposed_provenance::<u8>(LINEAR + DST + 4090);

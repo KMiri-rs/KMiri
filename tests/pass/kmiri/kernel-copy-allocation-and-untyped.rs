@@ -22,10 +22,10 @@ fn main() {
         kern_miri_alloc_pages(SRC, 1);
 
         let pattern: [u8; 17] = core::array::from_fn(|i| i as u8 + 1);
-        kern_miri_copy(at(LINEAR + SRC + 5), pattern.as_ptr().cast(), pattern.len());
+        kern_miri_copy(at(LINEAR + SRC + 5), pattern.as_ptr().cast(), pattern.len(), std::ptr::null_mut());
 
         let mut back = [0u8; 17];
-        kern_miri_copy(back.as_mut_ptr().cast(), at(LINEAR + SRC + 5), back.len());
+        kern_miri_copy(back.as_mut_ptr().cast(), at(LINEAR + SRC + 5), back.len(), std::ptr::null_mut());
         assert_eq!(back, pattern);
     }
 }

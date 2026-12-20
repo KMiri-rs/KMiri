@@ -1,7 +1,7 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
 //! A page allocator takes a block back in parts: a block of two pages, one
-//! page at a time (`kern_miri_pool_part_died`). What is left of the block
+//! page at a time (`kern_miri_pool_died`). What is left of the block
 //! stays usable, the page that went back can be handed out again as a block
 //! of its own, and the allocation of the first block ends with its last part.
 //! Two blocks that were handed out one by one can also go back at once.
@@ -25,7 +25,7 @@ fn main() {
         // The second page goes back, with an object on it.
         let object = kern_miri_object_born(block(0x1100), 16, 8).cast::<u64>();
         object.write(4);
-        kern_miri_pool_part_died(block(0x1000), 0x1000);
+        kern_miri_pool_died(block(0x1000), 0x1000);
         kern_miri_dealloc_pages(utils::DST + 0x1000, 1);
         assert_eq!(block(0x10).cast::<u64>().read(), 1);
         assert_eq!(*kept, 3);
@@ -39,8 +39,8 @@ fn main() {
         assert_eq!(block(0x1010).cast::<u64>().read(), 6);
         assert_eq!(block(0xff8).cast::<u64>().read(), 5);
 
-        // What is left of the first block goes back: as the pool that starts there.
-        kern_miri_pool_died(block(0));
+        // What is left of the first block goes back.
+        kern_miri_pool_died(block(0), 0x1000);
         kern_miri_dealloc_pages(utils::DST, 1);
         assert_eq!(block(0x1010).cast::<u64>().read(), 6);
 
@@ -48,7 +48,7 @@ fn main() {
         utils::kern_miri_alloc_pages(utils::DST, 1);
         kern_miri_pool_born(block(0), 0x1000, 0x1000);
         block(0).cast::<u64>().write(7);
-        kern_miri_pool_part_died(block(0), POOL_SIZE);
+        kern_miri_pool_died(block(0), POOL_SIZE);
         kern_miri_dealloc_pages(utils::DST, 2);
 
         // And the pages are one block again.

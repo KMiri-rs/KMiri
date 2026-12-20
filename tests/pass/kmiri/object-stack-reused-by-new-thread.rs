@@ -16,13 +16,13 @@ fn block(offset: usize) -> *mut u8 {
 }
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
     fn miri_switch_to_after_return(thread: usize);
 }
 
@@ -38,7 +38,7 @@ fn old_thread(_: usize) {
     let local = std::hint::black_box([1u64; 8]);
     assert_eq!(local[0], 1);
     // Switches away and is never resumed, as an exiting kernel thread does.
-    unsafe { miri_switch_to(REAPER.load(Ordering::SeqCst)) };
+    unsafe { kern_miri_context_switch(REAPER.load(Ordering::SeqCst)) };
     unreachable!();
 }
 
@@ -52,7 +52,7 @@ fn reaper(_: usize) {
         let stack = std::ptr::with_exposed_provenance_mut::<u8>(STACK_PTR.load(Ordering::SeqCst));
         kern_miri_object_died(stack);
         let stack = kern_miri_object_born(block(0), STACK, 16);
-        let new = miri_create_new_thread(new_thread, 5, stack.addr() + STACK, STACK);
+        let new = kern_miri_context_create(new_thread, 5, stack.addr() + STACK, STACK);
         // Hands over once this entry returns, so only the old thread is left
         // unfinished, and it has ended with its stack.
         miri_switch_to_after_return(new);
@@ -63,10 +63,10 @@ fn main() {
     unsafe {
         let stack = kern_miri_object_born(block(0), STACK, 16);
         STACK_PTR.store(stack.expose_provenance(), Ordering::SeqCst);
-        let old = miri_create_new_thread(old_thread, 0, stack.addr() + STACK, STACK);
+        let old = kern_miri_context_create(old_thread, 0, stack.addr() + STACK, STACK);
         OLD.store(old, Ordering::SeqCst);
-        REAPER.store(miri_create_new_thread(reaper, 0, 0x6000000, 0x100000), Ordering::SeqCst);
-        miri_switch_to(old);
+        REAPER.store(kern_miri_context_create(reaper, 0, 0x6000000, 0x100000), Ordering::SeqCst);
+        kern_miri_context_switch(old);
     }
     assert_eq!(DONE.load(Ordering::SeqCst), 5);
 }

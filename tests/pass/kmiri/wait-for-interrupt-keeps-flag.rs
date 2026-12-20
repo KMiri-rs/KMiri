@@ -11,7 +11,7 @@ mod irq;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 unsafe extern "Rust" {
-    fn kern_miri_wait_for_interrupt();
+    fn kern_miri_wait_for_interrupt(enable_irq: bool);
     fn kern_miri_irq_is_enabled() -> bool;
 }
 
@@ -28,7 +28,7 @@ fn main() {
     irq::disable();
     let deadline = clint::mtime() + 1_000_000;
     clint::set_mtimecmp(0, deadline);
-    unsafe { kern_miri_wait_for_interrupt() };
+    unsafe { kern_miri_wait_for_interrupt(false) };
     // Woken by the pending timer interrupt, which was not taken.
     assert!(clint::mtime() >= deadline);
     assert!(!unsafe { kern_miri_irq_is_enabled() });

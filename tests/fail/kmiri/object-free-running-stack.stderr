@@ -10,7 +10,7 @@ LL |     unsafe { kern_miri_object_died(std::ptr::with_exposed_provenance_mut(st
 note: the current function got called indirectly due to this code
   --> tests/fail/kmiri/object-free-running-stack.rs:LL:CC
    |
-LL |           let thread = miri_create_new_thread(
+LL |           let thread = kern_miri_context_create(
    |  ______________________^
 LL | |             entry,
 LL | |             stack.expose_provenance(),

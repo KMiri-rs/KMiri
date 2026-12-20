@@ -14,7 +14,7 @@ fn main() {
     unsafe {
         pool();
         block(0x10).cast::<u64>().write(1);
-        kern_miri_pool_died(block(0));
+        kern_miri_pool_died(block(0), POOL_SIZE);
         block(0x10).cast::<u64>().read(); //~ ERROR: Undefined Behavior
     }
 }

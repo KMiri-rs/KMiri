@@ -11,7 +11,7 @@ unsafe extern "Rust" {
     pub fn kern_miri_dealloc_pages(paddr: usize, count: usize);
     pub fn kern_miri_tlb_flush_addr(vaddr: usize);
     pub fn kern_miri_tlb_flush_all(global: bool);
-    fn kern_miri_copy_fallible(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
+    fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
 }
 
 pub const U: usize = 0x4000_0000;
@@ -38,8 +38,8 @@ pub unsafe fn prepare() {
     pte(pd, (U >> 21) & 511, (PT + 3 * PAGE) | PRESENT | WRITABLE);
     kern_miri_alloc_pages(A, 1);
     kern_miri_alloc_pages(B, 1);
-    kern_miri_write_bytes(A, &0xa0u8, 1);
-    kern_miri_write_bytes(B, &0xb0u8, 1);
+    write_frames(A, &0xa0u8, 1);
+    write_frames(B, &0xb0u8, 1);
     kern_miri_set_root_page_table(PT);
 }
 
@@ -51,7 +51,7 @@ pub unsafe fn map(page: usize, entry: usize) {
 /// Reads the first byte of user page `page`.
 pub fn read(page: usize) -> u8 {
     let (mut byte, mut fault) = (0u8, [0usize; 2]);
-    let done = unsafe { kern_miri_copy_fallible(&mut byte, at(U + page * PAGE), 1, &mut fault) };
+    let done = unsafe { kern_miri_copy(&mut byte, at(U + page * PAGE), 1, &mut fault) };
     assert_eq!((done, fault), (1, [0, 0]));
     byte
 }
@@ -59,6 +59,6 @@ pub fn read(page: usize) -> u8 {
 /// Writes the first byte of user page `page`.
 pub fn write(page: usize, byte: u8) {
     let mut fault = [0usize; 2];
-    let done = unsafe { kern_miri_copy_fallible(at(U + page * PAGE), &byte, 1, &mut fault) };
+    let done = unsafe { kern_miri_copy(at(U + page * PAGE), &byte, 1, &mut fault) };
     assert_eq!((done, fault), (1, [0, 0]));
 }

@@ -10,7 +10,7 @@ unsafe extern "Rust" {
     fn kern_miri_set_timer_vector(vector: u8);
     fn kern_miri_test_raise_irq(vector: u8);
     fn kern_miri_send_ipi(cpu: usize, vector: u8);
-    fn kern_miri_halt();
+    fn kern_miri_wait_for_interrupt(enable_irq: bool);
     fn kern_miri_irq_source_set_enabled(vector: u8, enabled: bool);
     fn kern_miri_irq_source_is_pending(vector: u8) -> bool;
 }
@@ -60,7 +60,7 @@ pub fn disable() {
 }
 
 pub fn halt() {
-    unsafe { kern_miri_halt() }
+    unsafe { kern_miri_wait_for_interrupt(true) }
 }
 
 pub fn set_source_enabled(vector: u8, enabled: bool) {

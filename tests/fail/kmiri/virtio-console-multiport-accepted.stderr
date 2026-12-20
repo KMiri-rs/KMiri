@@ -1,22 +1,24 @@
 error: unsupported operation: virtio-mmio at $HEX: the driver accepted features 0x2, which the device offers as on QEMU but KMiri does not model
-  --> tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
+  --> tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
    |
-LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), size, value.into()) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |             4 => ptr.cast::<u32>().write_volatile(value as u32),
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
    = note: stack backtrace:
-           0: utils::reg_write
+           0: utils::physical_copy::volatile_write
+               at tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
+           1: utils::reg_write
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           1: utils::reset_queues
+           2: utils::reset_queues
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           2: utils::init_queues
+           3: utils::init_queues
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           3: utils::init_device_queues
+           4: utils::init_device_queues
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           4: utils::init_device
+           5: utils::init_device
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           5: main
+           6: main
                at tests/fail/kmiri/virtio-console-multiport-accepted.rs:LL:CC
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace

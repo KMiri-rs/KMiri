@@ -28,11 +28,11 @@ fn main() {
         assert_eq!(ecam_read(0, 0, 4), 0x29c0_8086);
         assert_eq!(ecam_read(1, 0, 4), 0x1044_1af4);
         assert_eq!(port_read(1, 0, 4), 0x1044_1af4);
-        let read = |address: usize| kern_miri_mmio_read(at(LINEAR + address), 4);
+        let read = |address: usize| at(LINEAR + address).cast::<u32>().read_volatile();
         assert_eq!(read(ecam_address(0, 31, 7, 0xffc)), 0xffff_ffff, "last function of bus 0");
         assert_eq!(read(ecam_address(1, 1, 0, 0)), 0, "bus 1");
         let command = ecam_read(1, 4, 2);
-        kern_miri_mmio_write(at(LINEAR + ecam_address(1, 1, 0, 4)), 4, 0x6);
+        at(LINEAR + ecam_address(1, 1, 0, 4)).cast::<u32>().write_volatile(0x6);
         assert_eq!(read(ecam_address(1, 1, 0, 4)), 0, "bus 1 after a write");
         assert_eq!(ecam_read(1, 4, 2), command, "the device on bus 0 is untouched");
 

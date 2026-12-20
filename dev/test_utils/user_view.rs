@@ -12,7 +12,7 @@ use super::utils::*;
 
 unsafe extern "Rust" {
     pub fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
-    pub fn kern_miri_pool_died(ptr: *mut u8);
+    pub fn kern_miri_pool_died(ptr: *mut u8, size: usize);
     pub fn kern_miri_user_step(
         ctx: usize,
         pc: *mut usize,

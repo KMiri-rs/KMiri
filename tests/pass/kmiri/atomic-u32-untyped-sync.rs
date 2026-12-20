@@ -15,8 +15,13 @@ use std::hint::spin_loop;
 use utils::*;
 
 extern "Rust" {
-    fn kern_miri_atomic_load_u32(ptr: *const u32) -> u32;
-    fn kern_miri_atomic_cmpxchg_u32(ptr: *mut u32, old_val: u32, new_val: u32) -> u32;
+    fn kern_miri_atomic_load_u32(ptr: *const u32, fault: *mut [usize; 2]) -> u32;
+    fn kern_miri_atomic_cmpxchg_u32(
+        ptr: *mut u32,
+        old_val: u32,
+        new_val: u32,
+        fault: *mut [usize; 2],
+    ) -> u32;
 }
 
 struct Plain(UnsafeCell<usize>);
@@ -32,17 +37,17 @@ fn flag() -> *mut u32 {
 
 fn entry(_: usize) {
     unsafe { *X.0.get() = 1 };
-    assert_eq!(unsafe { kern_miri_atomic_cmpxchg_u32(flag(), 0, 1) }, 0);
+    assert_eq!(unsafe { kern_miri_atomic_cmpxchg_u32(flag(), 0, 1, std::ptr::null_mut()) }, 0);
 }
 
 fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
-        kern_miri_zero(SRC, 1);
+        zero_frames(SRC, 1);
     }
     smp::start_with_stack(1, entry, 0, CPU1_STACK_END);
-    while unsafe { kern_miri_atomic_load_u32(flag()) } == 0 {
+    while unsafe { kern_miri_atomic_load_u32(flag(), std::ptr::null_mut()) } == 0 {
         spin_loop();
     }
     unsafe { *X.0.get() = 2 };

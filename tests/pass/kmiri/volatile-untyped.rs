@@ -30,7 +30,7 @@ fn main() {
 
         volatile_set_memory(at(LINEAR + SRC + 4000), 0xab, 300);
         let mut back = [0u8; 300];
-        kern_miri_copy(back.as_mut_ptr(), at(LINEAR + SRC + 4000), back.len());
+        kern_miri_copy(back.as_mut_ptr(), at(LINEAR + SRC + 4000), back.len(), std::ptr::null_mut());
         assert_eq!(back, [0xab; 300]);
 
         let p = at(LINEAR + SRC + 8).cast::<u64>();
@@ -43,7 +43,7 @@ fn main() {
 
         volatile_set_memory(at(LINEAR + DST).cast::<u32>(), 0x5a, 4);
         let mut words = [0u32; 4];
-        kern_miri_copy(words.as_mut_ptr().cast(), at(LINEAR + DST), 16);
+        kern_miri_copy(words.as_mut_ptr().cast(), at(LINEAR + DST), 16, std::ptr::null_mut());
         assert_eq!(words, [0x5a5a_5a5a; 4]);
 
         let mut local = 0u32;

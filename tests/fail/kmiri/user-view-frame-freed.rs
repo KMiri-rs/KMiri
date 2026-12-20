@@ -18,7 +18,7 @@ fn main() {
         fill(B, 0, 0x400, 0);
         let buf: &[u8] = std::slice::from_raw_parts(at(U + 0xc00), 0x800);
         unmap(1);
-        kern_miri_pool_died(phys(B, 0));
+        kern_miri_pool_died(phys(B, 0), 0x1000);
         let _ = buf[0x100]; //~ ERROR: has been freed
     }
 }

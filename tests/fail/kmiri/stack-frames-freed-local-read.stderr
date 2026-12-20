@@ -20,8 +20,8 @@ LL |         kern_miri_dealloc_pages(A, 1);
 note: the current function got called indirectly due to this code
   --> tests/fail/kmiri/stack-frames-freed-local-read.rs:LL:CC
    |
-LL |             miri_create_new_thread(other, 0, LINEAR + OTHER_STACK + 4 * PAGE, 4 * PAGE),
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |             kern_miri_context_create(other, 0, LINEAR + OTHER_STACK + 4 * PAGE, 4 * PAGE),
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

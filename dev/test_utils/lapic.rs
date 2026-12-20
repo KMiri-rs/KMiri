@@ -5,11 +5,6 @@
 
 use super::utils::*;
 
-unsafe extern "Rust" {
-    pub fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-    pub fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 /// The physical address of the local APIC's registers (`[lapic]` default).
 pub const LAPIC: usize = 0xfee0_0000;
 
@@ -31,11 +26,11 @@ pub const LVT_PERIODIC: u32 = 1 << 17;
 pub const DIVIDE_BY_1: u32 = 0xb;
 
 pub fn read(reg: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + LAPIC + reg), 4) as u32 }
+    unsafe { at(LINEAR + LAPIC + reg).cast::<u32>().read_volatile() }
 }
 
 pub fn write(reg: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + LAPIC + reg), 4, value.into()) }
+    unsafe { at(LINEAR + LAPIC + reg).cast::<u32>().write_volatile(value.into()) }
 }
 
 /// Whether `vector` is pending on this CPU, from the request register.

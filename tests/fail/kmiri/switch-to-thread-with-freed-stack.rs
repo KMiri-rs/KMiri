@@ -14,13 +14,13 @@ fn block(offset: usize) -> *mut u8 {
 }
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,7 +30,7 @@ static OTHER: AtomicUsize = AtomicUsize::new(0);
 static STACK_PTR: AtomicUsize = AtomicUsize::new(0);
 
 fn victim(_: usize) {
-    unsafe { miri_switch_to(OTHER.load(Ordering::SeqCst)) };
+    unsafe { kern_miri_context_switch(OTHER.load(Ordering::SeqCst)) };
 }
 
 fn other(_: usize) {
@@ -38,7 +38,7 @@ fn other(_: usize) {
         kern_miri_object_died(std::ptr::with_exposed_provenance_mut(
             STACK_PTR.load(Ordering::SeqCst),
         ));
-        miri_switch_to(VICTIM.load(Ordering::SeqCst)); //~ ERROR: stack was freed
+        kern_miri_context_switch(VICTIM.load(Ordering::SeqCst)); //~ ERROR: stack was freed
     }
 }
 
@@ -47,10 +47,10 @@ fn main() {
         let stack = kern_miri_object_born(block(0), 0x10000, 16);
         STACK_PTR.store(stack.expose_provenance(), Ordering::SeqCst);
         VICTIM.store(
-            miri_create_new_thread(victim, 0, stack.addr() + 0x10000, 0x10000),
+            kern_miri_context_create(victim, 0, stack.addr() + 0x10000, 0x10000),
             Ordering::SeqCst,
         );
-        OTHER.store(miri_create_new_thread(other, 0, 0x6000000, 0x100000), Ordering::SeqCst);
-        miri_switch_to(VICTIM.load(Ordering::SeqCst));
+        OTHER.store(kern_miri_context_create(other, 0, 0x6000000, 0x100000), Ordering::SeqCst);
+        kern_miri_context_switch(VICTIM.load(Ordering::SeqCst));
     }
 }

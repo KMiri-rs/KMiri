@@ -13,10 +13,10 @@ help: the accessed tag <TAG> was created here, in the initial state Reserved
 LL |         let kept = keep(buf);
    |                    ^^^^^^^^^
 help: the accessed tag <TAG> later transitioned to Disabled due to a foreign write access at offsets [0x0..0x20]
-  --> tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+  --> tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
    |
-LL |     unsafe { kern_miri_mmio_write(at(LINEAR + bar + offset), size, value) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |             2 => ptr.cast::<u16>().write_volatile(value as u16),
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: this transition corresponds to a loss of read and write permissions
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace

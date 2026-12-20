@@ -34,7 +34,7 @@ fn main() {
         assert_eq!(ecam_read(2, 2, 2), 0x1042);
         assert_eq!(ecam_read(2, 3, 1), 0x10);
         assert_eq!(ecam_read(3, 0, 4), 0xffff_ffff, "no device");
-        let read = |address: usize| kern_miri_mmio_read(at(LINEAR + address), 4);
+        let read = |address: usize| at(LINEAR + address).cast::<u32>().read_volatile();
         assert_eq!(read(ecam_address(0, 2, 1, 0)), 0xffff_ffff, "function 1");
         assert_eq!(read(ecam_address(1, 2, 0, 0)), 0xffff_ffff, "bus 1");
         assert_eq!(read(ecam_address(0, 2, 0, 0x100)), 0xffff_ffff, "extended space");
@@ -44,7 +44,7 @@ fn main() {
         assert_eq!(port_read(1, 4, 2), 0x4);
         port_write(1, 4, 2, 0x6);
         assert_eq!(ecam_read(1, 4, 2), 0x6);
-        kern_miri_mmio_write(at(LINEAR + ecam_address(1, 2, 0, 4)), 4, 0xffff);
+        at(LINEAR + ecam_address(1, 2, 0, 4)).cast::<u32>().write_volatile(0xffff);
         assert_eq!(ecam_read(2, 4, 2), 0x2, "no device in bus 1");
         ecam_write(3, 4, 2, 0xffff);
         assert_eq!(ecam_read(3, 4, 2), 0xffff);

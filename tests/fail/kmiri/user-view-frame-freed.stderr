@@ -14,8 +14,8 @@ LL |         let buf: &[u8] = std::slice::from_raw_parts(at(U + $HEX), $HEX);
 help: ALLOC was deallocated here:
   --> tests/fail/kmiri/user-view-frame-freed.rs:LL:CC
    |
-LL |         kern_miri_pool_died(phys(B, 0));
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |         kern_miri_pool_died(phys(B, 0), $HEX);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

@@ -7,13 +7,13 @@ static THREADS: [AtomicUsize; TASKS] = [const { AtomicUsize::new(0) }; TASKS];
 static FINISHED: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
     fn miri_switch_to_after_return(thread: usize);
 }
 
@@ -31,10 +31,10 @@ fn main() {
     unsafe {
         for index in 0..TASKS {
             let thread =
-                miri_create_new_thread(entry, index, 0x7000000 + index * 0x200000, 0x100000);
+                kern_miri_context_create(entry, index, 0x7000000 + index * 0x200000, 0x100000);
             THREADS[index].store(thread, Ordering::SeqCst);
         }
-        miri_switch_to(THREADS[0].load(Ordering::SeqCst));
+        kern_miri_context_switch(THREADS[0].load(Ordering::SeqCst));
     }
     assert_eq!(FINISHED.load(Ordering::SeqCst), TASKS);
 }

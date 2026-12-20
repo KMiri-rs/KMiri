@@ -1,8 +1,8 @@
 error: Undefined Behavior: memory access failed: attempting to access 20 bytes, but got ALLOC which is only 16 bytes from the end of the allocation
   --> tests/fail/kmiri/kernel-copy-out-of-bounds.rs:LL:CC
    |
-LL |         kern_miri_copy(at(LINEAR + SRC), buf.as_ptr().cast(), 20);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+LL |         kern_miri_copy(at(LINEAR + SRC), buf.as_ptr().cast(), 20, std::ptr::null_mut());
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
    |
    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information

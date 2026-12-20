@@ -10,11 +10,6 @@ mod physical_copy;
 
 pub use physical_copy::*;
 
-unsafe extern "Rust" {
-    pub fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-    pub fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 /// The physical address of the device's registers, as in `virtio-console.toml`.
 pub const DEVICE: usize = 0x1000_8000;
 pub const RECEIVEQ: usize = 0;
@@ -35,11 +30,11 @@ pub fn rings(queue: usize) -> usize {
 }
 
 pub unsafe fn reg_read(offset: usize, size: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + DEVICE + offset), size) as u32 }
+    unsafe { volatile_read(at(LINEAR + DEVICE + offset), size) as u32 }
 }
 
 pub unsafe fn reg_write(offset: usize, size: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), size, value.into()) }
+    unsafe { volatile_write(at(LINEAR + DEVICE + offset), size, value.into()) }
 }
 
 /// Physical memory at `paddr` as a pointer to `T`, through `LINEAR`.
@@ -65,7 +60,7 @@ pub unsafe fn init_queues(device: u32, features: u64, queues: &[usize]) {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 3);
         kern_miri_alloc_pages(BUFFERS, 1);
-        kern_miri_zero(BUFFERS, 1);
+        zero_frames(BUFFERS, 1);
         reset_queues(device, features, queues);
     }
 }
@@ -74,7 +69,7 @@ pub unsafe fn init_queues(device: u32, features: u64, queues: &[usize]) {
 pub unsafe fn reset_queues(device: u32, features: u64, queues: &[usize]) {
     unsafe {
         reg_write(0x070, 4, 0);
-        kern_miri_zero(SRC, 3);
+        zero_frames(SRC, 3);
         assert_eq!(reg_read(0x000, 4), 0x7472_6976);
         assert_eq!(reg_read(0x004, 4), 2);
         assert_eq!(reg_read(0x008, 4), device, "the device ID");

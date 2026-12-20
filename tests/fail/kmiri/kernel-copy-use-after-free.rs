@@ -18,6 +18,6 @@ fn main() {
         let obj = Box::new([7u8; 16]);
         let stale = obj.as_ptr();
         drop(obj);
-        kern_miri_copy(at(LINEAR + SRC), stale, 16); //~ ERROR: Undefined Behavior
+        kern_miri_copy(at(LINEAR + SRC), stale, 16, std::ptr::null_mut()); //~ ERROR: Undefined Behavior
     }
 }

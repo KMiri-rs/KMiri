@@ -59,7 +59,7 @@ fn main() {
         init_device();
         let data = DST;
         kern_miri_alloc_pages(data, 1);
-        kern_miri_zero(data, 1);
+        zero_frames(data, 1);
         ioapic_write(rte(PIN) + 1, 0);
         ioapic_write(rte(PIN), u32::from(VECTOR));
 

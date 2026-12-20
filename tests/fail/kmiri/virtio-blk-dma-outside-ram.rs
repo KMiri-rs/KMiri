@@ -12,6 +12,6 @@ fn main() {
     unsafe {
         init_device();
         submit(T_IN, 1, 0x0800_0000);
-        kern_miri_mmio_write(at(LINEAR + DEVICE + 0x050), 4, 0); //~ ERROR: outside RAM
+        at(LINEAR + DEVICE + 0x050).cast::<u32>().write_volatile(0); //~ ERROR: outside RAM
     }
 }

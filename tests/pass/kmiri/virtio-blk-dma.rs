@@ -26,7 +26,7 @@ static mut BUF: [u8; 512] = [0; 512];
 fn main() {
     unsafe {
         init_device();
-        assert_eq!(kern_miri_mmio_read(at(LINEAR + DEVICE + 0x100), 8), 8, "capacity");
+        assert_eq!(at(LINEAR + DEVICE + 0x100).cast::<u64>().read_volatile(), 8, "capacity");
 
         let data = DST;
         kern_miri_alloc_pages(data, 1);
@@ -52,7 +52,7 @@ fn main() {
         assert_eq!(request(T_IN, 8, data), 1, "VIRTIO_BLK_S_IOERR");
         assert_eq!(phys::<u8>(data).read_volatile(), 0x5a, "no data written");
 
-        assert_eq!(kern_miri_mmio_read(at(LINEAR + DEVICE + 0x200), 4), 0);
+        assert_eq!(at(LINEAR + DEVICE + 0x200).cast::<u32>().read_volatile(), 0);
 
         reg_write(0x070, 0);
         reg_write(0x070, 1 | 2);

@@ -23,10 +23,10 @@ fn main() {
         for (i, b) in buf[..8].iter_mut().enumerate() {
             b.write(i as u8 + 1);
         }
-        kern_miri_copy(at(LINEAR + SRC), buf.as_ptr().cast(), buf.len());
+        kern_miri_copy(at(LINEAR + SRC), buf.as_ptr().cast(), buf.len(), std::ptr::null_mut());
 
         let mut back = [MaybeUninit::<u8>::uninit(); 16];
-        kern_miri_copy(back.as_mut_ptr().cast(), at(LINEAR + SRC), back.len());
+        kern_miri_copy(back.as_mut_ptr().cast(), at(LINEAR + SRC), back.len(), std::ptr::null_mut());
         for i in 0..8 {
             assert_eq!(back[i].assume_init(), i as u8 + 1);
         }

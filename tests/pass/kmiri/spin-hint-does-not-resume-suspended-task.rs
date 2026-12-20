@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static RAN: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 fn task(_: usize) {
@@ -22,11 +22,11 @@ fn task(_: usize) {
 }
 
 fn main() {
-    let thread = unsafe { miri_create_new_thread(task, 0, 0x7000000, 0x100000) };
+    let thread = unsafe { kern_miri_context_create(task, 0, 0x7000000, 0x100000) };
     for _ in 0..200 {
         spin_loop();
     }
     assert!(!RAN.load(Ordering::SeqCst));
-    unsafe { miri_switch_to(thread) };
+    unsafe { kern_miri_context_switch(thread) };
     assert!(RAN.load(Ordering::SeqCst));
 }
