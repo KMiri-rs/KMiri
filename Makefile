@@ -168,7 +168,8 @@ endef
 
 # A read through a freed `Vec` buffer, or a second free of it, must be reported
 # as a use-after-free in the test's own code, though the buffer pointer only
-# carries the slot's address and the slot may be reused.
+# carries the slot's address and the slot may be reused. So must a read of an
+# item that went back to its `DynCpuLocalChunk`.
 define RUN_HEAP_UAF_TEST
 log=$$(mktemp); \
 if (cd $(PROJ)/tests/$(1) && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1; then \
@@ -179,6 +180,24 @@ if grep -qE "Undefined Behavior: .*(has been freed|use-after-free)" "$$log" && g
 	echo "Observed expected use-after-free."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "$(1) failed without the expected use-after-free"; exit 1; \
+fi
+endef
+
+# A read through a pointer to one item of a `DynCpuLocalChunk`, one item
+# further, must be reported as an access past the end of the item: OSTD tells
+# KMiri about every item that the chunk hands out, so an item is an allocation
+# of its own though the frames of the chunk are one piece of memory. A control
+# read of the item itself must succeed first.
+define RUN_DYN_CPU_LOCAL_ITEM_OOB_TEST
+log=$$(mktemp); \
+if (cd $(PROJ)/tests/dyn-cpu-local-item-oob && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1; then \
+	cat "$$log"; rm -f "$$log"; echo "dyn-cpu-local-item-oob unexpectedly completed without aborting"; exit 1; \
+fi; \
+cat "$$log"; \
+if grep -qF "dyn-cpu-local-item-oob: control ok" "$$log" && grep -q "Undefined Behavior: memory access failed: attempting to access 8 bytes, but got .* which is at or beyond the end of the allocation of size 8 bytes" "$$log" && grep -qF "tests/dyn-cpu-local-item-oob/src/lib.rs" "$$log"; then \
+	echo "Observed expected read past the end of the item."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "dyn-cpu-local-item-oob failed without the expected read past the end of the item"; exit 1; \
 fi
 endef
 
@@ -559,7 +578,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    segment-wrapped-size \
                    ram-size-small \
                    mmio-floating-bus \
-                   dyn-cpu-local \
+                   dyn-cpu-local dyn-cpu-local-item-oob dyn-cpu-local-item-uaf \
                    dma-immutable-static \
                    dma-immutable-static-irq \
                    dma-stale-buffer \
@@ -657,8 +676,10 @@ asterinas-test-all: install install-osdk
 			$(RUN_FRAME_FROM_UNUSED_TEST); \
 		elif [ "$${test}" = memory-map-hole-unbacked ]; then \
 			$(RUN_MEMORY_MAP_HOLE_UNBACKED_TEST); \
-		elif [ "$${test}" = heap-vec-raw-uaf ] || [ "$${test}" = heap-vec-raw-uaf-reused ] || [ "$${test}" = heap-vec-double-free ] || [ "$${test}" = task-stack-freed-uaf ]; then \
+		elif [ "$${test}" = heap-vec-raw-uaf ] || [ "$${test}" = heap-vec-raw-uaf-reused ] || [ "$${test}" = heap-vec-double-free ] || [ "$${test}" = task-stack-freed-uaf ] || [ "$${test}" = dyn-cpu-local-item-uaf ]; then \
 			$(call RUN_HEAP_UAF_TEST,$${test}); \
+		elif [ "$${test}" = dyn-cpu-local-item-oob ]; then \
+			$(RUN_DYN_CPU_LOCAL_ITEM_OOB_TEST); \
 		else \
 			(cd $(PROJ)/tests/$${test} && $(ASTERINAS_ENV_VARS) cargo osdk miri test); \
 		fi; \
