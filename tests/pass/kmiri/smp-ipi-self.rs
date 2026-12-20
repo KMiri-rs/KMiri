@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
 //! Sending an IPI to the current CPU delivers it on the current CPU.
 
 #[path = "../../../dev/test_utils/irq.rs"]

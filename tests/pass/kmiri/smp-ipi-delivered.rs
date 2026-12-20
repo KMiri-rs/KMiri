@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
 //! An IPI sent from CPU 0 to CPU 1 is delivered to the registered IRQ entry on CPU 1.
 
 #[path = "../../../dev/test_utils/irq.rs"]
