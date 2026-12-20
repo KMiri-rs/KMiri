@@ -256,6 +256,10 @@ pub(crate) fn irq_point_reached<'tcx>(
     if !eligible || candidates.is_empty() {
         return interp_ok(None);
     }
+    // Every entry at the point counts the reach, also after one of them is
+    // due: the first entry that is due is delivered here, and another one that
+    // is due as well is delivered at the next eligible reach.
+    let mut due = None;
     for i in candidates {
         let inject = ecx.machine.irq_config.inject()[i].clone();
         if let Some(within) = &inject.within {
@@ -299,10 +303,13 @@ pub(crate) fn irq_point_reached<'tcx>(
         };
         let state = &mut machine.irq_points.states[i];
         state.reached += 1;
-        if state.reached != inject.occurrence {
-            continue;
+        if state.reached >= inject.occurrence && due.is_none() {
+            due = Some((i, inject, vector, local_timer));
         }
-        state.done = true;
+    }
+    if let Some((i, inject, vector, local_timer)) = due {
+        let machine = &mut ecx.machine;
+        machine.irq_points.states[i].done = true;
         let pending = if let Some((time, _)) = local_timer {
             // Time moves on to when the timer expires, its device raises the
             // interrupt, and that one is delivered here.
