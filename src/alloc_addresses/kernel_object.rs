@@ -70,6 +70,7 @@ use rustc_abi::Size;
 use rustc_middle::mir::interpret::alloc_range;
 
 use super::expose_tag;
+use crate::concurrency::{AllocDataRaceHandler, GlobalDataRaceHandler, data_race};
 use crate::mirch::{PageState, TypedKind};
 use crate::*;
 
@@ -400,9 +401,18 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         };
         let alloc_id = this.tcx.reserve_alloc_id();
         let kind = MemoryKind::Machine(MiriMemoryKind::Pool);
-        let extra =
+        let mut extra =
             MiriMachine::init_allocation(this, alloc_id, kind, allocation.size(), allocation.align)
                 .unwrap();
+        // A `[[pool]]` exists from the start. This block exists from now on:
+        // an access that is not synchronized with the call races with it, as
+        // with the creation of any allocation.
+        if let (GlobalDataRaceHandler::Vclocks(data_race), AllocDataRaceHandler::Vclocks(clocks, _)) =
+            (&this.machine.data_race, &mut extra.data_race)
+        {
+            let now = data_race.active_thread_now(&this.machine.threads);
+            *clocks = data_race::AllocState::new_allocation_made_at(allocation.size(), now);
+        }
         this.memory.alloc_map().insert(alloc_id, (kind, allocation.with_extra(extra)));
         {
             let mut global_state = this.machine.alloc_addresses.borrow_mut();
