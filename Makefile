@@ -116,17 +116,19 @@ endef
 # The kernel drives the virtio block device of its own `kmiri.toml` with safe
 # code only, and makes it write an immutable static by DMA (Asterinas #3905).
 # A control read into DMA memory must succeed first; then KMiri must report the
-# write to read-only memory at the MMIO write that notifies the device.
+# device's write to memory that the kernel did not hand to devices (Asterinas
+# says what DMA hands over, `kern_miri_dma_map`), at the MMIO write that
+# notifies the device.
 define RUN_DMA_IMMUTABLE_STATIC_TEST
 log=$$(mktemp); \
 if (cd $(PROJ)/tests/dma-immutable-static && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/dma-immutable-static/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1; then \
 	cat "$$log"; rm -f "$$log"; echo "dma-immutable-static unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
-if grep -qF "dma-immutable-static: control ok" "$$log" && grep -q "Undefined Behavior: writing to .* which is read-only" "$$log" && grep -qF "dma_immutable_static::Blk::read_sector" "$$log"; then \
+if grep -qF "dma-immutable-static: control ok" "$$log" && grep -q "Undefined Behavior: a device wrote .* but the kernel has not handed the byte at .* to devices to write" "$$log" && grep -qF "dma_immutable_static::Blk::read_sector" "$$log"; then \
 	echo "Observed expected DMA write to an immutable static."; rm -f "$$log"; \
 else \
-	rm -f "$$log"; echo "dma-immutable-static failed without the expected DMA write to read-only memory"; exit 1; \
+	rm -f "$$log"; echo "dma-immutable-static failed without the expected DMA write to memory not handed to devices"; exit 1; \
 fi
 endef
 
@@ -282,18 +284,39 @@ endif
 # The same as dma-immutable-static with a device that completes requests on its
 # own, later, and raises its interrupt through the I/O APIC, which the driver
 # waits for. The control read must complete through the interrupt; then KMiri
-# must report the write to read-only memory when the device acts, at the code
-# the CPU runs while it waits, and say that the device made it.
+# must report the device's write to memory that the kernel did not hand to
+# devices when the device acts, at the code the CPU runs while it waits, and
+# say that the device made it.
 define RUN_DMA_IMMUTABLE_STATIC_IRQ_TEST
 log=$$(mktemp); \
 if (cd $(PROJ)/tests/dma-immutable-static-irq && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/dma-immutable-static-irq/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1; then \
 	cat "$$log"; rm -f "$$log"; echo "dma-immutable-static-irq unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
-if grep -qF "dma-immutable-static-irq: control ok" "$$log" && grep -q "Undefined Behavior: writing to .* which is read-only" "$$log" && grep -qF "acting on its own when its time came" "$$log" && grep -qF "dma_immutable_static_irq::Blk::read_sector" "$$log"; then \
+if grep -qF "dma-immutable-static-irq: control ok" "$$log" && grep -q "Undefined Behavior: a device wrote .* but the kernel has not handed the byte at .* to devices to write" "$$log" && grep -qF "acting on its own when its time came" "$$log" && grep -qF "dma_immutable_static_irq::Blk::read_sector" "$$log"; then \
 	echo "Observed expected DMA write to an immutable static by the device on its own."; rm -f "$$log"; \
 else \
-	rm -f "$$log"; echo "dma-immutable-static-irq failed without the expected DMA write to read-only memory"; exit 1; \
+	rm -f "$$log"; echo "dma-immutable-static-irq failed without the expected DMA write to memory not handed to devices"; exit 1; \
+fi
+endef
+
+# The kernel drives the virtio block device of its own `kmiri.toml` with safe
+# code only. It drops a DMA buffer, keeps the address, and gets the frame again
+# as memory of its own; a read request with the data buffer at that address
+# makes the device write the frame. A control read into DMA memory must
+# succeed first; then KMiri must report the device's write to memory that the
+# kernel has taken back from devices (`kern_miri_dma_unmap`), at the MMIO write
+# that notifies the device. No rule of Rust sees that write.
+define RUN_DMA_STALE_BUFFER_TEST
+log=$$(mktemp); \
+if (cd $(PROJ)/tests/dma-stale-buffer && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/dma-stale-buffer/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1; then \
+	cat "$$log"; rm -f "$$log"; echo "dma-stale-buffer unexpectedly completed without aborting"; exit 1; \
+fi; \
+cat "$$log"; \
+if grep -qF "dma-stale-buffer: control ok" "$$log" && grep -q "Undefined Behavior: a device wrote .* but the kernel has not handed the byte at .* to devices to write" "$$log" && grep -qF "dma_stale_buffer::Blk::read_sector" "$$log"; then \
+	echo "Observed expected DMA write to a buffer the kernel has taken back."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "dma-stale-buffer failed without the expected DMA write to memory not handed to devices"; exit 1; \
 fi
 endef
 
@@ -539,6 +562,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    dyn-cpu-local \
                    dma-immutable-static \
                    dma-immutable-static-irq \
+                   dma-stale-buffer \
                    virtio-blk-microvm \
                    virtio-blk-microvm-misrouted \
                    virtio-blk-q35 \
@@ -595,6 +619,8 @@ asterinas-test-all: install install-osdk
 			$(RUN_DMA_IMMUTABLE_STATIC_TEST); \
 		elif [ "$${test}" = dma-immutable-static-irq ]; then \
 			$(RUN_DMA_IMMUTABLE_STATIC_IRQ_TEST); \
+		elif [ "$${test}" = dma-stale-buffer ]; then \
+			$(RUN_DMA_STALE_BUFFER_TEST); \
 		elif [ "$${test}" = virtio-blk-microvm ]; then \
 			$(RUN_VIRTIO_BLK_MICROVM_TEST); \
 		elif [ "$${test}" = virtio-blk-microvm-misrouted ]; then \
