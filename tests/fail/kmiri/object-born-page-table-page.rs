@@ -1,6 +1,7 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
-//! The allocator hands out a block on a page-table page.
+//! The allocator hands out a block on a page of the boot page table, which
+//! is at physical address 0x1000.
 //!
 //! Expected: unsupported operation.
 
@@ -20,6 +21,6 @@ unsafe extern "Rust" {
 fn main() {
     unsafe {
         prepare_paging();
-        kern_miri_object_born(at(LINEAR + PT), 8, 8); //~ ERROR: unsupported operation
+        kern_miri_object_born(at(LINEAR + 0x1000), 8, 8); //~ ERROR: unsupported operation
     }
 }

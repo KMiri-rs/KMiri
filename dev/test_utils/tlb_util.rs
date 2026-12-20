@@ -30,7 +30,7 @@ unsafe fn pte(table: usize, index: usize, value: usize) {
 /// does, and makes it the root. Frame A holds the byte 0xa0, frame B 0xb0.
 pub unsafe fn prepare() {
     kern_miri_alloc_pages(PT, 4);
-    kern_miri_retype_pages(PT, 4, TypedKind::PageTable, 8);
+    kern_miri_pool_born(at(KERNEL + PT), 4 * 0x1000, 0x1000);
     let (pdpt, pd) = (PT + PAGE, PT + 2 * PAGE);
     pte(PT, (LINEAR >> 39) & 511, 0x81);
     pte(PT, (U >> 39) & 511, pdpt | PRESENT | WRITABLE);

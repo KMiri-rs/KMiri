@@ -9,12 +9,12 @@
 
 use std::ptr;
 
+pub use super::utils::kern_miri_pool_born;
 use super::utils::*;
 
 unsafe extern "Rust" {
     pub fn kern_miri_vmap_born(ptr: *mut u8, size: usize) -> *mut u8;
     pub fn kern_miri_vmap_died(ptr: *mut u8);
-    pub fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
     pub fn kern_miri_pool_died(ptr: *mut u8, size: usize);
     pub fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
@@ -51,7 +51,7 @@ pub unsafe fn frames() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(PT + 0x1000, 3);
-        kern_miri_retype_pages(PT + 0x1000, 3, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + PT + 0x1000), 3 * 0x1000, 0x1000);
         pte(PT, (VM >> 39) & 511, (PT + 0x1000) | 3);
         pte(PT + 0x1000, (VM >> 30) & 511, (PT + 0x2000) | 3);
         pte(PT + 0x2000, (VM >> 21) & 511, PTE_PAGE | 3);

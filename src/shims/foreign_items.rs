@@ -26,7 +26,7 @@ use crate::concurrency::thread::Stack;
 use crate::eval::{ExitType, ProgramExitHandler};
 use crate::helpers::EvalContextExt as _;
 use crate::mirch::{
-    PageState, PageTable, TypedKind, dealloc_pages, insert_init_mask, type_pages_at,
+    PageState, PageTable, dealloc_pages, insert_init_mask,
 };
 use crate::*;
 
@@ -1781,75 +1781,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let ptr = ecx.kernel_object_realloc_end(old, new, size, align)?;
                 ecx.write_pointer(ptr, dest)?;
             }
-            "kern_miri_zero" => {
-                let [paddr, page_count] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let paddr = ecx.read_target_usize(paddr)? as usize;
-                let page_count = ecx.read_target_usize(page_count)? as usize;
-                let page_size = mirch::page_size();
-                // Only pages allocated by `kern_miri_alloc_pages` have an init mask. Check all of
-                // them before writing so that a bad range does not touch the physical memory.
-                for i in 0..page_count {
-                    let paddr_page = paddr + i * page_size;
-                    if !mirch::physical_mem().init_masks.contains_key(&paddr_page) {
-                        throw_ub_format!(
-                            "Page state UB: zeroing page (paddr=0x{paddr_page:x}) that was not allocated by kern_miri_alloc_pages"
-                        );
-                    }
-                }
-                let actual_ptr = mirch::paddr_to_mem(paddr);
-                unsafe {
-                    core::ptr::write_bytes(actual_ptr, 0, page_count * page_size);
-                }
-                for i in 0..page_count {
-                    let paddr_page = paddr + i * page_size;
-                    let init_masks = &mut mirch::physical_mem_mut().init_masks;
-                    let mask_allocation = init_masks.get_mut(&paddr_page).unwrap();
-                    // Notify the allocation that it has been initialized.
-                    let _ = mask_allocation
-                        .get_bytes_unchecked_for_overwrite_ptr(ecx, (0..page_size).into());
-                }
-            }
-            "kern_miri_write_bytes" => {
-                let [paddr, data, len] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let paddr = ecx.read_target_usize(paddr)? as usize;
-                let bytes = {
-                    let data = ecx.read_pointer(data)?;
-                    let len = ecx.read_target_usize(len)?;
-                    ecx.read_bytes_ptr_strip_provenance(data, Size::from_bytes(len))?
-                };
-                mirch::physical_write_bytes(paddr, bytes, ecx)?;
-            }
-            "kern_miri_retype_pages" => {
-                let [paddr, count, page_type, slot_size] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let paddr = ecx.read_target_usize(paddr)? as usize;
-                let count = ecx.read_target_usize(count)? as usize;
-                let page_type = ecx.read_target_usize(page_type)? as usize;
-                let slot_size = ecx.read_target_usize(slot_size)? as usize;
-                let page_size = mirch::page_size();
-                let page_type = TypedKind::from_usize(page_type).unwrap();
-                // `Slab::<SLOT_SIZE>` accepts any slot size up to the page
-                // size; one that does not divide the page size leaves a partial
-                // slot at the page end (see `lazy_alloc_typed_slot_allocation`).
-                if page_type == TypedKind::Slab {
-                    assert!(0 < slot_size && slot_size <= page_size);
-                } else {
-                    assert_eq!(page_size % slot_size, 0);
-                }
-                for page_index in 0..count {
-                    mirch::check_page_state(paddr + page_index * page_size, PageState::Untyped)?;
-                }
-                type_pages_at(paddr, count, slot_size, page_type)?;
-                if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
-                    let now = data_race.active_thread_now(&ecx.machine.threads);
-                    let mut made_at = ecx.machine.typed_page_made_at.borrow_mut();
-                    for page_index in 0..count {
-                        made_at.insert(paddr / page_size + page_index, now);
-                    }
-                }
-            }
             "kern_miri_get_root_page_table" => {
                 let root_paddr = mirch::physical_mem().page_table().unwrap().root_paddr();
                 ecx.write_scalar(Scalar::from_target_usize(root_paddr as u64, ecx), dest)?;
@@ -2017,14 +1948,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                             ecx.write_scalar(Scalar::from_uint(value, layout.size), &place)?;
                         },
                 }
-            }
-            "kern_miri_copy_untyped" => {
-                let [dst, src, len] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let dst = ecx.read_target_usize(dst)? as usize;
-                let src = ecx.read_target_usize(src)? as usize;
-                let len = ecx.read_target_usize(len)? as usize;
-                mirch::physical_copy(dst, src, len)?;
             }
             // Atomic access to a kernel address that may name raw physical memory
             // (the kernel's fallible atomics, e.g. on a futex word in a frame).

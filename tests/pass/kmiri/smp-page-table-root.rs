@@ -87,7 +87,7 @@ fn entry(_: usize) {
 fn main() {
     unsafe {
         kern_miri_alloc_pages(PT, 6);
-        kern_miri_retype_pages(PT, 6, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + PT), 6 * 0x1000, 0x1000);
         build(ROOT0, A);
         build(ROOT1, B);
         kern_miri_alloc_pages(A, 1);

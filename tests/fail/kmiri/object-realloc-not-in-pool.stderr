@@ -1,4 +1,4 @@
-error: unsupported operation: KMiri: reallocating the kernel object at $HEX, which is not in a `[[pool]]`
+error: unsupported operation: KMiri: reallocating the kernel object at $HEX, which is not in a pool
   --> tests/fail/kmiri/object-realloc-not-in-pool.rs:LL:CC
    |
 LL |         kern_miri_object_realloc_begin(obj);

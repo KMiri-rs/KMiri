@@ -570,63 +570,35 @@ fn holding_stack_range<'tcx>(
 
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
 pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
-    /// Allocates a new allocation at the given address for typed slot.
+    /// The allocation of a page of the boot page table that the interpreter
+    /// built (`mirch::page_table`), made when the page is first reached
+    /// through its address. The page is one allocation: an array of entries,
+    /// which code indexes with pointer arithmetic from the page start.
     ///
-    /// If the `paddr` is not referred to a typed slot, it returns `None`.
-    fn lazy_alloc_typed_slot_allocation(&self, paddr: usize) -> Option<AllocId> {
-        let page_index = paddr / mirch::page_size();
-        let page_info = *mirch::physical_mem().page_states.get(page_index)?;
-
-        if let PageState::Typed { page_type, slot_size } = page_info {
-            if page_type == TypedKind::CpuLocalCopy {
-                // Only `cpu_local_copy_at` creates allocations in a copy of the section.
-                return None;
-            }
-            if page_type == TypedKind::Pool {
-                // The pool is the allocation of every address on its pages
-                // that no object covers (`pool_alloc_at`).
-                return None;
-            }
-            let (slot_start, slot_len, align) =
-                mirch::typed_object_span(paddr, page_type, slot_size);
-            // The address may lie in a slot past the end of the live object
-            // there, e.g. one past the end of a `Vec` buffer that is smaller
-            // than its slot. Such an address is in no allocation (Miri does not
-            // recognize an allocation at its end address either), so do not
-            // create a second allocation at the slot start.
-            let occupied = self
-                .eval_context_ref()
-                .machine
-                .alloc_addresses
-                .borrow()
-                .int_to_ptr_map
-                .binary_search_by_key(&(slot_start as u64), |(addr, _)| *addr)
-                .is_ok();
-            if occupied {
-                return None;
-            }
-            // The slot has existed since the page was typed, however late it is
-            // first touched.
-            let made_at = self
-                .eval_context_ref()
-                .machine
-                .typed_page_made_at
-                .borrow()
-                .get(&page_index)
-                .copied();
-            let alloc_id = self.kernel_allocation_made_at(slot_start, slot_len, align, made_at);
-            if page_type == TypedKind::Slab {
-                // Without a pending heap object this is the allocator itself
-                // accessing a free slot through its address, e.g. the
-                // free-list link that `SlabSlotList::push` writes into the
-                // slot. The allocation stands for the free slot until
-                // `kern_miri_object_born` hands the slot out.
-                mirch::physical_mem_mut().free_slab_slots.insert(alloc_id);
-            }
-            return Some(alloc_id);
+    /// Returns `None` for an address on any other page.
+    fn lazy_alloc_boot_page_table_page(&self, paddr: usize) -> Option<AllocId> {
+        let page_size = mirch::page_size();
+        let page_info = *mirch::physical_mem().page_states.get(paddr / page_size)?;
+        if page_info != (PageState::Typed { page_type: TypedKind::PageTable }) {
+            // A copy of the CPU-local section has the allocations that
+            // `cpu_local_copy_at` creates, and a pool is the allocation of
+            // every address on its pages that no object covers
+            // (`pool_alloc_at`).
+            return None;
         }
-
-        None
+        let page_start = paddr - paddr % page_size;
+        let occupied = self
+            .eval_context_ref()
+            .machine
+            .alloc_addresses
+            .borrow()
+            .int_to_ptr_map
+            .binary_search_by_key(&(page_start as u64), |(addr, _)| *addr)
+            .is_ok();
+        if occupied {
+            return None;
+        }
+        Some(self.kernel_allocation_at(page_start, page_size, page_size))
     }
 
     /// The allocation of the register window of the device whose window holds
@@ -836,7 +808,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             mirch::check_page_state(dst_paddr + i * page_size, PageState::Untyped)?;
         }
-        mirch::type_pages_at(dst_paddr, pages, page_size, TypedKind::CpuLocalCopy)?;
+        mirch::type_pages_at(dst_paddr, pages, TypedKind::CpuLocalCopy)?;
 
         let made_at = match &this.machine.data_race {
             GlobalDataRaceHandler::Vclocks(data_race) =>
@@ -933,10 +905,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let alloc_id = match pos {
             Ok(pos) => Some(global_state.int_to_ptr_map[pos].1),
             Err(0) => {
-                // If cannot found, first check whether the allocation is a lazy allocated one (typed slot).
+                // If cannot found, first check whether the allocation is a lazy allocated one (a page of the boot page table).
                 let paddr = paddr as usize;
                 log!(
-                    "[alloc_id_from_addr - lazy_alloc_typed_slot_allocation] no alloc_id pos=Err(0) paddr={paddr:#x}"
+                    "[alloc_id_from_addr - lazy_alloc_boot_page_table_page] no alloc_id pos=Err(0) paddr={paddr:#x}"
                 );
                 drop(global_state);
                 match self.cpu_local_copy_at(paddr) {
@@ -945,7 +917,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         self.eval_context_ref()
                             .kernel_object_or_pool_at(addr)
                             .or_else(|| self.device_window_allocation(paddr))
-                            .or_else(|| self.lazy_alloc_typed_slot_allocation(paddr)),
+                            .or_else(|| self.lazy_alloc_boot_page_table_page(paddr)),
                 }
             }
             Err(pos) => {
@@ -979,7 +951,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     } else if let Some(alloc_id) = self.device_window_allocation(paddr) {
                         Some(alloc_id)
                     } else if page_table_enabled {
-                        self.lazy_alloc_typed_slot_allocation(paddr)
+                        self.lazy_alloc_boot_page_table_page(paddr)
                     } else {
                         let kalloc =
                             ecx.machine.kmiri_toml.as_ref().map(|val| val.get_kalloc(paddr))??;

@@ -8,10 +8,10 @@
 
 use std::ptr;
 
+pub use super::utils::kern_miri_pool_born;
 use super::utils::*;
 
 unsafe extern "Rust" {
-    pub fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
     pub fn kern_miri_pool_died(ptr: *mut u8, size: usize);
     pub fn kern_miri_user_step(
         ctx: usize,
@@ -61,7 +61,7 @@ pub unsafe fn unmap(i: usize) {
 unsafe fn space(root: usize, frames: [usize; 2]) {
     unsafe {
         kern_miri_alloc_pages(root, 4);
-        kern_miri_retype_pages(root, 4, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + root), 4 * 0x1000, 0x1000);
         // The linear mapping: one huge entry maps physical memory at `LINEAR`.
         pte(root, (LINEAR >> 39) & 511, 0x81);
         pte(root, (U >> 39) & 511, (root + 0x1000) | USER_RW);

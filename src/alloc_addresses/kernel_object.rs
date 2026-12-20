@@ -3,10 +3,10 @@
 //! A `[[pool]]` in the KMiri config is memory that an allocator of the kernel
 //! manages. The allocator runs unchanged and reaches the pool through
 //! addresses. A kernel with a page table instead hands out objects from pages
-//! it allocated through `kern_miri_alloc_pages`: from a slot of a slab page
-//! (typed `Slab`), or from untyped pages starting at a page boundary. At the
-//! boundary of the allocator, the kernel tells KMiri which blocks it hands out
-//! and which it takes back:
+//! it allocated through `kern_miri_alloc_pages`: from a block that it made a
+//! pool (`kern_miri_pool_born`), or from untyped pages starting at a page
+//! boundary. At the boundary of the allocator, the kernel tells KMiri which
+//! blocks it hands out and which it takes back:
 //!
 //! - `kern_miri_object_born(ptr, size, align)`, after the allocator returned a
 //!   block: KMiri makes an allocation of exactly `size` uninitialized bytes at
@@ -423,10 +423,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         if on_frames {
             // The frames are no longer raw memory: what only works on untyped
-            // pages (`kern_miri_copy_untyped`, a volatile access to raw bytes)
-            // does not reach under the pool.
+            // pages (a volatile access to raw bytes) does not reach under the
+            // pool.
             let page_size = mirch::page_size();
-            let state = PageState::Typed { page_type: TypedKind::Pool, slot_size: page_size };
+            let state = PageState::Typed { page_type: TypedKind::Pool };
             for page in (paddr as usize..(paddr + size) as usize).step_by(page_size) {
                 mirch::set_page_state(page, state);
             }
@@ -617,40 +617,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let addr = ptr.addr().bytes();
         this.no_object_in_vmap(addr)?;
         let paddr = this.object_paddr(addr)?;
-        this.end_free_slot(addr, paddr)?;
         this.check_new_object(addr, paddr, size, align)?;
         let allocation = this.new_object_allocation(paddr, size, align);
         interp_ok(this.insert_object(addr, paddr, size, allocation))
-    }
-
-    /// A free slot of a slab page has an allocation standing for it once the
-    /// allocator reached it through its address, e.g. to write the free-list
-    /// link into it (see `lazy_alloc_typed_slot_allocation`). An object born
-    /// at `paddr` replaces that allocation: left in place, it would make the
-    /// bytes of the slot past the end of the object accessible.
-    fn end_free_slot(&mut self, addr: u64, paddr: u64) -> InterpResult<'tcx> {
-        let this = self.eval_context_mut();
-        let free_id = {
-            let global_state = this.machine.alloc_addresses.borrow();
-            let map = &global_state.int_to_ptr_map;
-            let pos = map.partition_point(|&(base, _)| base < paddr);
-            let free_slots = &mirch::physical_mem().free_slab_slots;
-            map.iter_from(pos)
-                .take_while(|&&(base, _)| base == paddr)
-                .map(|&(_, id)| id)
-                .find(|id| free_slots.contains(id))
-        };
-        let Some(free_id) = free_id else {
-            return interp_ok(());
-        };
-        mirch::physical_mem_mut().free_slab_slots.remove(&free_id);
-        let info = this.get_alloc_info(free_id);
-        // Free it through its address: the slot is reached that way.
-        this.deallocate_ptr(
-            Pointer::new(Some(Provenance::Wildcard), Size::from_bytes(addr)),
-            Some((info.size, info.align)),
-            MemoryKind::Machine(MiriMemoryKind::Kernel),
-        )
     }
 
     /// `kern_miri_object_died`: the object at `ptr` goes back to the allocator.
@@ -703,7 +672,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         // pool, which shows what the object holds. Elsewhere nothing would.
         if this.pool_alloc_at(this.object_paddr(addr)?).is_none() {
             throw_unsup_format!(
-                "KMiri: reallocating the kernel object at {addr:#x}, which is not in a `[[pool]]`"
+                "KMiri: reallocating the kernel object at {addr:#x}, which is not in a pool"
             );
         }
         let (paddr, size, alloc_id) = this.take_live_object(ptr, "reallocating")?;
@@ -860,9 +829,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(())
     }
 
-    /// Checks that a block handed out by a kernel with a page table either
-    /// starts a slot of a slab page and fits in it, or covers allocated
-    /// untyped pages from a page boundary, and that it overlaps no allocation.
+    /// Checks that a block handed out by a kernel with a page table covers
+    /// allocated untyped pages from a page boundary, and that it overlaps no
+    /// allocation.
     fn check_object_on_heap_pages(
         &self,
         addr: u64,
@@ -875,15 +844,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let page_state =
             |paddr: u64| mirch::physical_mem().page_states.get((paddr / page_size) as usize).copied();
         match page_state(paddr) {
-            Some(PageState::Typed { page_type: TypedKind::Slab, slot_size }) => {
-                let (slot_start, slot_len, _) =
-                    mirch::typed_object_span(paddr as usize, TypedKind::Slab, slot_size);
-                if slot_start as u64 != paddr || size > slot_len as u64 {
-                    throw_unsup_format!(
-                        "KMiri: the allocator handed out the block {addr:#x}..{end:#x}, which is not at the start of a {slot_len}-byte slab slot or does not fit in it"
-                    );
-                }
-            }
             Some(PageState::Untyped) => {
                 if paddr % page_size != 0 {
                     throw_unsup_format!(
@@ -903,12 +863,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             _ =>
                 throw_unsup_format!(
-                    "KMiri: the allocator handed out the block {addr:#x}..{end:#x}, which is neither in a slab slot nor on allocated untyped pages"
+                    "KMiri: the allocator handed out the block {addr:#x}..{end:#x}, which is not on allocated untyped pages"
                 ),
         }
         // Nothing else may live there, e.g. a CPU-local variable or a
-        // page-table entry. (The allocation that stood for a free slab slot
-        // was ended by `end_free_slot`.)
+        // page-table entry.
         let global_state = ecx.machine.alloc_addresses.borrow();
         let map = &global_state.int_to_ptr_map;
         let pos = map.partition_point(|&(base, _)| base < (paddr + size).max(paddr + 1));

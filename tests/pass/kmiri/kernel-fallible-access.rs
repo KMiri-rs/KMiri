@@ -43,7 +43,7 @@ fn main() {
     unsafe {
         // PML4, PDPT, PD and PT, one page each.
         kern_miri_alloc_pages(PT, 4);
-        kern_miri_retype_pages(PT, 4, TypedKind::PageTable, 8);
+        kern_miri_pool_born(at(KERNEL + PT), 4 * 0x1000, 0x1000);
         let (pdpt, pd, pt) = (PT + 0x1000, PT + 0x2000, PT + 0x3000);
         pte(PT, (U >> 39) & 511, pdpt | PRESENT | WRITABLE);
         pte(pdpt, (U >> 30) & 511, pd | PRESENT | WRITABLE);

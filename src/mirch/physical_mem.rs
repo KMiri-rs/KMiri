@@ -1,5 +1,5 @@
 use std::alloc::Layout;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use rustc_abi::{Align, Size};
 use rustc_middle::mir::interpret::{CheckInAllocMsg, alloc_range};
@@ -293,38 +293,6 @@ pub fn free_kernel_allocations(ecx: &mut MiriInterpCx<'_>, v_kernel_mem: Vec<Ker
     unsafe { PhysicalMemory::unmap_buffer(physical_buffer_start as *mut u8, physical_mem().mem_fd) };
 }
 
-/// Returns `(start, len, align)` of the typed object that contains `paddr`, on a
-/// page typed as `page_type` with `slot_size`. A typed object is backed by one
-/// Miri allocation (created lazily by `lazy_alloc_typed_slot_allocation`).
-///
-/// - `Slab`: the page holds independent slots laid out from the page start with
-///   `step_by(slot_size)`. The slot size need not be a power of two or divide
-///   the page size, so the last slot is clipped at the page end: the slab owns
-///   only its page. Slot starts are aligned to the largest power of two that
-///   divides the slot size.
-/// - `PageTable`: the whole page is one object, an array of page-table entries
-///   of `slot_size` bytes each. Code indexes entries with pointer arithmetic
-///   from the page start (`(page as *mut Entry).add(i)`), which is in bounds
-///   only if the object spans the page.
-/// - Other kinds: one object per `slot_size` bytes.
-pub fn typed_object_span(
-    paddr: usize,
-    page_type: TypedKind,
-    slot_size: usize,
-) -> (usize, usize, usize) {
-    let page_size = page_size();
-    let page_start = paddr - paddr % page_size;
-    match page_type {
-        TypedKind::Slab => {
-            let slot_start = page_start + (paddr - page_start) / slot_size * slot_size;
-            let slot_len = slot_size.min(page_start + page_size - slot_start);
-            (slot_start, slot_len, 1 << slot_size.trailing_zeros())
-        }
-        TypedKind::PageTable => (page_start, page_size, page_size),
-        _ => (paddr - paddr % slot_size, slot_size, slot_size),
-    }
-}
-
 /// Frees `count` pages at `paddr` in the simulated physical memory.
 pub fn dealloc_pages<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
@@ -378,26 +346,18 @@ pub fn dealloc_pages<'tcx>(
             continue;
         }
 
-        if let PageState::Typed { page_type, slot_size } = page_info {
-            // Free the allocation of every typed object on the page (see
-            // `typed_object_span`).
-            let mut actual_paddr = page_paddr;
-            while actual_paddr < page_paddr + page_size() {
-                let (object_start, object_len, _) =
-                    typed_object_span(actual_paddr, page_type, slot_size);
-                debug_assert_eq!(object_start, actual_paddr);
-                actual_paddr += object_len;
-                let pos = global_state
-                    .int_to_ptr_map
-                    .binary_search_by_key(&(object_start as u64), |(addr, _)| *addr);
-                if let Ok(pos) = pos {
-                    let dead_id = global_state.int_to_ptr_map[pos].1;
-                    physical_mem.free_slab_slots.remove(&dead_id);
-                    global_state.int_to_ptr_map.remove(pos);
-                    global_state.exposed.remove(&dead_id);
-                    global_state.base_paddr.remove(&dead_id);
-                    this.memory.alloc_map().remove(&dead_id);
-                }
+        if let PageState::Typed { .. } = page_info {
+            // Free the allocation that starts at the page, if it has one: a
+            // page of the boot page table, or the first page of a pool.
+            let pos = global_state
+                .int_to_ptr_map
+                .binary_search_by_key(&(page_paddr as u64), |(addr, _)| *addr);
+            if let Ok(pos) = pos {
+                let dead_id = global_state.int_to_ptr_map[pos].1;
+                global_state.int_to_ptr_map.remove(pos);
+                global_state.exposed.remove(&dead_id);
+                global_state.base_paddr.remove(&dead_id);
+                this.memory.alloc_map().remove(&dead_id);
             }
         }
         if physical_mem.page_states[page_idx] == PageState::Unused {
@@ -416,121 +376,14 @@ pub fn dealloc_pages<'tcx>(
 pub fn type_pages_at<'tcx>(
     paddr: usize,
     count: usize,
-    slot_size: usize,
     page_type: TypedKind,
 ) -> InterpResult<'tcx, ()> {
     let physical_mem = physical_mem_mut();
     let page_size = page_size();
-    let page_state = PageState::Typed { page_type, slot_size };
+    let page_state = PageState::Typed { page_type };
     for page_index in 0..count {
         let page_paddr = paddr + page_size * page_index;
         physical_mem.set_page_state(page_paddr, page_state);
-    }
-    // println!(
-    //     "[kern_miri_retype_pages] paddr=0x{paddr:x}..0x{:x} => {page_state:?}",
-    //     paddr + count * page_size
-    // );
-
-    interp_ok(())
-}
-
-/// Copies an untyped range `(dst, src, len)` given in virtual addresses.
-/// The range is split into page-bounded physical chunks by walking the page
-/// table. Every source is snapshotted before writing: virtual mappings can
-/// physically overlap. Typed objects must use interpreter memory operations,
-/// not this byte-only effect.
-pub fn physical_copy<'tcx>(
-    mut dst: usize,
-    mut src: usize,
-    mut len: usize,
-) -> InterpResult<'tcx, ()> {
-    // The caller hands us virtual addresses, so reject ranges that don't fit in
-    // `usize` or the backing memory before the split loop below, where an
-    // overflowing `src += chunk_len` could otherwise wrap around forever.
-    if dst.checked_add(len).is_none() || src.checked_add(len).is_none() || len > total_mem_size() {
-        throw_unsup_format!("untyped physical copy virtual range overflow or too large");
-    }
-
-    let page_size = page_size();
-    let mem = physical_mem();
-
-    // Walk the virtual range page by page, splitting it into page-bounded
-    // chunks (the init-mask shadow is tracked per page, so no chunk may cross
-    // a page boundary on either side) and snapshotting each source chunk.
-    // Sources are snapshotted before any write because distinct virtual ranges
-    // can map onto the same physical page: writing one chunk first would
-    // clobber the bytes another chunk has yet to read (memmove-like overlap).
-    let mut snapshots = Vec::new();
-    while len > 0 {
-        // Bytes left until the end of the current page on each side; the
-        // smaller one is the longest copy that keeps both sides within a page.
-        // Translate each virtual address to physical via the page table,
-        // falling back to the identity map when no page table is installed.
-        let Some(real_dst) = page_walk_or(dst, || dst) else {
-            throw_unsup_format!("untyped physical copy unmapped destination");
-        };
-        let Some(real_src) = page_walk_or(src, || src) else {
-            throw_unsup_format!("untyped physical copy unmapped source");
-        };
-        // Bytes to copy this iteration: capped by the remaining total and by
-        // the page boundary on both sides.
-        let chunk_len = {
-            let dst_remain = page_size - dst % page_size;
-            let src_remain = page_size - src % page_size;
-            let remain = core::cmp::min(dst_remain, src_remain);
-            core::cmp::min(len, remain)
-        };
-
-        for addr in [real_src, real_dst] {
-            // Only untyped pages may be copied byte-for-byte; typed pages must
-            // go through interpreter memory operations to preserve their tags.
-            if mem.page_states.get(addr / page_size) != Some(&PageState::Untyped) {
-                throw_unsup_format!("untyped physical copy requires exclusively untyped pages");
-            }
-            // Every page carries an init-mask allocation that shadows its
-            // per-byte initialization state; without it there is nothing to copy.
-            let Some(mask) = mem.init_masks.get(&(addr - addr % page_size)) else {
-                throw_unsup_format!("untyped physical copy missing initialization shadow");
-            };
-            // Raw bytes cannot represent pointer provenance, so refuse to copy
-            // a page that carries any.
-            if mask.provenance().provenances().next().is_some() {
-                throw_unsup_format!("untyped physical copy cannot represent pointer provenance");
-            }
-        }
-
-        // Capture both the raw bytes and their init bitmask: a byte-level copy
-        // must move the values *and* which of them are initialized.
-        let src_offset = real_src % page_size;
-        let source = &mem.init_masks[&(real_src - src_offset)];
-        let range = (src_offset..src_offset + chunk_len).into();
-        // `.to_vec()` makes this an owned snapshot: `get_bytes_unchecked` returns
-        // a slice straight into the physical buffer, and a later write of an
-        // earlier chunk must not clobber bytes a later chunk has yet to read.
-        let bytes = source.get_bytes_unchecked(range).to_vec();
-        let mask = source.init_mask().prepare_copy(range);
-        snapshots.push((real_dst, bytes, mask));
-
-        len -= chunk_len;
-        src += chunk_len;
-        dst += chunk_len;
-    }
-
-    // Apply the snapshots. Bounds/state/provenance were checked for every chunk
-    // above. Unknown bytes remain unknown; this is a plain byte copy that does
-    // not create a new typed allocation or tag.
-    let mem = physical_mem_mut();
-    for (dst, bytes, mask) in snapshots {
-        let dst_offset = dst % page_size;
-        let target = mem.init_masks.get_mut(&(dst - dst_offset)).unwrap();
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                target.get_bytes_unchecked_raw_mut().add(dst_offset),
-                bytes.len(),
-            );
-        }
-        target.init_mask_apply_copy(mask, (dst_offset..dst_offset + bytes.len()).into(), 1);
     }
     interp_ok(())
 }
@@ -555,7 +408,7 @@ pub fn untyped_paddr<'tcx>(
         throw_unsup_format!("kernel copy through a mapping that is not page-aligned at {vaddr:#x}");
     }
     if physical_mem().page_states.get(paddr / page_size) != Some(&PageState::Untyped) {
-        // Mapped memory that does not hold raw bytes, e.g. a slab page. An
+        // Mapped memory that does not hold raw bytes, e.g. a page of a pool. An
         // invalid access there is reported like any access through a pointer
         // cast from an integer; a valid one is not supported, as the copy
         // reached it from untyped memory.
@@ -623,8 +476,8 @@ fn overlapping_allocation(this: &MiriInterpCx<'_>, paddr: usize, len: usize) -> 
 ///   cast from one) names the allocation that an access through a pointer cast
 ///   from that address would find, checked the same way. If there is none, the
 ///   side is untyped pages. This is exactly as permissive as such an access:
-///   e.g. a freed slab slot is covered by a stand-in allocation, and an address
-///   one past the end of an allocation is not attributed to it.
+///   e.g. an address one past the end of an allocation is not attributed to
+///   it.
 ///
 /// A side reached through user mappings (no provenance, and the first page
 /// is one that user mode may read) that runs over a page boundary is taken
@@ -911,10 +764,8 @@ pub fn physical_write_bytes<'tcx>(
     bytes: &[u8],
     ecx: &MiriInterpCx<'_>,
 ) -> InterpResult<'tcx, ()> {
-    // Copy `len` bytes out of the Miri allocation `data` into physical
-    // memory at `paddr`, then mark them initialized. Generalizes
-    // `kern_miri_zero` to arbitrary byte patterns (still only usable
-    // on `Untyped` pages, like the zeroing shim).
+    // Copy the bytes into physical memory at `paddr`, then mark them
+    // initialized (only usable on `Untyped` pages).
     let actual_ptr = mirch::paddr_to_mem(paddr);
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), actual_ptr, bytes.len());
@@ -1095,9 +946,6 @@ pub struct PhysicalMemory {
     pub memory_map: Vec<super::MemoryMapEntry>,
     pub page_states: Vec<PageState>,
     pub init_masks: BTreeMap<usize, Allocation<Provenance, (), MiriAllocBytes>>,
-    /// Allocations that stand for free slab slots rather than for heap
-    /// objects; see `lazy_alloc_typed_slot_allocation`.
-    pub free_slab_slots: BTreeSet<AllocId>,
     /// The root page table of each CPU that has one, by CPU: every CPU has its
     /// own root register (CR3 on x86-64).
     page_tables: BTreeMap<usize, PageTable>,
@@ -1119,7 +967,6 @@ impl PhysicalMemory {
             memory_map: Vec::new(),
             page_states: Vec::new(),
             init_masks: BTreeMap::new(),
-            free_slab_slots: BTreeSet::new(),
             page_tables: BTreeMap::new(),
             cpu: 0,
             tlb: None,
@@ -1218,7 +1065,6 @@ impl PhysicalMemory {
             memory_map,
             page_states,
             init_masks: BTreeMap::new(),
-            free_slab_slots: BTreeSet::new(),
             page_tables: BTreeMap::new(),
             cpu: 0,
             tlb: None,
@@ -1255,7 +1101,7 @@ impl PhysicalMemory {
 /// Additional state settings for the physical pages maintained by Miri.
 /// Initially, all pages are set to `Unused`.
 /// PageState transformation:
-/// `Unused` --allocate--> `Untyped` --retype, or a block is born--> `Typed`.
+/// `Unused` --allocate--> `Untyped` --a block is born--> `Typed`.
 /// `Typed` --the block ends--> `Untyped`.
 /// `Untyped`/`Typed` --deallocate--> `Unused`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1265,37 +1111,21 @@ pub enum PageState {
     Unused,
     Untyped,
     /// Page type means what the page is used for.
-    /// Slot size means the slot element is the page has the size and alignment.
     Typed {
         page_type: TypedKind,
-        slot_size: usize,
     },
 }
 
-#[repr(usize)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TypedKind {
-    Slab = 1,
-    PageTable = 2,
-    Stack = 3,
-    Interpreter = 4,
-    /// A copy of the CPU-local section, made by `kern_miri_copy_cpu_local_section`.
-    CpuLocalCopy = 5,
+    /// A page of the boot page table that the interpreter built: one
+    /// allocation, made when the page is first reached through its address.
+    PageTable,
+    /// A copy of the CPU-local section, made by `kern_miri_link_section_copy`.
+    CpuLocalCopy,
     /// The page is part of a block that `kern_miri_pool_born` made a pool: one
     /// allocation that spans the pages of the block.
-    Pool = 6,
-}
-
-impl TypedKind {
-    pub fn from_usize(value: usize) -> Option<Self> {
-        match value {
-            1 => Some(TypedKind::Slab),
-            2 => Some(TypedKind::PageTable),
-            3 => Some(TypedKind::Stack),
-            4 => Some(TypedKind::Interpreter),
-            _ => None,
-        }
-    }
+    Pool,
 }
 
 /// Whether an access of `len` bytes through `ptr` lands on untyped pages: the
