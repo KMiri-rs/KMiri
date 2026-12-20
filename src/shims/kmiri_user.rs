@@ -161,7 +161,8 @@
 //! another CPU that is not synchronized with it is a data race, an atomic one
 //! is not (the kernel loads with an atomic load what a program may write at
 //! any time), whatever the sizes of the two. Two programs race with each
-//! other as they like: that is theirs. Untyped pages are no objects of Rust,
+//! other as they like: that is theirs. Nor does a program race with a copy of
+//! the kernel that may fault (`kern_miri_copy` with a fault record). Untyped pages are no objects of Rust,
 //! and the detector does not see them. The steps of a program, and those of a child,
 //! must end with its exit: running past their end is an error.
 

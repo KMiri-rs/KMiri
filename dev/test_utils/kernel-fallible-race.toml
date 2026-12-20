@@ -1,0 +1,3 @@
+# The machine of the kernel-fallible-race and kernel-copy-race tests.
+page_table = false
+total_mem_size = 0x08000000
