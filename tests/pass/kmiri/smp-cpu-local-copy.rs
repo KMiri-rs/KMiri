@@ -1,6 +1,6 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-paging.toml -Zmiri-permissive-provenance
 //! A kernel gives each other CPU its own copy of the CPU-local section by copying
-//! the section. `kern_miri_copy_cpu_local_section` does that copy with one
+//! the section. `kern_miri_link_section_copy` does that copy with one
 //! allocation per variable, so that each copy is memory Miri checks:
 //!
 //! - a variable used before the copy is copied with its value then;

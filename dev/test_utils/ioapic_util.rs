@@ -10,15 +10,15 @@ pub const IOAPIC: usize = 0xfec0_0000;
 
 pub unsafe fn ioapic_read(reg: u32) -> u32 {
     unsafe {
-        kern_miri_mmio_write(at(LINEAR + IOAPIC), 4, reg.into());
-        kern_miri_mmio_read(at(LINEAR + IOAPIC + 0x10), 4) as u32
+        at(LINEAR + IOAPIC).cast::<u32>().write_volatile(reg.into());
+        at(LINEAR + IOAPIC + 0x10).cast::<u32>().read_volatile()
     }
 }
 
 pub unsafe fn ioapic_write(reg: u32, value: u32) {
     unsafe {
-        kern_miri_mmio_write(at(LINEAR + IOAPIC), 4, reg.into());
-        kern_miri_mmio_write(at(LINEAR + IOAPIC + 0x10), 4, value.into());
+        at(LINEAR + IOAPIC).cast::<u32>().write_volatile(reg.into());
+        at(LINEAR + IOAPIC + 0x10).cast::<u32>().write_volatile(value.into());
     }
 }
 

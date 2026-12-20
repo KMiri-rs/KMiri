@@ -5,8 +5,8 @@ KMiri IRQ: event=0 cpu=0 thread=ThreadId(0) action=delivered vector=40 source=Te
 error: abnormal termination: halt inside an interrupt handler is not supported
   --> tests/fail/kmiri/../../../dev/test_utils/irq.rs:LL:CC
    |
-LL |     unsafe { kern_miri_halt() }
-   |              ^^^^^^^^^^^^^^^^ abnormal termination occurred here
+LL |     unsafe { kern_miri_wait_for_interrupt(true) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
    |
    = note: stack backtrace:
            0: irq::halt

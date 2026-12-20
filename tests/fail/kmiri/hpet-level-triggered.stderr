@@ -1,8 +1,8 @@
 error: unsupported operation: HPET at $HEX: timer 0 uses a level-triggered interrupt; KMiri does not model that
   --> tests/fail/kmiri/../../../dev/test_utils/hpet.rs:LL:CC
    |
-LL |     unsafe { kern_miri_mmio_write(at(LINEAR + HPET + reg), 8, value) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |     unsafe { at(LINEAR + HPET + reg).cast::<u64>().write_volatile(value) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
    = note: stack backtrace:

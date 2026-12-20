@@ -38,7 +38,7 @@ unsafe extern "Rust" {
         prev_ret: usize,
         out: *mut [usize; 7],
     ) -> usize;
-    fn kern_miri_copy_fallible(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
+    fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
     fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
 }
 
@@ -65,7 +65,7 @@ unsafe fn pte(table: usize, index: usize, value: usize) {
 /// Copies between the kernel and the user's memory.
 fn copy(dst: *mut u8, src: *const u8, len: usize) {
     let mut fault = [0usize; 2];
-    assert_eq!(unsafe { kern_miri_copy_fallible(dst, src, len, &mut fault) }, len);
+    assert_eq!(unsafe { kern_miri_copy(dst, src, len, &mut fault) }, len);
 }
 
 fn main() {

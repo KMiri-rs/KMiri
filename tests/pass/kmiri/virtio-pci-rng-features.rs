@@ -15,7 +15,7 @@ fn main() {
         assert_eq!(bar_read(bar, 0x14, 1), 15, "FEATURES_OK stays set");
         let data = DST;
         kern_miri_alloc_pages(data, 1);
-        kern_miri_zero(data, 1);
+        zero_frames(data, 1);
         rng_request(bar, data, 16);
         assert_eq!(used(0), (0, 16));
         assert!((0..16).any(|i| phys::<u8>(data + i).read_volatile() != 0));

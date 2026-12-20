@@ -12,7 +12,7 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
-    fn kern_miri_pool_part_died(ptr: *mut u8, size: usize);
+    fn kern_miri_pool_died(ptr: *mut u8, size: usize);
     fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
 
@@ -22,7 +22,7 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 2);
-        kern_miri_zero(SRC, 2);
+        zero_frames(SRC, 2);
         kern_miri_pool_born(at(LINEAR + SRC), 2 * PAGE, PAGE);
         // The zeroes are there, across the page boundary too.
         let p = at(LINEAR + SRC + PAGE - 4).cast::<u64>();
@@ -31,9 +31,9 @@ fn main() {
         assert_eq!(at(LINEAR + SRC + PAGE).read(), 0x04);
 
         // The second page goes back to being raw memory, the first stays a pool.
-        kern_miri_pool_part_died(at(LINEAR + SRC + PAGE), PAGE);
+        kern_miri_pool_died(at(LINEAR + SRC + PAGE), PAGE);
         assert_eq!(at(LINEAR + SRC + PAGE - 4).cast::<u32>().read(), 0x0506_0708);
-        kern_miri_zero(SRC + PAGE, 1);
+        zero_frames(SRC + PAGE, 1);
         kern_miri_alloc_pages(DST, 1);
         kern_miri_copy_untyped(LINEAR + DST, LINEAR + SRC + PAGE, 8);
 

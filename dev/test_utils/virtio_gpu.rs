@@ -10,11 +10,6 @@ mod physical_copy;
 
 pub use physical_copy::*;
 
-unsafe extern "Rust" {
-    pub fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-    pub fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 /// The physical address of the device's registers, as in `virtio-gpu.toml`.
 pub const DEVICE: usize = 0x1000_8000;
 pub const RINGS: usize = SRC;
@@ -26,11 +21,11 @@ pub const CMD: usize = SRC + 0x1000;
 pub const RESP: usize = CMD + 0x800;
 
 pub unsafe fn reg_read(offset: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + DEVICE + offset), 4) as u32 }
+    unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().read_volatile() }
 }
 
 pub unsafe fn reg_write(offset: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), 4, value.into()) }
+    unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().write_volatile(value.into()) }
 }
 
 /// Physical memory at `paddr` as a pointer to `T`, through `LINEAR`.
@@ -45,7 +40,7 @@ pub unsafe fn init_device() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 2);
-        kern_miri_zero(RINGS, 2);
+        zero_frames(RINGS, 2);
 
         assert_eq!(reg_read(0x000), 0x7472_6976);
         assert_eq!(reg_read(0x004), 2);
@@ -77,7 +72,7 @@ pub unsafe fn init_device() {
 /// `words[0]` and the fields after it as given.
 pub unsafe fn command(words: &[u32], len: usize, resp_len: u32) -> u32 {
     unsafe {
-        kern_miri_zero(CMD, 1);
+        zero_frames(CMD, 1);
         for (i, word) in words.iter().enumerate() {
             phys::<u32>(CMD + 4 * i).write_volatile(*word);
         }

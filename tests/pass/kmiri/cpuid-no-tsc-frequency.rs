@@ -3,14 +3,11 @@
 //! With `tsc_frequency = false` in `[cpuid]`, leaf 0x15 reads as zeros: the
 //! CPU does not enumerate the TSC frequency. The other leaves are unchanged.
 
-unsafe extern "Rust" {
-    fn kern_miri_cpuid(leaf: u32, subleaf: u32, regs: *mut [u32; 4]);
-}
+use std::arch::x86_64::__cpuid_count;
 
 fn cpuid(leaf: u32) -> [u32; 4] {
-    let mut regs = [0u32; 4];
-    unsafe { kern_miri_cpuid(leaf, 0, &mut regs) };
-    regs
+    let r = __cpuid_count(leaf, 0);
+    [r.eax, r.ebx, r.ecx, r.edx]
 }
 
 fn main() {

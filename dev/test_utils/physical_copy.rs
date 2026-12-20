@@ -12,12 +12,50 @@ use std::ptr;
 
 unsafe extern "Rust" {
     pub fn kern_miri_alloc_pages(paddr: usize, count: usize);
-    pub fn kern_miri_zero(paddr: usize, count: usize);
-    pub fn kern_miri_write_bytes(paddr: usize, data: *const u8, len: usize);
     pub fn kern_miri_retype_pages(paddr: usize, count: usize, kind: TypedKind, slot_size: usize);
     pub fn kern_miri_copy_untyped(dst: usize, src: usize, len: usize);
-    pub fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize);
+    pub fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
+    pub fn kern_miri_fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize;
     pub fn kern_miri_set_root_page_table(paddr: usize);
+}
+
+/// Zeroes `count` frames from physical address `paddr` on, through the linear
+/// mapping of `prepare_paging`.
+pub unsafe fn zero_frames(paddr: usize, count: usize) {
+    unsafe { kern_miri_fill(at(LINEAR + paddr), 0, count * 0x1000, ptr::null_mut()) };
+}
+
+/// Copies `len` bytes at `data` to physical address `paddr`, through the
+/// linear mapping.
+pub unsafe fn write_frames(paddr: usize, data: *const u8, len: usize) {
+    unsafe { kern_miri_copy(at(LINEAR + paddr), data, len, ptr::null_mut()) };
+}
+
+/// A load of `size` bytes, as a kernel does it on a device register:
+/// `read_volatile` of that width.
+pub unsafe fn volatile_read(ptr: *const u8, size: usize) -> u64 {
+    unsafe {
+        match size {
+            1 => ptr.read_volatile().into(),
+            2 => ptr.cast::<u16>().read_volatile().into(),
+            4 => ptr.cast::<u32>().read_volatile().into(),
+            8 => ptr.cast::<u64>().read_volatile(),
+            _ => panic!("a register access of {size} bytes"),
+        }
+    }
+}
+
+/// The store of `size` bytes: `write_volatile` of that width.
+pub unsafe fn volatile_write(ptr: *mut u8, size: usize, value: u64) {
+    unsafe {
+        match size {
+            1 => ptr.write_volatile(value as u8),
+            2 => ptr.cast::<u16>().write_volatile(value as u16),
+            4 => ptr.cast::<u32>().write_volatile(value as u32),
+            8 => ptr.cast::<u64>().write_volatile(value),
+            _ => panic!("a register access of {size} bytes"),
+        }
+    }
 }
 
 #[repr(usize)]

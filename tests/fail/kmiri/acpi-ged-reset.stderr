@@ -1,8 +1,8 @@
 error: unsupported operation: ACPI GED: a reset through the reset register; KMiri cannot restart the machine
   --> tests/fail/kmiri/acpi-ged-reset.rs:LL:CC
    |
-LL |         kern_miri_mmio_write(at(LINEAR + $HEX_0202), 1, 0x42);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         at(LINEAR + $HEX_0202).write_volatile(0x42);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

@@ -19,7 +19,7 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
-        kern_miri_zero(SRC, 1);
+        zero_frames(SRC, 1);
 
         volatile_load::<u32>(at(LINEAR + SRC + 1).cast()); //~ ERROR: alignment
     }

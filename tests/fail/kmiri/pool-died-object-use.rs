@@ -16,7 +16,7 @@ fn main() {
         pool();
         let object = kern_miri_object_born(block(0x40), 24, 8).cast::<u64>();
         object.write(7);
-        kern_miri_pool_died(block(0));
+        kern_miri_pool_died(block(0), POOL_SIZE);
         object.read(); //~ ERROR: has been freed
     }
 }

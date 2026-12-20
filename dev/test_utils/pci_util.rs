@@ -26,8 +26,6 @@ pub unsafe fn paging() {
 }
 
 unsafe extern "Rust" {
-    pub fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-    pub fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
     pub fn kern_miri_port_read(port: u16, size: usize) -> u32;
     pub fn kern_miri_port_write(port: u16, size: usize, value: u32);
 }
@@ -74,11 +72,11 @@ pub fn ecam_address(bus: usize, slot: usize, function: usize, offset: usize) -> 
 /// A read of `size` bytes of the configuration space through the
 /// memory-mapped window.
 pub unsafe fn ecam_read(slot: usize, offset: usize, size: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + ecam_address(0, slot, 0, offset)), size) as u32 }
+    unsafe { volatile_read(at(LINEAR + ecam_address(0, slot, 0, offset)), size) as u32 }
 }
 
 pub unsafe fn ecam_write(slot: usize, offset: usize, size: usize, value: u32) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + ecam_address(0, slot, 0, offset)), size, value.into()) }
+    unsafe { volatile_write(at(LINEAR + ecam_address(0, slot, 0, offset)), size, value.into()) }
 }
 
 /// Physical memory at `paddr` as a pointer to `T`, through `LINEAR`.
@@ -113,11 +111,11 @@ pub const NOTIFY: usize = 0x3000;
 
 /// An access to the virtio region at `bar + offset`.
 pub unsafe fn bar_read(bar: usize, offset: usize, size: usize) -> u64 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + bar + offset), size) }
+    unsafe { volatile_read(at(LINEAR + bar + offset), size) }
 }
 
 pub unsafe fn bar_write(bar: usize, offset: usize, size: usize, value: u64) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + bar + offset), size, value) }
+    unsafe { volatile_write(at(LINEAR + bar + offset), size, value) }
 }
 
 /// Sets up the paging (unless the test did) and the ring pages, turns on the bus master bit of
@@ -133,7 +131,7 @@ pub unsafe fn init_device_accepting(slot: usize, accepted: u64) -> usize {
     unsafe {
         paging();
         kern_miri_alloc_pages(RINGS, 1);
-        kern_miri_zero(RINGS, 1);
+        zero_frames(RINGS, 1);
         let command = ecam_read(slot, 4, 2);
         ecam_write(slot, 4, 2, command | 4);
         let bar = bar4(slot);

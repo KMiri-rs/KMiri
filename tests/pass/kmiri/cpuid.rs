@@ -1,16 +1,15 @@
-//! `kern_miri_cpuid` answers `cpuid` from the table of the CPU that KMiri
+//@compile-flags: -Zkmiri-toml=dev/test_utils/no-paging.toml
+
+//! `__cpuid_count` answers `cpuid` from the table of the CPU that KMiri
 //! models: vendor `KMiriMachine`, highest basic leaf 0x15, the APIC ID of the
 //! CPU asking, the x86-64 baseline features, long mode, no hypervisor, and
 //! zeros for other leaves.
 
-unsafe extern "Rust" {
-    fn kern_miri_cpuid(leaf: u32, subleaf: u32, regs: *mut [u32; 4]);
-}
+use std::arch::x86_64::__cpuid_count;
 
 fn cpuid(leaf: u32) -> [u32; 4] {
-    let mut regs = [0xdead_beef; 4];
-    unsafe { kern_miri_cpuid(leaf, 0, &mut regs) };
-    regs
+    let r = __cpuid_count(leaf, 0);
+    [r.eax, r.ebx, r.ecx, r.edx]
 }
 
 fn main() {

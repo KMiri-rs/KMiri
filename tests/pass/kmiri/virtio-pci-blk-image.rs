@@ -18,7 +18,7 @@ fn main() {
 
         let data = DST;
         kern_miri_alloc_pages(data, 1);
-        kern_miri_zero(data, 1);
+        zero_frames(data, 1);
         assert_eq!(blk_request(bar, 0, 0, data), 0);
         for i in 0..512 {
             let expected = image.get(i).copied().unwrap_or(0);
@@ -28,7 +28,7 @@ fn main() {
             phys::<u8>(data + i).write_volatile(0xa5);
         }
         assert_eq!(blk_request(bar, 1, 0, data), 0);
-        kern_miri_zero(data, 1);
+        zero_frames(data, 1);
         assert_eq!(blk_request(bar, 0, 0, data), 0);
         assert!((0..512).all(|i| phys::<u8>(data + i).read_volatile() == 0xa5));
         assert_eq!(blk_request(bar, 0, 1, data), 1, "beyond the disk");

@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static TASK_DONE: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 fn task(_: usize) {
@@ -27,8 +27,8 @@ fn task(_: usize) {
 }
 
 fn cpu1(_: usize) {
-    let thread = unsafe { miri_create_new_thread(task, 0, 0x6000000, 0x100000) };
-    unsafe { miri_switch_to(thread) };
+    let thread = unsafe { kern_miri_context_create(task, 0, 0x6000000, 0x100000) };
+    unsafe { kern_miri_context_switch(thread) };
     unreachable!("CPU 1 stops when its task returns with no successor");
 }
 

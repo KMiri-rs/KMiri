@@ -6,13 +6,13 @@ static SECOND: AtomicUsize = AtomicUsize::new(0);
 static PHASE: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
     fn miri_switch_to_after_return(thread: usize);
 }
 
@@ -52,9 +52,9 @@ fn main() {
     // thread id the shim returned, as OSTD keeps it in the task context.
     // Both entries must finish; suppressing thread/leak checks would hide the bug.
     unsafe {
-        let first_id = miri_create_new_thread(first, 0, 0x7000000, 0x100000);
-        SECOND.store(miri_create_new_thread(second, 0, 0x7200000, 0x100000), Ordering::SeqCst);
-        miri_switch_to(first_id);
+        let first_id = kern_miri_context_create(first, 0, 0x7000000, 0x100000);
+        SECOND.store(kern_miri_context_create(second, 0, 0x7200000, 0x100000), Ordering::SeqCst);
+        kern_miri_context_switch(first_id);
     }
     assert_eq!(PHASE.load(Ordering::SeqCst), 4);
 }

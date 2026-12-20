@@ -22,7 +22,7 @@ fn main() {
 
         // 17 bytes 0..=16 written straight into the (still Untyped) source page.
         let pattern: [u8; 17] = core::array::from_fn(|i| i as u8);
-        kern_miri_write_bytes(SRC, pattern.as_ptr(), pattern.len());
+        write_frames(SRC, pattern.as_ptr(), pattern.len());
 
         kern_miri_copy_untyped(LINEAR + DST, LINEAR + SRC, pattern.len());
 

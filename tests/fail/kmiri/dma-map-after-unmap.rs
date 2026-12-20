@@ -19,6 +19,6 @@ fn main() {
         kern_miri_dma_unmap(buf, 512);
         submit(T_IN, 2, buf.addr() - KERNEL);
         // The store that notifies the device of queue 0.
-        kern_miri_mmio_write(at(LINEAR + DEVICE + 0x050), 4, 0); //~ ERROR: has not handed
+        at(LINEAR + DEVICE + 0x050).cast::<u32>().write_volatile(0); //~ ERROR: has not handed
     }
 }

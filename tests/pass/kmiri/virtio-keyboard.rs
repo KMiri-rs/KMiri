@@ -40,7 +40,7 @@ unsafe fn entry() -> Vec<u8> {
 
 unsafe fn print(text: &[u8]) {
     for &byte in text {
-        unsafe { kern_miri_mmio_write(at(LINEAR + UART), 1, byte.into()) };
+        unsafe { at(LINEAR + UART).write_volatile(byte.into()) };
     }
 }
 

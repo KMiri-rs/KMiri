@@ -10,13 +10,13 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 const STACK_SIZE: usize = 0x4000;
@@ -41,8 +41,8 @@ fn on_boot_stack(bottom: usize) {
 fn main() {
     let bottom = (&raw const BOOT_STACK).addr();
     unsafe {
-        let thread = miri_create_new_thread(on_boot_stack, bottom, bottom + STACK_SIZE, STACK_SIZE);
-        miri_switch_to(thread);
+        let thread = kern_miri_context_create(on_boot_stack, bottom, bottom + STACK_SIZE, STACK_SIZE);
+        kern_miri_context_switch(thread);
     }
     assert!(DONE.load(Ordering::SeqCst));
 }

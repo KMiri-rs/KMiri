@@ -53,7 +53,7 @@ fn main() {
 
         // In the address space: the common configuration of the entropy device
         // reads `num_queues` = 1 at 0x12.
-        let common = |bar: usize| kern_miri_mmio_read(at(LINEAR + bar + 0x12), 2);
+        let common = |bar: usize| at(LINEAR + bar + 0x12).cast::<u16>().read_volatile();
         assert_eq!(common(0xfe00_0000), 1);
         assert_eq!(common(0xfe00_4000), 1);
         // Memory space off: nothing is there.

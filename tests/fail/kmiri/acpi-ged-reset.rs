@@ -9,13 +9,9 @@ mod utils;
 
 use utils::*;
 
-unsafe extern "Rust" {
-    fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 fn main() {
     unsafe {
         prepare_paging();
-        kern_miri_mmio_write(at(LINEAR + 0xfea0_0202), 1, 0x42); //~ ERROR: KMiri cannot restart the machine
+        at(LINEAR + 0xfea0_0202).write_volatile(0x42); //~ ERROR: KMiri cannot restart the machine
     }
 }

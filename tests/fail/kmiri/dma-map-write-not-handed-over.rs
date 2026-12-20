@@ -16,6 +16,6 @@ fn main() {
         let buf = (&raw mut BUF).cast::<u8>();
         submit(T_IN, 1, buf.addr() - KERNEL);
         // The store that notifies the device of queue 0.
-        kern_miri_mmio_write(at(LINEAR + DEVICE + 0x050), 4, 0); //~ ERROR: has not handed
+        at(LINEAR + DEVICE + 0x050).cast::<u32>().write_volatile(0); //~ ERROR: has not handed
     }
 }

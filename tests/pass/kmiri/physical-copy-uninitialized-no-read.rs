@@ -23,7 +23,7 @@ fn main() {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
         kern_miri_alloc_pages(DST, 1);
-        kern_miri_zero(DST, 1); // keep the source uninitialized
+        zero_frames(DST, 1); // keep the source uninitialized
         kern_miri_copy_untyped(LINEAR + DST, LINEAR + SRC, 1);
         // No retype, no read.
     }

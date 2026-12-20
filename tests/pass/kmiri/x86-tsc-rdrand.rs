@@ -5,16 +5,11 @@
 //! frequency in leaf 0x15. The CPU has RDRAND whether or not the program is
 //! compiled with it.
 
-use std::arch::x86_64::{_rdrand16_step, _rdrand32_step, _rdrand64_step, _rdtsc};
-
-unsafe extern "Rust" {
-    fn kern_miri_cpuid(leaf: u32, subleaf: u32, regs: *mut [u32; 4]);
-}
+use std::arch::x86_64::{__cpuid_count, _rdrand16_step, _rdrand32_step, _rdrand64_step, _rdtsc};
 
 fn cpuid(leaf: u32) -> [u32; 4] {
-    let mut regs = [0; 4];
-    unsafe { kern_miri_cpuid(leaf, 0, &mut regs) };
-    regs
+    let r = __cpuid_count(leaf, 0);
+    [r.eax, r.ebx, r.ecx, r.edx]
 }
 
 fn main() {

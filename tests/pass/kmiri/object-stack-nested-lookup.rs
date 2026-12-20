@@ -16,13 +16,13 @@ fn block(offset: usize) -> *mut u8 {
 }
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,8 +48,8 @@ fn main() {
         saved.write(10);
         block(0x30000).cast::<u64>().write(100);
         let saved = saved.expose_provenance();
-        let thread = miri_create_new_thread(entry, saved, saved, 0x10000 - 16);
-        miri_switch_to(thread);
+        let thread = kern_miri_context_create(entry, saved, saved, 0x10000 - 16);
+        kern_miri_context_switch(thread);
     }
     assert_eq!(SEEN.load(Ordering::SeqCst), 111);
 }

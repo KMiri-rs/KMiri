@@ -10,13 +10,13 @@ mod irq;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
     fn miri_switch_to_after_return(thread: usize);
 }
 
@@ -33,7 +33,7 @@ extern "Rust" fn handler(vector: u8) {
         40 => {
             // On A.
             step(1);
-            unsafe { miri_switch_to(B.load(Ordering::SeqCst)) };
+            unsafe { kern_miri_context_switch(B.load(Ordering::SeqCst)) };
             // A again, still inside this handler.
             step(4);
         }
@@ -57,16 +57,16 @@ fn b(_: usize) {
     irq::raise(41);
     std::hint::black_box(());
     step(3);
-    unsafe { miri_switch_to(A.load(Ordering::SeqCst)) };
+    unsafe { kern_miri_context_switch(A.load(Ordering::SeqCst)) };
     step(6);
 }
 
 fn main() {
     irq::register_entry(handler);
     unsafe {
-        A.store(miri_create_new_thread(a, 0, 0x7000000, 0x100000), Ordering::SeqCst);
-        B.store(miri_create_new_thread(b, 0, 0x7200000, 0x100000), Ordering::SeqCst);
-        miri_switch_to(A.load(Ordering::SeqCst));
+        A.store(kern_miri_context_create(a, 0, 0x7000000, 0x100000), Ordering::SeqCst);
+        B.store(kern_miri_context_create(b, 0, 0x7200000, 0x100000), Ordering::SeqCst);
+        kern_miri_context_switch(A.load(Ordering::SeqCst));
     }
     assert_eq!(STEP.load(Ordering::SeqCst), 7);
 }

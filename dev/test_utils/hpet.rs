@@ -5,11 +5,6 @@
 
 use super::utils::*;
 
-unsafe extern "Rust" {
-    pub fn kern_miri_mmio_read(ptr: *const u8, size: usize) -> u64;
-    pub fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 /// The physical address of the HPET's registers (`[hpet]` default).
 pub const HPET: usize = 0xfed0_0000;
 
@@ -37,13 +32,13 @@ pub fn route(pin: u64) -> u64 {
 }
 
 pub fn read(reg: usize) -> u64 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + HPET + reg), 8) }
+    unsafe { at(LINEAR + HPET + reg).cast::<u64>().read_volatile() }
 }
 
 pub fn write(reg: usize, value: u64) {
-    unsafe { kern_miri_mmio_write(at(LINEAR + HPET + reg), 8, value) }
+    unsafe { at(LINEAR + HPET + reg).cast::<u64>().write_volatile(value) }
 }
 
 pub fn read32(reg: usize) -> u32 {
-    unsafe { kern_miri_mmio_read(at(LINEAR + HPET + reg), 4) as u32 }
+    unsafe { at(LINEAR + HPET + reg).cast::<u32>().read_volatile() }
 }

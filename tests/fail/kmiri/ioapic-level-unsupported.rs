@@ -17,7 +17,7 @@ fn main() {
         prepare_paging();
         ioapic_write(rte(16), 0x30 | 1 << 15 | 1 << 16);
         // Select the low half of the entry of pin 16, then unmask it.
-        kern_miri_mmio_write(at(LINEAR + IOAPIC), 4, rte(16).into());
-        kern_miri_mmio_write(at(LINEAR + IOAPIC + 0x10), 4, 0x30 | 1 << 15); //~ ERROR: level-triggered
+        at(LINEAR + IOAPIC).cast::<u32>().write_volatile(rte(16).into());
+        at(LINEAR + IOAPIC + 0x10).cast::<u32>().write_volatile(0x30 | 1 << 15); //~ ERROR: level-triggered
     }
 }

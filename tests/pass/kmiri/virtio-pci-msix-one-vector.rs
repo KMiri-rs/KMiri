@@ -33,7 +33,7 @@ fn main() {
         // Entry 0 is unmasked and MSI-X enabled, and still nothing arrives.
         let table = 0xfebd_0000;
         let write = |offset: usize, value: u32| {
-            kern_miri_mmio_write(at(LINEAR + table + offset), 4, value.into())
+            at(LINEAR + table + offset).cast::<u32>().write_volatile(value.into())
         };
         write(0, 0xfee0_0000);
         write(8, 0x41);

@@ -15,7 +15,7 @@ fn main() {
         let bar = init_device(SLOT_BLK as usize);
         let data = DST;
         kern_miri_alloc_pages(data, 1);
-        kern_miri_zero(data, 1);
+        zero_frames(data, 1);
         for i in 0..3000u64 {
             assert_eq!(blk_request(bar, 0, i % 8, data), 0);
         }

@@ -12,7 +12,7 @@ fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
-        kern_miri_zero(RINGS, 1);
+        zero_frames(RINGS, 1);
         reg_write(0x070, 0);
         reg_write(0x070, 1);
         reg_write(0x070, 1 | 2);

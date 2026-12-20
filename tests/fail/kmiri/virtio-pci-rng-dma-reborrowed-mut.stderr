@@ -12,10 +12,10 @@ help: <TAG> was created by a Unique retag at offsets [0x0..0x20]
 LL |         let kept = keep(buf);
    |                    ^^^^^^^^^
 help: <TAG> was later invalidated at offsets [0x0..0x20] by a write access
-  --> tests/fail/kmiri/../../../dev/test_utils/pci_util.rs:LL:CC
+  --> tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
    |
-LL |     unsafe { kern_miri_mmio_write(at(LINEAR + bar + offset), size, value) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |             2 => ptr.cast::<u16>().write_volatile(value as u16),
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

@@ -39,10 +39,10 @@ fn main() {
     ioapic_route(20, VECTOR);
     write(CONFIG, ENABLE);
     let (config, comparator) = timer(0);
+    let start = tsc();
     // Ten seconds: 1 000 000 000 ticks of 10 ns.
     write(comparator, read(COUNTER) + 1_000_000_000);
     write(config, TN_ENABLE | route(20));
-    let start = tsc();
     irq::halt();
     assert_eq!(RUNS.load(Ordering::SeqCst), 1);
     assert!(tsc() - start >= 10_000_000_000);

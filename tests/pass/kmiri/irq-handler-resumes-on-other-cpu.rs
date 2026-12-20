@@ -12,13 +12,13 @@ mod smp;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
     fn kern_miri_irq_is_enabled() -> bool;
 }
 
@@ -29,7 +29,7 @@ static DONE: AtomicBool = AtomicBool::new(false);
 
 extern "Rust" fn handler(_vector: u8) {
     assert_eq!(smp::current(), 0);
-    unsafe { miri_switch_to(OTHER.load(Ordering::SeqCst)) };
+    unsafe { kern_miri_context_switch(OTHER.load(Ordering::SeqCst)) };
     // Switched back to by CPU 1, still inside the handler.
     assert_eq!(smp::current(), 1);
     assert!(!unsafe { kern_miri_irq_is_enabled() });
@@ -58,16 +58,16 @@ fn cpu1(_: usize) {
     while !A_SWITCHED_AWAY.load(Ordering::SeqCst) {
         std::hint::spin_loop();
     }
-    unsafe { miri_switch_to(A.load(Ordering::SeqCst)) };
+    unsafe { kern_miri_context_switch(A.load(Ordering::SeqCst)) };
 }
 
 fn main() {
     irq::register_entry(handler);
     unsafe {
-        A.store(miri_create_new_thread(a, 0, 0x6000000, 0x100000), Ordering::SeqCst);
-        OTHER.store(miri_create_new_thread(other, 0, 0x6200000, 0x100000), Ordering::SeqCst);
+        A.store(kern_miri_context_create(a, 0, 0x6000000, 0x100000), Ordering::SeqCst);
+        OTHER.store(kern_miri_context_create(other, 0, 0x6200000, 0x100000), Ordering::SeqCst);
     }
     smp::start(1, cpu1, 0);
-    unsafe { miri_switch_to(A.load(Ordering::SeqCst)) };
+    unsafe { kern_miri_context_switch(A.load(Ordering::SeqCst)) };
     assert!(DONE.load(Ordering::SeqCst));
 }

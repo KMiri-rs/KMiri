@@ -11,6 +11,10 @@ mod utils;
 
 use utils::*;
 
+unsafe extern "Rust" {
+    fn kern_miri_zero(paddr: usize, count: usize);
+}
+
 fn main() {
     unsafe {
         kern_miri_alloc_pages(DST, 1);

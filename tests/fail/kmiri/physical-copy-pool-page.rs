@@ -17,7 +17,7 @@ fn main() {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
         kern_miri_alloc_pages(DST, 1);
-        kern_miri_zero(SRC, 1);
+        zero_frames(SRC, 1);
         kern_miri_pool_born(at(LINEAR + SRC), 0x1000, 0x1000);
         kern_miri_copy_untyped(LINEAR + DST, LINEAR + SRC, 1); //~ ERROR: untyped physical copy
     }

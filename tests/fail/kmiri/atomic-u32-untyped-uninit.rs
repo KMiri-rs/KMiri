@@ -9,13 +9,13 @@ mod utils;
 use utils::*;
 
 extern "Rust" {
-    fn kern_miri_atomic_load_u32(ptr: *const u32) -> u32;
+    fn kern_miri_atomic_load_u32(ptr: *const u32, fault: *mut [usize; 2]) -> u32;
 }
 
 fn main() {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(SRC, 1);
-        kern_miri_atomic_load_u32(at(LINEAR + SRC + 8).cast()); //~ ERROR: uninitialized
+        kern_miri_atomic_load_u32(at(LINEAR + SRC + 8).cast(), std::ptr::null_mut()); //~ ERROR: uninitialized
     }
 }

@@ -5,10 +5,6 @@
 
 use super::utils::*;
 
-unsafe extern "Rust" {
-    fn kern_miri_mmio_write(ptr: *mut u8, size: usize, value: u64);
-}
-
 /// The physical address of the I/O APIC's registers.
 const IOAPIC: usize = 0xfec0_0000;
 
@@ -18,8 +14,8 @@ pub fn ioapic_route(pin: u32, vector: u8) {
     let entry = 0x10 + 2 * pin;
     for (reg, value) in [(entry + 1, 0), (entry, u32::from(vector))] {
         unsafe {
-            kern_miri_mmio_write(at(LINEAR + IOAPIC), 4, reg.into());
-            kern_miri_mmio_write(at(LINEAR + IOAPIC + 0x10), 4, value.into());
+            at(LINEAR + IOAPIC).cast::<u32>().write_volatile(reg.into());
+            at(LINEAR + IOAPIC + 0x10).cast::<u32>().write_volatile(value.into());
         }
     }
 }

@@ -20,15 +20,15 @@ fn main() {
 
         let mut buf: [u8; 12] = core::array::from_fn(|i| i as u8);
         let base = buf.as_mut_ptr();
-        kern_miri_copy(base.add(2), base, 10);
+        kern_miri_copy(base.add(2), base, 10, std::ptr::null_mut());
         assert_eq!(buf, [0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
         kern_miri_alloc_pages(SRC, 2);
         let data: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
-        kern_miri_write_bytes(SRC, data.as_ptr(), data.len());
-        kern_miri_copy(at(LINEAR + SRC + 10), at(LINEAR + SRC), data.len());
+        write_frames(SRC, data.as_ptr(), data.len());
+        kern_miri_copy(at(LINEAR + SRC + 10), at(LINEAR + SRC), data.len(), std::ptr::null_mut());
         let mut back = vec![0u8; 5010];
-        kern_miri_copy(back.as_mut_ptr().cast(), at(LINEAR + SRC), back.len());
+        kern_miri_copy(back.as_mut_ptr().cast(), at(LINEAR + SRC), back.len(), std::ptr::null_mut());
         assert_eq!(back[..10], data[..10]);
         assert_eq!(back[10..], data[..]);
     }

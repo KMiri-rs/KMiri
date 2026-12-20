@@ -41,7 +41,7 @@ fn main() {
     smp::start_with_stack(1, entry, 0, CPU1_STACK_END);
     unsafe {
         kern_miri_alloc_pages(PAGE, 1);
-        kern_miri_zero(PAGE, 1);
+        zero_frames(PAGE, 1);
         kern_miri_retype_pages(PAGE, 1, TypedKind::PageTable, 8);
     }
     PUBLISHED.store(true, Ordering::Release);

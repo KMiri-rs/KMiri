@@ -1,8 +1,8 @@
 error: unsupported operation: MSI-X: a 4-byte access at the unaligned offset 0x2 of the table or the pending bit array
   --> tests/fail/kmiri/virtio-pci-msix-unaligned-access.rs:LL:CC
    |
-LL |         kern_miri_mmio_read(at(LINEAR + $HEX_0000 + 2), 4);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         at(LINEAR + $HEX_0000 + 2).cast::<u32>().read_volatile();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

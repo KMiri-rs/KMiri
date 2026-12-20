@@ -1,16 +1,18 @@
 error: unsupported operation: virtio-net: the control chain at 0 has 8 device-readable bytes and 0 device-writable ones; a command needs a header of 2 bytes and a status byte
-  --> tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
+  --> tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
    |
-LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), size, value.into()) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |             4 => ptr.cast::<u32>().write_volatile(value as u32),
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
    = note: stack backtrace:
-           0: utils::driver::reg_write
+           0: utils::driver::physical_copy::volatile_write
+               at tests/fail/kmiri/../../../dev/test_utils/physical_copy.rs:LL:CC
+           1: utils::driver::reg_write
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           1: utils::driver::offer
+           2: utils::driver::offer
                at tests/fail/kmiri/../../../dev/test_utils/virtio_console.rs:LL:CC
-           2: main
+           3: main
                at tests/fail/kmiri/virtio-net-control-queue.rs:LL:CC
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace

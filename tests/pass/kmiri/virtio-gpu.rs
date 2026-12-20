@@ -54,7 +54,7 @@ fn main() {
         assert_eq!(simple(&transfer([0, 0, 16, 16], 0, 1)), UNSPEC, "no backing");
         assert_eq!(simple(&attach(2, FB, 1024)), RESOURCE_ID);
         kern_miri_alloc_pages(FB, 1);
-        kern_miri_zero(FB, 1);
+        zero_frames(FB, 1);
         assert_eq!(simple(&attach(1, FB, 1024)), OK);
         assert_eq!(simple(&attach(1, FB, 1024)), UNSPEC, "already attached");
         // Memory that nothing is assigned to goes through a bounce buffer, as

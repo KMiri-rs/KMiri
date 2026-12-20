@@ -1,8 +1,8 @@
 error: unsupported operation: virtio: malformed descriptor chain at 0
   --> tests/fail/kmiri/../../../dev/test_utils/virtio_rng.rs:LL:CC
    |
-LL |     unsafe { kern_miri_mmio_write(at(LINEAR + DEVICE + offset), 4, value.into()) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |     unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().write_volatile(value.into()) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
    = note: stack backtrace:

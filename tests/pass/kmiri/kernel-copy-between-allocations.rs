@@ -21,6 +21,7 @@ fn main() {
             ptr::without_provenance_mut(dst.as_mut_ptr().expose_provenance()),
             ptr::without_provenance(src.as_ptr().expose_provenance()),
             size_of_val(&src),
+            std::ptr::null_mut(),
         );
     }
     assert_eq!(dst, src);

@@ -6,13 +6,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 unsafe extern "Rust" {
-    fn miri_create_new_thread(
+    fn kern_miri_context_create(
         func: fn(usize),
         arg: usize,
         stack_end: usize,
         stack_size: usize,
     ) -> usize;
-    fn miri_switch_to(thread: usize);
+    fn kern_miri_context_switch(thread: usize);
 }
 
 const STACK_SIZE: usize = 0x10000;
@@ -36,8 +36,8 @@ fn main() {
     unsafe { saved.write(41) };
     let saved = saved.expose_provenance();
     unsafe {
-        let thread = miri_create_new_thread(entry, saved, saved, saved - base.addr());
-        miri_switch_to(thread);
+        let thread = kern_miri_context_create(entry, saved, saved, saved - base.addr());
+        kern_miri_context_switch(thread);
     }
     assert_eq!(SEEN.load(Ordering::SeqCst), 42);
 }
