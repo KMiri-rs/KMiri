@@ -1,0 +1,23 @@
+page_table = false
+total_mem_size = 0x8000000
+
+# Random CPU switches off: execution moves to the other CPU only at the points
+# below (and at the spin-loop hints of the tests).
+[smp]
+num_cpus = 2
+switch_rate = 0.0
+seed = 0
+
+# At every reach of the entry of `turn` (smp-switch-point-every.rs).
+[[smp.switch]]
+function = "turn"
+exact = true
+block = 0
+
+# At the second reach of the entry of `mark`, by either CPU
+# (smp-switch-point-occurrence.rs).
+[[smp.switch]]
+function = "mark"
+exact = true
+block = 0
+occurrence = 2

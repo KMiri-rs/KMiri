@@ -542,11 +542,13 @@ pub struct SmpConfigToml {
     switch_rate: f64,
     /// Seed of the random choices about which CPU runs next.
     seed: u64,
+    /// Program points at which execution moves to another running CPU.
+    switch: Vec<SmpSwitchToml>,
 }
 
 impl Default for SmpConfigToml {
     fn default() -> Self {
-        Self { num_cpus: 1, switch_rate: 0.01, seed: 0 }
+        Self { num_cpus: 1, switch_rate: 0.01, seed: 0, switch: Vec::new() }
     }
 }
 
@@ -562,6 +564,35 @@ impl SmpConfigToml {
     pub fn seed(&self) -> u64 {
         self.seed
     }
+
+    pub fn switch_points(&self) -> &[SmpSwitchToml] {
+        &self.switch
+    }
+}
+
+/// One program point at which the CPU that reaches it lets another running
+/// CPU, chosen at random, take the next steps, as a spin-loop hint does
+/// (`[[smp.switch]]`). The point is as for `[[irq.inject]]`: before statement
+/// `statement` (the terminator if it equals the statement count) of basic
+/// block `block` of a function whose name contains `function` (with `exact`:
+/// whose name is `function`), while a function whose name contains `within`,
+/// if given, is on the stack. Whether interrupts are enabled plays no part.
+/// The switch happens at every reach of the point, or with `occurrence` only
+/// at the `occurrence`-th reach; the reaches of all CPUs count. It is
+/// independent of `switch_rate`, which can be 0 so that only such points (and
+/// the yields of the program) move execution between CPUs.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SmpSwitchToml {
+    pub function: String,
+    #[serde(default)]
+    pub exact: bool,
+    #[serde(default)]
+    pub within: Option<String>,
+    pub block: u32,
+    #[serde(default)]
+    pub statement: usize,
+    #[serde(default)]
+    pub occurrence: Option<u64>,
 }
 
 /// What the injection counters of `[irq]` (`tick_interval_basic_blocks`,
@@ -849,6 +880,12 @@ impl KMiriConfigToml {
         if !rate.is_finite() || !(0.0..=1.0).contains(&rate) {
             return Err(format!(
                 "invalid `[smp].switch_rate` in `{}`: expected a value in 0.0..=1.0",
+                path.display()
+            ));
+        }
+        if config.smp.switch.iter().any(|point| point.occurrence == Some(0)) {
+            return Err(format!(
+                "invalid `[[smp.switch]]` in `{}`: `occurrence` counts from 1",
                 path.display()
             ));
         }
