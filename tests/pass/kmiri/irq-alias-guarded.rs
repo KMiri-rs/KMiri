@@ -1,7 +1,7 @@
 // Masking IRQs protects the mutable reference while timer events accumulate.
 // No IRQ API or yielding call occurs inside the loop; ticks still arise at block boundaries.
 // Expect no UB and at least one handler run after dropping the guard, not an exact count.
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -23,7 +23,7 @@ extern "Rust" fn entry(vector: u8) {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(TIMER_VECTOR);
+    irq::start_timer(TIMER_VECTOR);
     {
         let _guard = irq::IrqGuard::new();
         let r = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };

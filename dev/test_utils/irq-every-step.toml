@@ -5,3 +5,6 @@ total_mem_size = 0x8000000
 enabled = true
 unit = "statement"
 tick_interval_basic_blocks = 1
+
+# The timer is the local APIC's (`irq::start_timer`).
+[lapic]

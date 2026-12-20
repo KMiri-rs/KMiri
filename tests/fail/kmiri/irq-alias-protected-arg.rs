@@ -1,7 +1,7 @@
 // The work argument's protector must reject the handler's conflicting access.
 // No IRQ API or yielding call occurs in the loop: timer delivery is asynchronous.
 // Expect Stacked Borrows UB in handler, with handler, work, and main on the stack.
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -29,6 +29,6 @@ extern "Rust" fn entry(vector: u8) {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(TIMER_VECTOR);
+    irq::start_timer(TIMER_VECTOR);
     work(unsafe { &mut *core::ptr::addr_of_mut!(STATE) });
 }

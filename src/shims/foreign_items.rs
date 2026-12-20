@@ -1136,7 +1136,8 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
             }
-            "kern_miri_set_timer_vector" | "kern_miri_test_raise_irq" => {
+            // Raises `vector` on the current CPU, as a device would. For tests.
+            "kern_miri_test_raise_irq" => {
                 let [vector] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let vector = ecx.read_scalar(vector)?.to_u8()?;
                 if !ecx.machine.irq_config.enabled() {
@@ -1150,31 +1151,21 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     )));
                 }
                 let cpu = ecx.machine.threads.active_cpu;
-                if link_name.as_str() == "kern_miri_set_timer_vector" {
-                    ecx.machine.timer_vector = Some(vector);
-                    if ecx.machine.irq_config.trace() {
-                        eprintln!(
-                            "KMiri IRQ: cpu={cpu} action=timer-vector vector={vector} block_count={}",
-                            ecx.machine.basic_block_count,
-                        );
-                    }
-                } else {
-                    if ecx.machine.irq_entry.is_none() {
-                        throw_machine_stop!(TerminationInfo::Abort(format!(
-                            "{link_name}: vector {vector} raised before IRQ entry was registered"
-                        )));
-                    }
-                    let event_id =
-                        ecx.machine.queue_irq(cpu, vector, crate::machine::IrqSource::Test);
-                    if ecx.machine.irq_config.trace() {
-                        eprintln!(
-                            "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=queued vector={vector} source=Test block_count={} pending={} IF={}",
-                            ecx.machine.threads.active_thread(),
-                            ecx.machine.basic_block_count,
-                            ecx.machine.irq_cpus[cpu].pending.len(),
-                            ecx.machine.irq_cpus[cpu].enabled,
-                        );
-                    }
+                if ecx.machine.irq_entry.is_none() {
+                    throw_machine_stop!(TerminationInfo::Abort(format!(
+                        "{link_name}: vector {vector} raised before IRQ entry was registered"
+                    )));
+                }
+                let event_id =
+                    ecx.machine.queue_irq(cpu, vector, crate::machine::IrqSource::Test);
+                if ecx.machine.irq_config.trace() {
+                    eprintln!(
+                        "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=queued vector={vector} source=Test block_count={} pending={} IF={}",
+                        ecx.machine.threads.active_thread(),
+                        ecx.machine.basic_block_count,
+                        ecx.machine.irq_cpus[cpu].pending.len(),
+                        ecx.machine.irq_cpus[cpu].enabled,
+                    );
                 }
             }
             // Firmware memory map query primitives: returns the machine's RAM and

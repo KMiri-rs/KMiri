@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-statement-unit.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-statement-unit.toml -Zmiri-permissive-provenance
 // With `unit = "statement"`, the injection counters count statements and
 // terminators, so interrupts also arrive in the middle of basic blocks; random
 // ones carry the vectors of `random_vectors`. The interrupted code computes
@@ -30,7 +30,7 @@ fn mix(mut x: u64, i: u64) -> u64 {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
     let mut x = 0u64;
     let mut i = 0u64;
     while SEEN.iter().any(|s| s.load(Ordering::Relaxed) == 0) {

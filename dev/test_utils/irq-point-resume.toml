@@ -20,3 +20,6 @@ vector = 77
 function = "resume_probe"
 block = 0
 statement = 6
+
+# The timer is the local APIC's (`irq::start_timer`).
+[lapic]

@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-block.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-block.toml -Zmiri-permissive-provenance
 // The window of fail/kmiri/irq-statement-unit-in-block-uaf.rs with an
 // interrupt at the start of every basic block: none falls inside the window,
 // which lies within one block.
@@ -31,7 +31,7 @@ fn read_slot() -> u64 {
 fn main() {
     unsafe { SLOT = Box::into_raw(Box::new(1)) };
     irq::register_entry(entry);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
     for _ in 0..20 {
         assert!(read_slot() >= 1);
     }

@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml -Zmiri-permissive-provenance
 // A bottom half that runs with interrupts on, as Asterinas's does, holds a
 // pointer across the window in which they are on. A timer interrupt nests
 // there and frees what the pointer points to.
@@ -31,7 +31,7 @@ extern "Rust" fn handler(vector: u8) {
 fn main() {
     unsafe { SLOT = Box::into_raw(Box::new(1)) };
     irq::register_entry(handler);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
     irq::raise(50);
     std::hint::black_box(());
 }

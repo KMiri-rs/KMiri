@@ -688,7 +688,7 @@ pub struct IrqConfigToml {
     inject_at_basic_blocks: Vec<u64>,
     random_injection_rate: f64,
     /// The vectors a random injection picks from, uniformly. Empty means the
-    /// timer vector.
+    /// CPU's local timer, which expires early as for the other counters.
     random_vectors: Vec<u8>,
     random_seed: u64,
     /// Interrupts delivered at program points.

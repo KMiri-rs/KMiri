@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-exact.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-exact.toml -Zmiri-permissive-provenance
 // An `[[irq.inject]]` entry with `exact` names one function: a closure of
 // that function, whose name starts with the function's, is not it.
 
@@ -32,7 +32,7 @@ fn outer() {
 
 fn main() {
     irq::register_entry(entry);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
     outer();
     assert_eq!(FIRED.load(Ordering::Relaxed), 1);
 }

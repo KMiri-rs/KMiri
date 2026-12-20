@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-uaf.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-uaf.toml -Zmiri-permissive-provenance
 // An interrupt between loading a pointer and using it, inside one basic block:
 // the handler frees what the pointer points to. An interrupt at the start of a
 // block cannot fall in this window (pass/kmiri/irq-every-block-misses-in-block-window.rs);
@@ -28,7 +28,7 @@ fn read_slot() -> u64 {
 fn main() {
     unsafe { SLOT = Box::into_raw(Box::new(1)) };
     irq::register_entry(entry);
-    irq::set_timer_vector(40);
+    irq::start_timer(40);
     let value = read_slot();
     assert!(value == 1 || value == 2);
 }
