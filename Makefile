@@ -541,7 +541,7 @@ endef
 
 define RUN_VIRTIO_BLK_Q35_ONE_VECTOR_TEST
 log=$$(mktemp); \
-(cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35/target/one-vector OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+(cd $(PROJ)/tests/virtio-blk-q35 && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-q35-one-vector/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-q35/one-vector.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
 if grep -qF "transport/pci/msix.rs" "$$log" && grep -qF 'on a `None` value' "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "virtio-blk-q35: read ok" "$$log"; then \
 	echo "Observed the driver rejecting a device with a single MSI-X vector."; rm -f "$$log"; \
@@ -556,7 +556,7 @@ endef
 # the target directory at each run, which would pull it from under the other test.
 define RUN_VIRTIO_BLK_MICROVM_MISROUTED_TEST
 log=$$(mktemp); \
-(cd $(PROJ)/tests/virtio-blk-microvm && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-microvm/target/misrouted OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/misrouted.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
+(cd $(PROJ)/tests/virtio-blk-microvm && CARGO_TARGET_DIR=$(PROJ)/tests/virtio-blk-microvm-misrouted/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/virtio-blk-microvm/misrouted.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || true; \
 cat "$$log"; \
 if grep -qF "virtio-blk-microvm: the read did not complete" "$$log" && grep -qE "power off: Failure|isa-debug-exit: 0x20 written" "$$log" && ! grep -qF "virtio-blk-microvm: read ok" "$$log"; then \
 	echo "Observed the misrouted interrupt never completing the read."; rm -f "$$log"; \
