@@ -251,6 +251,15 @@ struct AtomicMemoryCellClocks {
     /// aligned to their size, this is sufficient to detect imperfectly overlapping accesses.
     /// `None` indicates that we saw multiple different sizes, which is okay as long as all accesses are reads.
     size: Option<Size>,
+
+    /// KMiri: the last read and the last write of each thread that were made
+    /// by a user program (`GlobalState::set_user_act`). To the detector they
+    /// are what a relaxed atomic access of each byte would be: they race with
+    /// the non-atomic accesses of the kernel that are not synchronized with
+    /// them, and with nothing else. They have no part in the sizes above, as
+    /// how a program accesses its memory is not known.
+    user_read: VClock,
+    user_write: VClock,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -317,6 +326,9 @@ enum AccessType {
     AtomicLoad,
     AtomicStore,
     AtomicRmw,
+    /// KMiri: an access by a user program (`GlobalState::set_user_act`).
+    UserRead,
+    UserWrite,
 }
 
 /// Per-byte vector clock metadata for data-race detection.
@@ -409,6 +421,10 @@ pub struct GlobalState {
     /// KMiri: whether the devices act now, in place of the active thread.
     devices_act: Cell<bool>,
 
+    /// KMiri: whether the accesses to memory that follow are those of a user
+    /// program (`shims/kmiri_user.rs`), which the active thread runs.
+    user_act: Cell<bool>,
+
     /// We make SC fences act like RMWs on a global location.
     /// To implement that, they all release and acquire into this clock.
     last_sc_fence: RefCell<VClock>,
@@ -452,6 +468,8 @@ impl AccessType {
             AccessType::AtomicLoad => "atomic load",
             AccessType::AtomicStore => "atomic store",
             AccessType::AtomicRmw => "atomic read-modify-write",
+            AccessType::UserRead => "read by a user program",
+            AccessType::UserWrite => "write by a user program",
         });
 
         if let Some(ty) = ty {
@@ -464,14 +482,19 @@ impl AccessType {
     fn is_atomic(self) -> bool {
         match self {
             AccessType::AtomicLoad | AccessType::AtomicStore | AccessType::AtomicRmw => true,
+            // As an atomic access, it races with non-atomic ones only.
+            AccessType::UserRead | AccessType::UserWrite => true,
             AccessType::NaRead(_) | AccessType::NaWrite(_) => false,
         }
     }
 
     fn is_read(self) -> bool {
         match self {
-            AccessType::AtomicLoad | AccessType::NaRead(_) => true,
-            AccessType::NaWrite(_) | AccessType::AtomicStore | AccessType::AtomicRmw => false,
+            AccessType::AtomicLoad | AccessType::NaRead(_) | AccessType::UserRead => true,
+            AccessType::NaWrite(_)
+            | AccessType::AtomicStore
+            | AccessType::AtomicRmw
+            | AccessType::UserWrite => false,
         }
     }
 
@@ -490,6 +513,21 @@ impl AtomicMemoryCellClocks {
             write_vector: Default::default(),
             sync_vector: Default::default(),
             size: Some(size),
+            user_read: Default::default(),
+            user_write: Default::default(),
+        }
+    }
+
+    /// KMiri: for a location that only a user program accessed so far: no
+    /// atomic access gave it a size.
+    fn of_user() -> Self {
+        AtomicMemoryCellClocks {
+            read_vector: Default::default(),
+            write_vector: Default::default(),
+            sync_vector: Default::default(),
+            size: None,
+            user_read: Default::default(),
+            user_write: Default::default(),
         }
     }
 }
@@ -717,12 +755,44 @@ impl MemoryCellClocks {
         if !self.write_was_before(&thread_clocks.clock) {
             return Err(DataRace);
         }
-        // Check synchronization with atomic writes.
-        if !self.atomic().is_none_or(|atomic| atomic.write_vector <= thread_clocks.clock) {
+        // Check synchronization with atomic writes, and with those of a user program.
+        if !self.atomic().is_none_or(|atomic| {
+            atomic.write_vector <= thread_clocks.clock && atomic.user_write <= thread_clocks.clock
+        }) {
             return Err(DataRace);
         }
         // Record this access.
         self.read.set_at_index(&thread_clocks.clock, index);
+        Ok(())
+    }
+
+    /// KMiri: detects the races of an access by a user program: with the
+    /// non-atomic accesses of the kernel, as for a relaxed atomic access.
+    fn user_access_detect(
+        &mut self,
+        thread_clocks: &mut ThreadClockSet,
+        index: VectorIdx,
+        write: bool,
+        current_span: Span,
+    ) -> Result<(), DataRace> {
+        if !current_span.is_dummy() {
+            thread_clocks.clock.index_mut(index).span = current_span;
+        }
+        // The last non-atomic write was before this access, and for a write all non-atomic reads.
+        if !(self.write_was_before(&thread_clocks.clock)
+            && (!write || self.read <= thread_clocks.clock))
+        {
+            return Err(DataRace);
+        }
+        let atomic =
+            self.atomic_ops.get_or_insert_with(|| Box::new(AtomicMemoryCellClocks::of_user()));
+        if write {
+            atomic.user_write.set_at_index(&thread_clocks.clock, index);
+            // As a relaxed store, it ends the release sequence of the location.
+            atomic.sync_vector.clone_from(&thread_clocks.fence_release);
+        } else {
+            atomic.user_read.set_at_index(&thread_clocks.clock, index);
+        }
         Ok(())
     }
 
@@ -745,7 +815,10 @@ impl MemoryCellClocks {
         }
         // Check synchronization with atomic accesses.
         if !self.atomic().is_none_or(|atomic| {
-            atomic.write_vector <= thread_clocks.clock && atomic.read_vector <= thread_clocks.clock
+            atomic.write_vector <= thread_clocks.clock
+                && atomic.read_vector <= thread_clocks.clock
+                && atomic.user_write <= thread_clocks.clock
+                && atomic.user_read <= thread_clocks.clock
         }) {
             return Err(DataRace);
         }
@@ -994,6 +1067,14 @@ pub trait EvalContextExt<'tcx>: MiriInterpCxExt<'tcx> {
         }
     }
 
+    /// KMiri: `GlobalState::set_user_act`, if data races are detected.
+    fn set_user_act(&self, act: bool) {
+        let ecx = self.eval_context_ref();
+        if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
+            data_race.set_user_act(act);
+        }
+    }
+
     /// KMiri: `GlobalState::thread_to_devices`, if data races are detected.
     fn thread_to_devices(&self, create: bool) {
         let ecx = self.eval_context_ref();
@@ -1192,6 +1273,18 @@ impl VClockAlloc {
                 let Some(idx) = Self::find_gt_index(&atomic.read_vector, &active_clocks.clock)
             {
                 (AccessType::AtomicLoad, idx, &atomic.read_vector)
+            // KMiri: likewise the accesses of a user program.
+            } else if !access.is_atomic() &&
+                let Some(atomic) = mem_clocks.atomic() &&
+                let Some(idx) = Self::find_gt_index(&atomic.user_write, &active_clocks.clock)
+            {
+                (AccessType::UserWrite, idx, &atomic.user_write)
+            } else if !access.is_atomic() &&
+                !access.is_read() &&
+                let Some(atomic) = mem_clocks.atomic() &&
+                let Some(idx) = Self::find_gt_index(&atomic.user_read, &active_clocks.clock)
+            {
+                (AccessType::UserRead, idx, &atomic.user_read)
             // Then check races with non-atomic writes/reads.
             } else if mem_clocks.write.1 > active_clocks.clock[mem_clocks.write.0] {
                 write_clock = mem_clocks.write();
@@ -1289,19 +1382,31 @@ impl VClockAlloc {
         for (mem_clocks_range, mem_clocks) in
             alloc_ranges.iter_mut(access_range.start, access_range.size)
         {
-            if let Err(DataRace) = mem_clocks.non_atomic_read_detect(
-                &mut thread_clocks,
-                index,
-                read_type,
-                current_span,
-            ) {
+            // KMiri: the read is a user program's.
+            let (detected, access) = if global.user_act.get() && read_type == NaReadType::Read {
+                (
+                    mem_clocks.user_access_detect(&mut thread_clocks, index, false, current_span),
+                    AccessType::UserRead,
+                )
+            } else {
+                (
+                    mem_clocks.non_atomic_read_detect(
+                        &mut thread_clocks,
+                        index,
+                        read_type,
+                        current_span,
+                    ),
+                    AccessType::NaRead(read_type),
+                )
+            };
+            if let Err(DataRace) = detected {
                 drop(thread_clocks);
                 // Report data-race.
                 return Self::report_data_race(
                     global,
                     &machine.threads,
                     mem_clocks,
-                    AccessType::NaRead(read_type),
+                    access,
                     access_range.size,
                     interpret::Pointer::new(alloc_id, Size::from_bytes(mem_clocks_range.start)),
                     ty,
@@ -1333,24 +1438,40 @@ impl VClockAlloc {
         for (mem_clocks_range, mem_clocks) in
             self.alloc_ranges.borrow_mut().iter_mut(access_range.start, access_range.size)
         {
-            if let Err(DataRace) = mem_clocks.non_atomic_write_detect(
-                &mut thread_clocks,
-                index,
-                write_type,
-                current_span,
-            ) {
+            // KMiri: the write is a user program's.
+            let (detected, access) = if global.user_act.get() && write_type == NaWriteType::Write {
+                (
+                    mem_clocks.user_access_detect(&mut thread_clocks, index, true, current_span),
+                    AccessType::UserWrite,
+                )
+            } else {
+                (
+                    mem_clocks.non_atomic_write_detect(
+                        &mut thread_clocks,
+                        index,
+                        write_type,
+                        current_span,
+                    ),
+                    AccessType::NaWrite(write_type),
+                )
+            };
+            if let Err(DataRace) = detected {
                 drop(thread_clocks);
                 // Report data-race
                 return Self::report_data_race(
                     global,
                     &machine.threads,
                     mem_clocks,
-                    AccessType::NaWrite(write_type),
+                    access,
                     access_range.size,
                     interpret::Pointer::new(alloc_id, Size::from_bytes(mem_clocks_range.start)),
                     ty,
                 );
             }
+        }
+        // KMiri: after a write of a user program the clock moves on, as after an atomic store.
+        if global.user_act.get() && write_type == NaWriteType::Write {
+            thread_clocks.increment_clock(index, current_span);
         }
         interp_ok(())
     }
@@ -1722,6 +1843,7 @@ impl GlobalState {
             reuse_candidates: RefCell::new(FxHashSet::default()),
             devices: Cell::new(None),
             devices_act: Cell::new(false),
+            user_act: Cell::new(false),
             last_sc_fence: RefCell::new(VClock::default()),
             last_sc_write_per_thread: RefCell::new(VClock::default()),
             track_outdated_loads: config.track_outdated_loads,
@@ -2113,6 +2235,18 @@ impl GlobalState {
     /// kernel hands memory to devices, they stay the active thread's.
     pub fn set_devices_act(&self, act: bool) {
         self.devices_act.set(act);
+    }
+
+    /// KMiri: whether the accesses to memory that follow are those of a user
+    /// program. It runs as the task that the active thread is, in user mode:
+    /// what it does comes after what the task did in the kernel before, so
+    /// its accesses are the thread's. But they are not accesses of the
+    /// kernel's Rust code, for which a concurrent atomic access of another
+    /// CPU would be a data race: the kernel reads with an atomic load what a
+    /// program may write at any time, and that is no race. To the detector
+    /// they are what a relaxed atomic access of each byte would be.
+    pub fn set_user_act(&self, act: bool) {
+        self.user_act.set(act);
     }
 
     /// KMiri: whether an access to memory that the devices have synchronizes

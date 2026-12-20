@@ -1,0 +1,32 @@
+[kmiri user] program 0 starts
+[kmiri user] program 0 step 0: asks to write 4 bytes at $HEX
+[kmiri user] program 0 step 0: wrote 4 bytes at $HEX
+[kmiri user] program 0 step 1: syscall ID()
+[kmiri user] program 0 step 1: returned 0
+[kmiri user] program 0 step 2: asks to write 4 bytes at $HEX
+[kmiri user] program 0 step 2: wrote 4 bytes at $HEX
+[kmiri user] program 0 step 3: syscall ID()
+[kmiri user] program 0 step 3: returned 0
+[kmiri user] program 0 step 4: asks to write 4 bytes at $HEX
+[kmiri user] program 0 step 4: wrote 4 bytes at $HEX
+[kmiri user] program 0 step 5: syscall ID()
+[kmiri user] program 0 step 5: returned 0
+[kmiri user] program 0 step 6: asks to write 8 bytes at $HEX
+[kmiri user] program 0 step 6: wrote 8 bytes at $HEX
+[kmiri user] program 0 step 7: syscall ID()
+[kmiri user] program 0 step 7: returned 0
+[kmiri user] program 0 step 8: asks to write 8 bytes at $HEX
+[kmiri user] program 0 step 8: wrote 8 bytes at $HEX
+[kmiri user] program 0 step 9: syscall ID()
+[kmiri user] program 1 starts
+[kmiri user] program 1 step 0: asks to write 4 bytes at $HEX
+[kmiri user] program 1 step 0: wrote 4 bytes at $HEX
+[kmiri user] program 1 step 1: asks to read 4 bytes at $HEX
+[kmiri user] program 1 step 1: loaded 9 from 4 bytes at $HEX
+[kmiri user] program 1 step 2: syscall ID()
+[kmiri user] program 0 step 9: returned 0
+[kmiri user] program 0 step 10: asks to write 4 bytes at $HEX
+[kmiri user] program 0 step 10: wrote 4 bytes at $HEX
+[kmiri user] program 0 step 11: asks to read 4 bytes at $HEX
+[kmiri user] program 0 step 11: loaded 10 from 4 bytes at $HEX
+[kmiri user] program 0 step 12: syscall ID()

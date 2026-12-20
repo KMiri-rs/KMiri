@@ -1,0 +1,27 @@
+[kmiri user] step 0: asks to write 4 bytes at $HEX
+[kmiri user] step 0: wrote 4 bytes at $HEX
+[kmiri user] step 1: syscall ID()
+error: Undefined Behavior: Data race detected between (1) write by a user program on thread `main` and (2) non-atomic read on thread `unnamed-ID` at ALLOC
+  --> tests/fail/kmiri/user-script-race-kernel-read.rs:LL:CC
+   |
+LL |     let cpu = thread::spawn(move || unsafe { (word as *const u32).read() });
+   |                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^ (2) just happened here
+   |
+help: and (1) occurred earlier here
+  --> tests/fail/kmiri/../../../dev/test_utils/user_program.rs:LL:CC
+   |
+LL |         match unsafe { kern_miri_user_step(ctx, pc, ret, &mut out) } {
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   = note: this is on thread `unnamed-ID`
+note: the current function got called indirectly due to this code
+  --> RUSTLIB/std/src/sys/thread/PLATFORM.rs:LL:CC
+   |
+LL |         let ret = libc::pthread_create(&mut native, attr.get(), thread_start, data as *mut _);
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

@@ -1,0 +1,15 @@
+# The second program of the user-script-race-free test: it writes and reads
+# word 0, as the first one does.
+
+[[step]]
+write = "$start"
+value = "9"
+size = 4
+
+[[step]]
+load = "$start"
+size = 4
+name = "word"
+
+[[step]]
+nr = 1
