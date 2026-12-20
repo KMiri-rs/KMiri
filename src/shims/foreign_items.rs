@@ -1054,25 +1054,15 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
             }
-            // Enable interrupts on the current CPU and halt it until an interrupt is pending,
-            // like x86 `sti; hlt`. `kern_miri_wait_for_interrupt` halts the same way but
-            // leaves the interrupt flag alone, like RISC-V `wfi`: an interrupt that becomes
-            // pending wakes the CPU even while interrupts are off, and is then taken only
-            // once they are on.
             // `kern_miri_wait_for_interrupt(enable_irq: bool)`: the CPU stops until
             // an interrupt is pending, after turning interrupts on if `enable_irq`
-            // (x86 `sti; hlt`, which no interrupt can come between). The earlier
-            // forms take no argument: `kern_miri_halt()` turns interrupts on,
-            // `kern_miri_wait_for_interrupt()` does not.
-            "kern_miri_halt" | "kern_miri_wait_for_interrupt" => {
-                let enable = if args.len() == 1 {
-                    let [enable] =
-                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                    ecx.read_scalar(enable)?.to_bool()?
-                } else {
-                    let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                    link_name.as_str() == "kern_miri_halt"
-                };
+            // (x86 `sti; hlt`, which no interrupt can come between). Without
+            // `enable_irq` the interrupt flag is left alone, like RISC-V `wfi`: an
+            // interrupt that becomes pending wakes the CPU even while interrupts are
+            // off, and is then taken only once they are on.
+            "kern_miri_wait_for_interrupt" => {
+                let [enable] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let enable = ecx.read_scalar(enable)?.to_bool()?;
                 let cpu = ecx.machine.threads.active_cpu;
                 if !ecx.machine.irq_config.enabled() {
                     if enable {
@@ -1520,8 +1510,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 )?;
                 return interp_ok(EmulateItemResult::AlreadyJumped);
             }
-            // `kern_miri_context_create`, earlier `miri_create_new_thread`.
-            "kern_miri_context_create" | "miri_create_new_thread" => {
+            "kern_miri_context_create" => {
                 // Returns the new thread's id. OSTD stores it in the task's saved
                 // context, where native code keeps the registers to resume from,
                 // so the task can still be switched to after its `Task` value moves.
@@ -1550,8 +1539,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.note_stack_frames(id, stack_start..stack_end);
                 ecx.write_scalar(Scalar::from_target_usize(id.to_u32().into(), ecx), dest)?;
             }
-            // `kern_miri_context_switch`, earlier `miri_switch_to`.
-            "kern_miri_context_switch" | "miri_switch_to" => {
+            "kern_miri_context_switch" => {
                 // The argument is the thread id read from the next task's saved
                 // context. Natively, a context that does not hold a valid resume
                 // point crashes the CPU; here it stops the program.
@@ -1651,20 +1639,13 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.kernel_pool_born(ptr, size, align)?;
             }
             // `kern_miri_pool_died(ptr, size)`: `size` bytes at `ptr` go back to the
-            // lower allocator, all of a block or a part of it. The earlier forms:
-            // `kern_miri_pool_part_died(ptr, size)`, and `kern_miri_pool_died(ptr)`
-            // for the whole block that starts at `ptr`.
-            "kern_miri_pool_died" if args.len() == 1 => {
-                let [ptr] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let ptr = ecx.read_pointer(ptr)?;
-                ecx.kernel_pool_died(ptr)?;
-            }
-            "kern_miri_pool_died" | "kern_miri_pool_part_died" => {
+            // lower allocator, all of a block or a part of it.
+            "kern_miri_pool_died" => {
                 let [ptr, size] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let ptr = ecx.read_pointer(ptr)?;
                 let size = ecx.read_target_usize(size)?;
-                ecx.kernel_pool_part_died(ptr, size)?;
+                ecx.kernel_pool_died(ptr, size)?;
             }
             // `kern_miri_dma_map(ptr, len, direction)`: the kernel hands memory to
             // devices, and `kern_miri_dma_unmap(ptr, len)`: it takes that back
@@ -1774,46 +1755,24 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 }
                 mirch::device_port_access(ecx, port, size, Some(value))?;
             }
-            // Atomic access to a kernel address that may name raw physical memory
-            // (the kernel's fallible atomics, e.g. on a futex word in a frame).
-            "kern_miri_atomic_load_u32" if args.len() == 1 => {
-                let [ptr] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let ptr = ecx.read_pointer(ptr)?;
-                let value = mirch::kernel_atomic_u32(ecx, ptr, None)?;
-                ecx.write_scalar(Scalar::from_u32(value), dest)?;
-            }
-            "kern_miri_atomic_cmpxchg_u32" if args.len() == 3 => {
-                let [ptr, expected, new] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let ptr = ecx.read_pointer(ptr)?;
-                let expected = ecx.read_scalar(expected)?.to_u32()?;
-                let new = ecx.read_scalar(new)?.to_u32()?;
-                let value = mirch::kernel_atomic_u32(ecx, ptr, Some((expected, new)))?;
-                ecx.write_scalar(Scalar::from_u32(value), dest)?;
-            }
-            "kern_miri_copy" if args.len() == 3 => {
-                let [dst, src, len] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                // Pointers or plain integer addresses.
-                let dst = ecx.read_pointer(dst)?;
-                let src = ecx.read_pointer(src)?;
-                let len = ecx.read_target_usize(len)? as usize;
-                mirch::kernel_copy(ecx, dst, src, len)?;
-            }
-            // Accesses that may fault, as a CPU instruction may (the kernel's
+            // `kern_miri_copy(dst, src, len, fault) -> usize`, `kern_miri_fill(dst,
+            // value, len, fault) -> usize`, `kern_miri_atomic_load_u32(ptr, fault) ->
+            // u32` and `kern_miri_atomic_cmpxchg_u32(ptr, expected, new, fault) ->
+            // u32`: a copy, a byte fill and two atomics at kernel addresses, which
+            // may name raw physical memory (e.g. a futex word in a frame).
+            //
+            // With `fault` they may fault, as a CPU instruction may (the kernel's
             // fallible accesses to memory it may not have mapped yet, such as user
             // memory): they stop at the first byte that the current page table does
             // not let them access, and describe that page fault in the two `usize`s
             // at `fault`: the faulting address, then flags (0 for no fault; else
             // bit 0, plus bit 1 if the page was present, bit 2 if the access wrote).
-            // They are otherwise `kern_miri_copy`, a byte fill done like it, and the
-            // two atomics above. The kernel handles the fault as it handles the
-            // CPU's and decides whether to try again.
+            // The kernel handles the fault as it handles the CPU's and decides
+            // whether to try again.
             //
             // With a null `fault` the access is one that must not fault (the
             // kernel's own `memcpy` and `memset`, an atomic on memory it mapped):
-            // it is done as the forms without `fault` above do it, and an address
-            // that is not mapped is reported.
+            // an address that is not mapped is reported.
             //
             // To the data race detector a copy or a fill with `fault` is no access
             // of Rust code, as natively it is an assembly routine: it races with
@@ -1821,12 +1780,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // user program or another such routine (`GlobalState::set_fallible_act`).
             // With a null `fault` it is Rust's `memcpy` or `memset`, a non-atomic
             // access.
-            //
-            // `kern_miri_copy(dst, src, len, fault) -> usize`, `kern_miri_fill(dst,
-            // value, len, fault) -> usize`, `kern_miri_atomic_load_u32(ptr, fault) ->
-            // u32` and `kern_miri_atomic_cmpxchg_u32(ptr, expected, new, fault) ->
-            // u32`; the earlier names of these forms end in `_fallible`.
-            "kern_miri_copy" | "kern_miri_copy_fallible" => {
+            "kern_miri_copy" => {
                 let [dst, src, len, fault] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let dst = ecx.read_pointer(dst)?;
@@ -1846,7 +1800,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 };
                 ecx.write_scalar(Scalar::from_target_usize(done as u64, ecx), dest)?;
             }
-            "kern_miri_fill" | "kern_miri_fill_fallible" => {
+            "kern_miri_fill" => {
                 let [dst, value, len, fault] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let dst = ecx.read_pointer(dst)?;
@@ -1866,11 +1820,8 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 };
                 ecx.write_scalar(Scalar::from_target_usize(done as u64, ecx), dest)?;
             }
-            "kern_miri_atomic_load_u32"
-            | "kern_miri_atomic_cmpxchg_u32"
-            | "kern_miri_atomic_load_u32_fallible"
-            | "kern_miri_atomic_cmpxchg_u32_fallible" => {
-                let (ptr, cmpxchg, fault) = if link_name.as_str().starts_with("kern_miri_atomic_load_u32") {
+            "kern_miri_atomic_load_u32" | "kern_miri_atomic_cmpxchg_u32" => {
+                let (ptr, cmpxchg, fault) = if link_name.as_str() == "kern_miri_atomic_load_u32" {
                     let [ptr, fault] =
                         ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                     (ptr, None, fault)

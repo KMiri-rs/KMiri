@@ -987,7 +987,7 @@ impl<'tcx> ThreadManager<'tcx> {
     }
 
     /// Whether the program asked the active CPU to switch to another context
-    /// (`miri_switch_to`).
+    /// (`kern_miri_context_switch`).
     pub fn switch_requested(&self) -> bool {
         self.next_thread[self.active_cpu].is_some()
     }

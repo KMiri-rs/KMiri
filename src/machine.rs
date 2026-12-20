@@ -671,7 +671,7 @@ pub struct MiriMachine<'tcx> {
     pub(crate) blocking_io: BlockingIoManager,
 
     /// Task pointer to `ThreadId` mapping.
-    /// Threads that run kernel tasks (created by `miri_create_new_thread` or
+    /// Threads that run kernel tasks (created by `kern_miri_context_create` or
     /// `kern_miri_init_ap`). A task finds its thread through the id stored in
     /// its saved context, not through this set.
     pub(crate) kernel_threads: FxHashSet<ThreadId>,

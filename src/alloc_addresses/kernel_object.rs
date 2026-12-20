@@ -40,16 +40,14 @@
 //!   bytes. Its owner uses it through addresses, as a whole, or as the memory
 //!   of another allocator, which hands out objects from it as from a
 //!   `[[pool]]`. Pools do not overlap each other.
-//! - `kern_miri_pool_died(ptr)`, before the block goes back to the lower
-//!   allocator: the pool ends, and so does every object still in it, as if
-//!   freed. A later access to the block is a use-after-free, and a second
-//!   `kern_miri_pool_died` a double free.
-//! - `kern_miri_pool_part_died(ptr, size)`, before `size` bytes at `ptr` go
-//!   back to the lower allocator: a page allocator takes a block back in
-//!   parts (a block of eight pages page by page), or several blocks at once.
-//!   Every byte must be in a live pool. Those bytes end, with the objects in
-//!   them; what is left of a pool stays, each remainder a pool of its own
-//!   for `kern_miri_pool_died`, and still one block for an access, which may
+//! - `kern_miri_pool_died(ptr, size)`, before `size` bytes at `ptr` go back
+//!   to the lower allocator: a whole block, a part of one (a page allocator
+//!   takes a block of eight pages back page by page), or several blocks at
+//!   once. Every byte must be in a live pool. Those bytes end, and so does
+//!   every object still in them, as if freed: a later access to them is a
+//!   use-after-free, and a second `kern_miri_pool_died` a double free. What
+//!   is left of a pool stays, each remainder a pool of its own for
+//!   `kern_miri_pool_died`, and still one block for an access, which may
 //!   span remainders but not the bytes that ended.
 //!
 //! An address resolves to the innermost live allocation: a local variable, the
@@ -435,29 +433,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(())
     }
 
-    /// `kern_miri_pool_died`: the pool that starts at `ptr` goes back to the
-    /// lower allocator.
-    fn kernel_pool_died(&mut self, ptr: Pointer) -> InterpResult<'tcx> {
-        let this = self.eval_context_mut();
-        let addr = ptr.addr().bytes();
-        let paddr = this.object_paddr(addr)?;
-        if !this.machine.alloc_addresses.borrow().dyn_pools.contains_key(&paddr) {
-            if let Some((base, size, _)) = this.dyn_pool_at(paddr) {
-                throw_ub_format!(
-                    "freeing {addr:#x}, which is inside the pool at physical address {base:#x}..{:#x} but not at its start",
-                    base + size
-                );
-            }
-            throw_ub_format!(
-                "freeing the pool at {addr:#x}, which is not a live pool: it was already freed, or never handed out"
-            );
-        }
-        this.end_dyn_pool(paddr)
-    }
-
-    /// `kern_miri_pool_part_died`: `size` bytes at `ptr`, all in live pools,
+    /// `kern_miri_pool_died`: `size` bytes at `ptr`, all in live pools,
     /// go back to the lower allocator.
-    fn kernel_pool_part_died(&mut self, ptr: Pointer, size: u64) -> InterpResult<'tcx> {
+    fn kernel_pool_died(&mut self, ptr: Pointer, size: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
         let paddr = this.object_paddr(addr)?;
@@ -1150,7 +1128,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
 /// An access to `offset..offset + size` of the allocation `alloc_id`: when
 /// that is a block of which parts went back to the allocator
-/// (`kern_miri_pool_part_died`), all of the range must still be live.
+/// (`kern_miri_pool_died`), all of the range must still be live.
 pub(crate) fn check_split_pool_access<'tcx>(
     machine: &MiriMachine<'tcx>,
     alloc_id: AllocId,

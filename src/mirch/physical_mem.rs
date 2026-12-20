@@ -608,9 +608,10 @@ pub fn kernel_copy<'tcx>(
 }
 
 /// A page fault: what an access that may fault, as a CPU instruction may,
-/// runs into. Such accesses are the kernel's own fallible accesses (see the
-/// `kern_miri_*_fallible` shims); any other access to memory that is not
-/// mapped is reported as an access to no allocation, as always.
+/// runs into. Such accesses are the kernel's own fallible accesses
+/// (`kern_miri_copy` and the others that take a `fault`); any other access to
+/// memory that is not mapped is reported as an access to no allocation, as
+/// always.
 #[derive(Clone, Copy, Debug)]
 pub struct PageFault {
     /// The first address of the access that faults.
@@ -621,7 +622,7 @@ pub struct PageFault {
 }
 
 impl PageFault {
-    /// The fault as the `kern_miri_*_fallible` shims describe it to the kernel:
+    /// The fault as `kern_miri_copy` and the others describe it to the kernel:
     /// bit 0 is set for a fault, bit 1 if the page was present (the access
     /// broke its protection), bit 2 if the access wrote.
     pub fn flags(&self) -> usize {
@@ -743,7 +744,7 @@ pub fn kernel_atomic_u32_fallible<'tcx>(
 }
 
 /// Writes the description of `fault` (none if `None`) to the two `usize`s at
-/// `out`, as the `kern_miri_*_fallible` shims return it: the faulting address,
+/// `out`, as `kern_miri_copy` and the others return it: the faulting address,
 /// then [`PageFault::flags`] (0 for no fault).
 pub fn write_page_fault<'tcx>(
     this: &mut MiriInterpCx<'tcx>,

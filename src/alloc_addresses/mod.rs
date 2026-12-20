@@ -120,7 +120,7 @@ pub struct GlobalStateInner {
     /// the kernel address it was handed out at (`kernel_object.rs`).
     pub dyn_pools: std::collections::BTreeMap<u64, (u64, AllocId, u64)>,
     /// The blocks of `kern_miri_pool_born` of which a part went back to the
-    /// allocator (`kern_miri_pool_part_died`) while the rest is live.
+    /// allocator (`kern_miri_pool_died`) while the rest is live.
     pub split_pools: FxHashSet<AllocId>,
     /// kmiri: the live objects a kernel allocator handed out, by base physical
     /// address: size and allocation (`kernel_object.rs`).

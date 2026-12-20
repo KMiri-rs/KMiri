@@ -1,7 +1,8 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
-//! The accesses that may page-fault (`kern_miri_*_fallible`) stop at the first
-//! byte that the page table does not let them access and describe the fault.
+//! The accesses that may page-fault (`kern_miri_copy` and the others, with a
+//! `fault`) stop at the first byte that the page table does not let them
+//! access and describe the fault.
 //!
 //! A four-level page table maps user page U onto frame A writable, U+0x1000
 //! onto frame B read-only, and nothing at U+0x2000.
