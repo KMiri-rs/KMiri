@@ -15,7 +15,8 @@ static VICTIM: [u8; 512] = [0; 512];
 fn main() {
     unsafe {
         init_device();
-        // The static's address is not exposed: the device needs no pointer.
+        // Handed to the device to write into: the driver's mistake.
+        kern_miri_dma_map((&raw const VICTIM).cast(), 512, 1);
         let victim = (&raw const VICTIM).addr() - KERNEL;
         let idx = submit(T_IN, 1, victim);
         notify();

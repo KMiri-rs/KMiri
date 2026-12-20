@@ -49,6 +49,7 @@ pub unsafe fn init_device() {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
         zero_frames(RINGS, 1);
+        hand_over(RINGS, 0x1000);
 
         assert_eq!(reg_read(0x000), 0x7472_6976);
         assert_eq!(reg_read(0x004), 2);

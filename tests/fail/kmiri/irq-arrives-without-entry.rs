@@ -18,6 +18,7 @@ fn main() {
     unsafe {
         init_device();
         kern_miri_alloc_pages(DST, 1);
+        hand_over(DST, 0x1000);
         // Pin 16, the line of the block device, to vector 0x30 of CPU 0.
         ioapic_write(rte(16) + 1, 0);
         ioapic_write(rte(16), 0x30);

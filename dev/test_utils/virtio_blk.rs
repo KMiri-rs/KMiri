@@ -3,7 +3,8 @@
 //! entries), on top of the `physical_copy` fixture.
 //!
 //! The rings and the request header and status byte are on untyped pages at
-//! `RINGS`; each test chooses where the data buffer is.
+//! `RINGS`, handed to the device; each test chooses where the data buffer is
+//! and hands it over.
 
 #![allow(dead_code)]
 
@@ -45,6 +46,7 @@ pub unsafe fn init_device() {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
         zero_frames(RINGS, 1);
+        hand_over(RINGS, 0x1000);
 
         assert_eq!(reg_read(0x000), 0x7472_6976);
         assert_eq!(reg_read(0x004), 2);

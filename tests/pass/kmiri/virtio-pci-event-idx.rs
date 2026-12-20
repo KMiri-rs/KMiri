@@ -26,6 +26,7 @@ fn main() {
         let bar = init_device_accepting(SLOT_RNG as usize, 1 << 32 | F_EVENT_IDX);
         let data = DST;
         kern_miri_alloc_pages(data, 1);
+        hand_over(data, 0x1000);
         assert_eq!(phys::<u16>(AVAIL_EVENT).read_volatile(), 0);
 
         // The driver wants to hear of the first buffer used (index 0).

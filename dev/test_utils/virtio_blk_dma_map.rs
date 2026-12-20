@@ -8,22 +8,14 @@ mod virtio_blk;
 
 pub use virtio_blk::*;
 
-unsafe extern "Rust" {
-    pub fn kern_miri_dma_map(ptr: *const u8, len: usize, direction: usize);
-    pub fn kern_miri_dma_unmap(ptr: *const u8, len: usize);
-}
-
 /// The device reads.
 pub const TO_DEVICE: usize = 0;
 /// The device writes.
 pub const FROM_DEVICE: usize = 1;
 pub const BOTH: usize = 2;
 
-/// `init_device`, and the page of the rings, the request header and the
-/// status byte handed to the device.
+/// `init_device`, which hands the page of the rings, the request header and
+/// the status byte to the device (once).
 pub unsafe fn init_mapped_device() {
-    unsafe {
-        init_device();
-        kern_miri_dma_map(phys(RINGS), 0x1000, BOTH);
-    }
+    unsafe { init_device() }
 }

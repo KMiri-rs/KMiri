@@ -24,6 +24,7 @@ fn main() {
         write(28, 0);
         ecam_write(slot, 0x98 + 2, 2, 1 << 15);
         kern_miri_alloc_pages(DST, 1);
+        hand_over(DST, 0x1000);
         rng_request(bar, DST, 16);
     }
 }

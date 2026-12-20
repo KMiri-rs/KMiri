@@ -13,6 +13,7 @@ fn main() {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
         zero_frames(RINGS, 1);
+        hand_over(RINGS, 0x1000);
         reg_write(0x070, 0);
         reg_write(0x070, 1);
         reg_write(0x070, 1 | 2);
@@ -30,6 +31,7 @@ fn main() {
         reg_write(0x044, 1);
         reg_write(0x070, 1 | 2 | 8 | 4);
         kern_miri_alloc_pages(DST, 1);
+        hand_over(DST, 0x1000);
         let table = RINGS + 0x400;
         for (i, off) in [(0usize, 0usize), (1, 0x100)] {
             let d = table + 16 * i;

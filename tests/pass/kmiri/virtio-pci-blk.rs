@@ -21,6 +21,7 @@ fn main() {
         let data = DST;
         kern_miri_alloc_pages(data, 1);
         zero_frames(data, 1);
+        hand_over(data, 0x1000);
         assert_eq!(blk_request(bar, 0, 1, data), 0);
         assert_eq!(used_idx(), 1);
         for i in 0..512 {

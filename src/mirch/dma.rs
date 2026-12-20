@@ -16,15 +16,9 @@
 //! pointer passed to native code is, and the device's access is one through
 //! an address with no provenance.
 //!
-//! A kernel whose port does not announce what it hands over never calls
-//! `kern_miri_dma_map`. For it a device may access all of RAM, and each
-//! allocation that the device touches is first exposed (with its root tag)
-//! and stays exposed.
-//!
 //! # Data races
 //!
-//! To the kernel that announces what it hands over, the devices are a party
-//! to data races, apart from every thread (all devices are one party). What
+//! The devices are a party to data races, apart from every thread (all devices are one party). What
 //! they read and write in an interpreter allocation is an access of theirs,
 //! and an access of a thread to the same bytes that is not ordered with it is
 //! a data race. These order the two:
@@ -46,9 +40,6 @@
 //! data races, so rings and buffers there are not affected. A device's own
 //! memory (`device_memory_write`) changes with the store that makes it
 //! change, as a register does: the access is the thread's.
-//!
-//! To a kernel that does not announce what it hands over, a device's access
-//! is made on the CPU thread that is active when the device acts.
 
 use rustc_abi::{Align, Size};
 use rustc_middle::mir::interpret::{AllocInit, alloc_range};
@@ -202,9 +193,6 @@ struct DmaMapping {
 pub struct DmaMappings {
     /// The mappings not taken back yet.
     live: Vec<DmaMapping>,
-    /// Whether the kernel ever handed memory over. Until it does, a device
-    /// may access all of RAM.
-    used: bool,
 }
 
 /// `kern_miri_dma_map(ptr, len, direction)`: the kernel hands the `len` bytes
@@ -256,9 +244,7 @@ pub fn dma_map<'tcx>(
     if let Some(provenance) = ptr.provenance {
         this.expose_provenance(provenance)?;
     }
-    let mappings = &mut this.machine.dma_mappings;
-    mappings.used = true;
-    mappings.live.push(DmaMapping { vaddr, len, frames, read, write });
+    this.machine.dma_mappings.live.push(DmaMapping { vaddr, len, frames, read, write });
     this.thread_to_devices(true);
     interp_ok(())
 }
@@ -325,8 +311,7 @@ pub fn volatile_handed_over<'tcx>(
 }
 
 /// Checks that the kernel handed all of the `len` bytes at physical address
-/// `paddr` to devices, to write if `write` and to read otherwise. A kernel
-/// that never handed anything over is not checked (`DmaMappings::used`).
+/// `paddr` to devices, to write if `write` and to read otherwise.
 fn check_mapped<'tcx>(
     this: &MiriInterpCx<'tcx>,
     paddr: u64,
@@ -334,7 +319,7 @@ fn check_mapped<'tcx>(
     write: bool,
 ) -> InterpResult<'tcx> {
     let mappings = &this.machine.dma_mappings;
-    if !mappings.used || len == 0 {
+    if len == 0 {
         return interp_ok(());
     }
     let end = paddr.saturating_add(len as u64);
@@ -425,8 +410,8 @@ fn pieces<'tcx>(
         if size == 0 || base + size <= paddr {
             continue;
         }
-        // The kernel that announces what it hands over exposed it then.
-        if memory == Memory::Device || !this.machine.dma_mappings.used {
+        // Memory handed over was exposed then.
+        if memory == Memory::Device {
             crate::alloc_addresses::expose_allocation(paddr as usize, alloc_id, this);
         }
         cuts.extend([base, base + size].into_iter().filter(|&cut| paddr < cut && cut < end));

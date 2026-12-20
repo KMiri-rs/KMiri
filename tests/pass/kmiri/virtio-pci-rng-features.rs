@@ -16,6 +16,7 @@ fn main() {
         let data = DST;
         kern_miri_alloc_pages(data, 1);
         zero_frames(data, 1);
+        hand_over(data, 0x1000);
         rng_request(bar, data, 16);
         assert_eq!(used(0), (0, 16));
         assert!((0..16).any(|i| phys::<u8>(data + i).read_volatile() != 0));

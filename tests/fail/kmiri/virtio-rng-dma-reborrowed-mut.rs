@@ -22,10 +22,15 @@ fn keep(buf: &mut [u8; 32]) -> &mut [u8; 32] {
 fn main() {
     unsafe {
         init_device();
+        // The driver hands the buffer to the device, and takes it back once
+        // the request is done.
+        let handed = (&raw mut BUF).cast::<u8>();
+        kern_miri_dma_map(handed, 32, 1);
         let buf = &mut *(&raw mut BUF);
         let addr = buf.as_mut_ptr().addr() - KERNEL;
         let kept = keep(buf);
         request(0, addr, 32);
+        kern_miri_dma_unmap(handed, 32);
         std::hint::black_box(kept[0]); //~ ERROR: Undefined Behavior
     }
 }
