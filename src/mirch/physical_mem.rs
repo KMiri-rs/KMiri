@@ -1232,11 +1232,9 @@ pub fn volatile_on_untyped<'tcx>(
             if len > total_mem_size() {
                 throw_unsup_format!("volatile_set_memory larger than physical memory");
             }
-            let size = Size::from_bytes(len as u64);
-            let tmp: Pointer = this.allocate_ptr(size, Align::ONE, kind, AllocInit::Uninit)?.into();
-            this.write_bytes_ptr(tmp, std::iter::repeat_n(byte, len))?;
-            kernel_copy(this, ptr, tmp, len)?;
-            this.deallocate_ptr(tmp, None, kind)?;
+            // A page at a time: the buffer is an object that KMiri makes itself,
+            // in the little memory the memory map reserves for them.
+            kernel_fill(this, ptr, byte, len)?;
         }
         _ => return interp_ok(false),
     }
