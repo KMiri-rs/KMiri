@@ -986,37 +986,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_pointer(ptr_dest, dest)?;
             }
 
-            // kmiri
-            // Used for tests
-            // Returns a pointer to the `index`-th static placed in the link section whose
-            // name is the UTF-8 string at `name` (`name_len` bytes), or null past the end.
-            // A kernel's linker script collects such statics into one array between two
-            // symbols. In KMiri every static is its own allocation, so offsetting from one
-            // item to the next would leave the allocation; the kernel walks the section one
-            // item at a time instead. Items are listed in exported-symbol order.
-            "kern_miri_link_section_item" => {
-                let [name, name_len, index] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let name = ecx.read_pointer(name)?;
-                let name_len = ecx.read_target_usize(name_len)?;
-                let index = ecx.read_target_usize(index)?;
-                let name = ecx.read_bytes_ptr_strip_provenance(name, Size::from_bytes(name_len))?;
-                let Ok(name) = String::from_utf8(name.to_vec()) else {
-                    throw_unsup_format!("`kern_miri_link_section_item`: section name is not UTF-8");
-                };
-                let tcx = ecx.tcx.tcx;
-                let items = helpers::link_section_statics(tcx, &name)?;
-                match usize::try_from(index).ok().and_then(|i| items.get(i)) {
-                    Some(&def_id) => {
-                        let alloc_id = tcx.reserve_and_set_static_alloc(def_id);
-                        let ptr = ecx.global_root_pointer(
-                            rustc_middle::mir::interpret::Pointer::from(alloc_id),
-                        )?;
-                        ecx.write_pointer(ptr, dest)?;
-                    }
-                    None => ecx.write_int(0, dest)?,
-                }
-            }
             // A semihosting request (see `shims/semihosting.rs`).
             "kern_miri_semihosting" => {
                 let [op, param] = ecx.check_shim_sig_lenient(abi, CanonAbi::C, link_name, args)?;
