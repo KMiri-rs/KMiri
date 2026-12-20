@@ -1,0 +1,6 @@
+total_mem_size = 0x08000000
+
+[[link_section]]
+name = ".kmiri_large"
+start = "__kmiri_large_start"
+end = "__kmiri_large_end"

@@ -424,6 +424,9 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 base_vaddr
             } else if ecx.machine.cpu_local_alloc_set.borrow().contains(&alloc_id)
                 || memory_kind == MiriMemoryKind::Global.into()
+                // kmiri: the array of a link section (`init_link_section_arrays`)
+                // is part of the kernel image, as the linker lays it out.
+                || memory_kind == MiriMemoryKind::ExternStatic.into()
             {
                 let (next_vaddr, limit) =
                     if ecx.machine.cpu_local_alloc_set.borrow().contains(&alloc_id) {
