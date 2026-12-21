@@ -29,7 +29,11 @@
 //!   object ends and the new one keeps the initialization state and provenance
 //!   of the first `min(old size, new size)` bytes of the old one; on failure
 //!   (`new` is null) the old object stays. Only objects in a pool can be
-//!   reallocated.
+//!   reallocated. In between, the allocator may give up the old block, or a
+//!   part of it, and hand it out again (to another CPU, or to an interrupt
+//!   handler). The old object ends then: the new owner uses the block, and an
+//!   access through the old pointer is a use-after-free. `end` reports it if
+//!   the object turns out to have stayed where the block was handed out.
 //!
 //! A kernel whose allocators are layered, a page allocator below an allocator
 //! of smaller objects, announces a block of the lower one as a pool of its
@@ -71,6 +75,41 @@ use super::expose_tag;
 use crate::concurrency::{AllocDataRaceHandler, GlobalDataRaceHandler, data_race};
 use crate::mirch::{PageState, TypedKind};
 use crate::*;
+
+/// An object between `kern_miri_object_realloc_begin` and
+/// `kern_miri_object_realloc_end`.
+pub struct SuspendedObject {
+    /// The thread that reallocates it.
+    thread: ThreadId,
+    /// The pointer that the kernel gave to `begin`.
+    ptr: Pointer,
+    paddr: u64,
+    size: u64,
+    pub(super) alloc_id: AllocId,
+    /// The parts of its block, by physical address, that the allocator has
+    /// handed out again since `begin`.
+    reused: Vec<Range<u64>>,
+    /// Once the object has ended: the initialization state and provenance that
+    /// it had, for the new object.
+    contents: Option<Allocation<Provenance, (), MiriAllocBytes>>,
+}
+
+impl std::fmt::Debug for SuspendedObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} at {:#x}, reused {:x?}", self.alloc_id, self.paddr, self.reused)
+    }
+}
+
+impl VisitProvenance for SuspendedObject {
+    fn visit_provenance(&self, visit: &mut VisitWith<'_>) {
+        self.ptr.visit_provenance(visit);
+        if let Some(contents) = &self.contents {
+            for prov in contents.provenance().provenances() {
+                prov.visit_provenance(visit);
+            }
+        }
+    }
+}
 
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
 pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
@@ -515,6 +554,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         this.no_object_in_vmap(addr)?;
         let paddr = this.object_paddr(addr)?;
         this.check_new_object(addr, paddr, size, align)?;
+        this.reuse_suspended_blocks(addr, paddr, size)?;
         let allocation = this.new_object_allocation(paddr, size, align);
         interp_ok(this.insert_object(addr, paddr, size, allocation))
     }
@@ -573,10 +613,19 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             );
         }
         let (paddr, size, alloc_id) = this.take_live_object(ptr, "reallocating")?;
+        let thread = this.active_thread();
         {
             let mut global_state = this.machine.alloc_addresses.borrow_mut();
             global_state.unmap_addr(paddr, alloc_id);
-            global_state.suspended_objects.insert(paddr, (size, alloc_id));
+            global_state.suspended_objects.push(SuspendedObject {
+                thread,
+                ptr,
+                paddr,
+                size,
+                alloc_id,
+                reused: Vec::new(),
+                contents: None,
+            });
         }
         // The allocator now reaches the block through the pool: show it what
         // the object holds, so that copying through the pool moves the
@@ -598,56 +647,119 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let this = self.eval_context_mut();
         let old_addr = old.addr().bytes();
         let old_paddr = this.object_paddr(old_addr)?;
-        let Some((old_size, old_id)) =
-            this.machine.alloc_addresses.borrow_mut().suspended_objects.remove(&old_paddr)
-        else {
+        let thread = this.active_thread();
+        // The last one: the block may have been handed out again to an
+        // interrupt handler that reallocates it on top of this thread.
+        let suspended = this
+            .machine
+            .alloc_addresses
+            .borrow()
+            .suspended_objects
+            .iter()
+            .rfind(|o| o.thread == thread && o.paddr == old_paddr)
+            .map(|o| (o.size, o.alloc_id, o.reused.clone()));
+        let Some((old_size, old_id, reused)) = suspended else {
             throw_unsup_format!(
                 "KMiri: `kern_miri_object_realloc_end` for {old_addr:#x} without `kern_miri_object_realloc_begin`"
             );
         };
-        {
-            let mut global_state = this.machine.alloc_addresses.borrow_mut();
-            global_state.set_exposed_kernel_padd(old_id, old_paddr as usize);
-            if new.addr().bytes() == 0 {
-                // The reallocation failed: the old object stays.
-                global_state.objects.insert(old_paddr, (old_size, old_id));
-                return interp_ok(Pointer::null());
-            }
-        }
+        // Where the object is now: in the old block if the reallocation failed.
         let new_addr = new.addr().bytes();
-        let new_paddr = this.object_paddr(new_addr)?;
+        let (now, now_size) = if new_addr == 0 {
+            (old_paddr, old_size)
+        } else {
+            (this.object_paddr(new_addr)?, size)
+        };
+        if let Some(r) = reused.iter().find(|r| r.start < now + now_size && now < r.end) {
+            throw_ub_format!(
+                "the allocator handed out the memory at physical address {:#x}..{:#x} while it was reallocating the object there, which stayed at {now:#x}..{:#x}",
+                r.start,
+                r.end,
+                now + now_size
+            );
+        }
+        if new_addr == 0 {
+            // The reallocation failed: the old object stays.
+            let mut global_state = this.machine.alloc_addresses.borrow_mut();
+            global_state.suspended_objects.retain(|o| o.alloc_id != old_id);
+            global_state.set_exposed_kernel_padd(old_id, old_paddr as usize);
+            global_state.objects.insert(old_paddr, (old_size, old_id));
+            return interp_ok(Pointer::null());
+        }
 
-        // The new object keeps what the old one held, as far as both reach.
-        // Take it from the old object itself rather than from the copy the
-        // allocator made.
-        let kept = old_size.min(size);
-        let contents = (kept > 0).then(|| {
-            let ecx = &*this;
-            let old_alloc = ecx.get_alloc_raw(old_id).unwrap();
-            let range = alloc_range(Size::ZERO, Size::from_bytes(kept));
-            (
-                old_alloc.init_mask().prepare_copy(range),
-                old_alloc.provenance_prepare_copy(range, ecx),
-            )
-        });
         // A stack in the part of the old block that the new one does not
-        // cover is gone; one in the part they share stays where it is.
+        // cover is gone; one in the part they share stays where it is. What
+        // was handed out again belongs to its new owner by now
+        // (`reuse_suspended_blocks`).
         let old_end = old_addr + old_size;
-        let new_end = new_addr.saturating_add(size);
-        this.end_threads_on_stack(old_addr..old_end.min(new_addr))?;
-        this.end_threads_on_stack(old_addr.max(new_end)..old_end)?;
-        this.free_object(old, old_id, old_size)?;
+        let mut others = vec![new_addr..new_addr.saturating_add(size)];
+        others.extend(
+            reused.iter().map(|r| r.start - old_paddr + old_addr..r.end - old_paddr + old_addr),
+        );
+        others.sort_by_key(|r| r.start);
+        let mut start = old_addr;
+        for other in others {
+            this.end_threads_on_stack(start..old_end.min(other.start))?;
+            start = start.max(other.end);
+        }
+        this.end_threads_on_stack(start..old_end)?;
+        this.end_suspended_object(old_id)?;
         // The pool under the old block stays as the allocator left it: it may
         // have linked the block into a free list in between.
 
-        this.check_new_object(new_addr, new_paddr, size, align)?;
-        let mut allocation = this.new_object_allocation(new_paddr, size, align);
-        if let Some((init, provenance)) = contents {
-            let range = alloc_range(Size::ZERO, Size::from_bytes(kept));
-            allocation.init_mask_apply_copy(init, range, 1);
-            allocation.provenance_apply_copy(provenance, range, 1);
+        this.check_new_object(new_addr, now, size, align)?;
+        this.reuse_suspended_blocks(new_addr, now, size)?;
+        let mut allocation = this.new_object_allocation(now, size, align);
+        let contents = {
+            let suspended = &mut this.machine.alloc_addresses.borrow_mut().suspended_objects;
+            let pos = suspended.iter().position(|o| o.alloc_id == old_id).unwrap();
+            suspended.remove(pos).contents.unwrap()
+        };
+        // The new object keeps what the old one held, as far as both reach.
+        // Take it from the old object itself rather than from the copy the
+        // allocator made.
+        let kept = Size::from_bytes(old_size.min(size));
+        if kept > Size::ZERO {
+            let range = alloc_range(Size::ZERO, kept);
+            allocation.init_mask_apply_copy(contents.init_mask().prepare_copy(range), range, 1);
+            allocation.provenance_apply_copy(
+                contents.provenance_prepare_copy(range, this),
+                range,
+                1,
+            );
         }
-        interp_ok(this.insert_object(new_addr, new_paddr, size, allocation))
+        interp_ok(this.insert_object(new_addr, now, size, allocation))
+    }
+
+    /// Ends the object `alloc_id`, which is being reallocated, unless it has
+    /// ended already; its contents stay noted for the new object.
+    fn end_suspended_object(&mut self, alloc_id: AllocId) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let found = this
+            .machine
+            .alloc_addresses
+            .borrow()
+            .suspended_objects
+            .iter()
+            .find(|o| o.alloc_id == alloc_id && o.contents.is_none())
+            .map(|o| (o.ptr, o.paddr, o.size));
+        let Some((ptr, paddr, size)) = found else {
+            return interp_ok(());
+        };
+        let align = this.get_alloc_info(alloc_id).align.bytes();
+        let mut contents = this.new_object_allocation(paddr, size, align);
+        if size > 0 {
+            let old = this.get_alloc_raw(alloc_id)?;
+            let range = alloc_range(Size::ZERO, Size::from_bytes(size));
+            contents.init_mask_apply_copy(old.init_mask().prepare_copy(range), range, 1);
+            contents.provenance_apply_copy(old.provenance_prepare_copy(range, this), range, 1);
+        }
+        this.free_object(ptr, alloc_id, size)?;
+        let mut global_state = this.machine.alloc_addresses.borrow_mut();
+        let object =
+            global_state.suspended_objects.iter_mut().find(|o| o.alloc_id == alloc_id).unwrap();
+        object.contents = Some(contents);
+        interp_ok(())
     }
 
     /// The physical address of the block at the kernel address `addr`.
@@ -712,16 +824,37 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             .next_back()
             .map(|(&base, &(len, _))| (base, len))
             .filter(|&(base, len)| overlaps(base, len));
-        let suspended = global_state
-            .suspended_objects
-            .iter()
-            .map(|(&base, &(len, _))| (base, len))
-            .find(|&(base, len)| overlaps(base, len));
-        if let Some((base, len)) = live.or(suspended) {
+        if let Some((base, len)) = live {
             throw_ub_format!(
                 "the allocator handed out the block {addr:#x}..{end:#x}, which overlaps the live object at physical address {base:#x}..{:#x}",
                 base + len
             );
+        }
+        interp_ok(())
+    }
+
+    /// The allocator hands out the `size` bytes at `addr` (physical `paddr`),
+    /// maybe from the block of an object that it is reallocating: if it moved
+    /// the object, it freed the old block before `kern_miri_object_realloc_end`
+    /// tells so, and another CPU may get that block first. The old object ends
+    /// now, and so does a thread whose stack was there. Whether the block was
+    /// free shows at `kern_miri_object_realloc_end`.
+    fn reuse_suspended_blocks(&mut self, addr: u64, paddr: u64, size: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let mut ended = Vec::new();
+        for object in &mut this.machine.alloc_addresses.borrow_mut().suspended_objects {
+            let range = object.paddr.max(paddr)..(object.paddr + object.size).min(paddr + size);
+            if range.is_empty() {
+                continue;
+            }
+            ended.push((object.alloc_id, range.start - paddr + addr..range.end - paddr + addr));
+            if !object.reused.contains(&range) {
+                object.reused.push(range);
+            }
+        }
+        for (alloc_id, range) in ended {
+            this.end_threads_on_stack(range)?;
+            this.end_suspended_object(alloc_id)?;
         }
         interp_ok(())
     }
@@ -1022,6 +1155,20 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         let (frames, locals) = this.machine.threads.end_thread_without_stack(id);
         this.machine.stackless_threads.insert(id);
+        // Its reallocations never end; nobody else may use their objects.
+        let reallocating: Vec<AllocId> = this
+            .machine
+            .alloc_addresses
+            .borrow()
+            .suspended_objects
+            .iter()
+            .filter(|o| o.thread == id)
+            .map(|o| o.alloc_id)
+            .collect();
+        for alloc_id in reallocating {
+            this.end_suspended_object(alloc_id)?;
+        }
+        this.machine.alloc_addresses.borrow_mut().suspended_objects.retain(|o| o.thread != id);
         if this.machine.borrow_tracker.is_some() {
             for frame in frames.iter().rev() {
                 this.on_stack_pop(frame)?;

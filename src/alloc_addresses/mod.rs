@@ -126,7 +126,7 @@ pub struct GlobalStateInner {
     /// address: size and allocation (`kernel_object.rs`).
     pub objects: std::collections::BTreeMap<u64, (u64, AllocId)>,
     /// kmiri: objects being reallocated, left out of address lookups.
-    pub suspended_objects: FxHashMap<u64, (u64, AllocId)>,
+    pub suspended_objects: Vec<kernel_object::SuspendedObject>,
     /// kmiri: the address each live object was handed out at, to free it by
     /// when its page is freed under it (`mirch::dealloc_pages`).
     pub object_addrs: FxHashMap<AllocId, u64>,
@@ -147,7 +147,7 @@ pub struct GlobalStateInner {
 }
 
 impl VisitProvenance for GlobalStateInner {
-    fn visit_provenance(&self, _visit: &mut VisitWith<'_>) {
+    fn visit_provenance(&self, visit: &mut VisitWith<'_>) {
         let GlobalStateInner {
             int_to_ptr_map: _,
             base_paddr: _,
@@ -167,7 +167,7 @@ impl VisitProvenance for GlobalStateInner {
             dyn_pools: _,
             split_pools: _,
             objects: _,
-            suspended_objects: _,
+            suspended_objects,
             object_addrs: _,
             device_allocs: _,
             vmaps: _,
@@ -181,6 +181,9 @@ impl VisitProvenance for GlobalStateInner {
         // base_addr is only relevant if we have a pointer to an AllocId and need to look up its
         // base address; so if an AllocId is not reachable from somewhere else we can remove it
         // here.
+        for object in suspended_objects {
+            object.visit_provenance(visit);
+        }
     }
 }
 
@@ -211,7 +214,7 @@ impl GlobalStateInner {
             dyn_pools: Default::default(),
             split_pools: Default::default(),
             objects: Default::default(),
-            suspended_objects: FxHashMap::default(),
+            suspended_objects: Vec::new(),
             object_addrs: FxHashMap::default(),
             device_allocs: FxHashSet::default(),
             vmaps: Default::default(),
@@ -1401,8 +1404,7 @@ impl<'tcx> MiriMachine<'tcx> {
         // is a vmap object (`vmap.rs`), nor an object whose reallocation the
         // program began and did not end (`suspended_objects`).
         let vmap = global_state.vmap_objects.remove(&dead_id).is_some();
-        let suspended =
-            global_state.suspended_objects.get(&paddr).is_some_and(|&(_, id)| id == dead_id);
+        let suspended = global_state.suspended_objects.iter().any(|o| o.alloc_id == dead_id);
         if kind != MemoryKind::Machine(MiriMemoryKind::Pool) && !vmap && !suspended {
             let Some(pos) = global_state.int_to_ptr_pos(paddr, dead_id) else {
                 panic!("paddr={paddr:#x} {dead_id:?} is not in int_to_ptr_map");
