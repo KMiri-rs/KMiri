@@ -9,8 +9,8 @@ LL |         *core::ptr::addr_of_mut!(STATE) += 1;
 help: <TAG> was created here, as the root tag for ALLOC
   --> tests/fail/kmiri/irq-alias-protected-arg.rs:LL:CC
    |
-LL |         *core::ptr::addr_of_mut!(STATE) += 1;
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     work(unsafe { &mut *core::ptr::addr_of_mut!(STATE) });
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 help: <TAG> is this argument
   --> tests/fail/kmiri/irq-alias-protected-arg.rs:LL:CC
    |
@@ -21,15 +21,17 @@ LL | fn work(r: &mut u32) {
                at tests/fail/kmiri/irq-alias-protected-arg.rs:LL:CC
            1: entry
                at tests/fail/kmiri/irq-alias-protected-arg.rs:LL:CC
-           2: <u32 as std::iter::Step>::forward_unchecked
+           2: core::ub_checks::check_language_ub
+               at RUSTLIB/core/src/intrinsics/mod.rs:LL:CC
+           3: <u32 as std::iter::Step>::forward_unchecked
                at RUSTLIB/core/src/iter/range.rs:LL:CC
-           3: <std::ops::Range<u32> as std::iter::range::RangeIteratorImpl>::spec_next
+           4: <std::ops::Range<u32> as std::iter::range::RangeIteratorImpl>::spec_next
                at RUSTLIB/core/src/iter/range.rs:LL:CC
-           4: std::iter::range::<impl std::iter::Iterator for std::ops::Range<u32>>::next
+           5: std::iter::range::<impl std::iter::Iterator for std::ops::Range<u32>>::next
                at RUSTLIB/core/src/iter/range.rs:LL:CC
-           5: work
+           6: work
                at tests/fail/kmiri/irq-alias-protected-arg.rs:LL:CC
-           6: main
+           7: main
                at tests/fail/kmiri/irq-alias-protected-arg.rs:LL:CC
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace

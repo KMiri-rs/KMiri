@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-user-run.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-user-run.toml
 
 //! While a user program computes on CPU 1 (`run = "100000"`: 100 µs), CPU 0
 //! keeps running, as the CPUs of a machine run at the same time: the

@@ -4,4 +4,5 @@ total_mem_size = 0x08000000
 # virtio device (its last slot).
 [[virtio_gpu]]
 base_addr = 0x10008000
+irq = 8
 screendump = "../../target/kmiri-virtio-gpu-test.ppm"

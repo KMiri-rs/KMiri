@@ -1,21 +1,15 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/user-script-run-held.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/user-script-run-held.toml
 
 //! An interrupt that an `[[irq.inject]]` entry holds back has not come yet: it
 //! does not stop a `run` step of the user script (see user-script-run-periodic).
-//! The local APIC timer, set to 1 ms, is held until the kernel reaches
+//! The timer, set to 1 ms, is held until the kernel reaches
 //! `hold_point`, so the program computes its 2 ms in one go and the timer
 //! interrupts the kernel there afterwards.
 
-#[path = "../../../dev/test_utils/physical_copy.rs"]
-mod utils;
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
-#[path = "../../../dev/test_utils/lapic.rs"]
-mod lapic;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-use lapic::*;
 
 unsafe extern "Rust" {
     fn kern_miri_user_step(
@@ -29,11 +23,11 @@ unsafe extern "Rust" {
 /// The program counter of the user context, where KMiri keeps the program's place in its steps.
 static mut PC: usize = 0;
 
-const VECTOR: u8 = 0x40;
 static HANDLED: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn entry(vector: u8) {
-    assert_eq!(vector, VECTOR);
+fn entry(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::TIMER);
+    irq::stop_timer();
     HANDLED.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -43,13 +37,9 @@ fn hold_point() -> usize {
 }
 
 fn main() {
-    unsafe { utils::prepare_paging() };
     irq::register_entry(entry);
     irq::disable();
-    write(SVR, 0xff | SVR_ENABLE);
-    write(LVT_TIMER, VECTOR.into());
-    write(DIVIDE, DIVIDE_BY_1);
-    write(INITIAL_COUNT, 1_000_000);
+    irq::set_timer(irq::now() + 1_000_000);
 
     let mut ran = 0;
     loop {

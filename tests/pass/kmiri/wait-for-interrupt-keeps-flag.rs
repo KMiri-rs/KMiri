@@ -1,37 +1,33 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/clint.toml -Zmiri-permissive-provenance
-//! `kern_miri_wait_for_interrupt` waits like RISC-V `wfi`: a pending interrupt
-//! wakes the CPU even with interrupts off, and it is taken only once they are
-//! turned on.
+//@compile-flags: -Zkmiri-toml=dev/test_utils/no-paging.toml
+//! `kern_miri_wait_for_interrupt(false)` with interrupts off: a pending
+//! interrupt wakes the CPU, and is taken only once interrupts are turned on.
+//! One that is pending already makes the call return at once.
 
-#[path = "../../../dev/test_utils/clint.rs"]
-mod clint;
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-unsafe extern "Rust" {
-    fn kern_miri_wait_for_interrupt(enable_irq: bool);
-    fn kern_miri_irq_is_enabled() -> bool;
-}
-
 static RAN: AtomicBool = AtomicBool::new(false);
 
-extern "Rust" fn handler(vector: u8) {
-    assert_eq!(vector, clint::TIMER);
-    clint::set_mtimecmp(0, u64::MAX);
+fn handler(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::TIMER);
+    irq::stop_timer();
     RAN.store(true, Ordering::SeqCst);
 }
 
 fn main() {
     irq::register_entry(handler);
-    irq::disable();
-    let deadline = clint::mtime() + 1_000_000;
-    clint::set_mtimecmp(0, deadline);
-    unsafe { kern_miri_wait_for_interrupt(false) };
+    let deadline = irq::now() + 1_000_000;
+    irq::set_timer(deadline);
+    irq::wait();
     // Woken by the pending timer interrupt, which was not taken.
-    assert!(clint::mtime() >= deadline);
-    assert!(!unsafe { kern_miri_irq_is_enabled() });
+    let woken = irq::now();
+    assert!((deadline..deadline + 1000).contains(&woken));
+    assert!(!irq::is_enabled());
+    assert!(!RAN.load(Ordering::SeqCst));
+    irq::wait();
+    assert!(irq::now() < woken + 1000);
     assert!(!RAN.load(Ordering::SeqCst));
     irq::enable();
     std::hint::black_box(());

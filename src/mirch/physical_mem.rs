@@ -1310,10 +1310,3 @@ pub fn kernel_atomic_u32<'tcx>(
     };
     interp_ok(current.to_u32()?)
 }
-
-/// The physical address outside RAM that the kernel virtual address `vaddr`
-/// maps to through the current page table, if it maps to one.
-pub fn outside_ram_paddr(vaddr: usize) -> Option<usize> {
-    let page_table = physical_mem().page_table()?;
-    cpu_page_walk(page_table, vaddr).filter(|&paddr| !is_ram_paddr(paddr))
-}

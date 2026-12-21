@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/acpi.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-net.toml -Zmiri-permissive-provenance
 
 //! A kernel may make a reference to the registers of a device (`&Registers`
 //! at the address of the device's window), as register crates do, and reach
@@ -34,26 +34,21 @@ impl<T: Copy> Volatile<T> {
 /// A register type of the kernel's own that holds an integer.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-struct Version(u32);
+struct Status(u32);
 
-/// The registers of the I/O APIC (`[ioapic]`, at 0xfec0_0000): the register
-/// select, and the window onto the selected register.
+/// The registers of a virtio-mmio device, up to its status.
 #[repr(C)]
 struct Registers {
-    select: Volatile<u32>,
-    _reserved: [u32; 3],
-    window: Volatile<Version>,
+    magic: Volatile<u32>,
+    _reserved: [u32; 27],
+    status: Volatile<Status>,
 }
 
 fn main() {
     unsafe { prepare_paging() };
-    let registers: &'static Registers = unsafe { &*at(LINEAR + 0xfec0_0000).cast() };
-    registers.select.write(1);
-    assert_eq!(registers.select.read(), 1);
-    assert_eq!(registers.window.read().0, 0x0017_0020, "version 0x20, 24 pins");
-    // The redirection entry of pin 3: masked at reset, then with a vector.
-    registers.select.write(0x10 + 2 * 3);
-    assert_eq!(registers.window.read().0, 1 << 16);
-    registers.window.write(Version(0x30));
-    assert_eq!(registers.window.read().0, 0x30, "the device took the write");
+    let registers: &'static Registers = unsafe { &*at(LINEAR + 0x1000_8000).cast() };
+    assert_eq!(registers.magic.read(), u32::from_le_bytes(*b"virt"));
+    assert_eq!(registers.status.read().0, 0);
+    registers.status.write(Status(1));
+    assert_eq!(registers.status.read().0, 1, "the device took the write");
 }

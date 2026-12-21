@@ -3,14 +3,6 @@
 page_table = false
 total_mem_size = 0x08000000
 
-# The PLIC needs interrupts; the test asks the device for none.
-[irq]
-enabled = true
-enabled_at_start = false
-
-[plic]
-base_addr = 0xc000000
-
 [[virtio_rng]]
 base_addr = 0x10008000
 irq = 8

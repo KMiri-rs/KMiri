@@ -1,30 +1,35 @@
 page_table = false
 total_mem_size = 0x8000000
 
-[irq]
-enabled = true
-
 # Three entries at the entry of `tick`: the 1st reach, the 2nd reach, and the
 # 2nd reach again. Each counts the reaches by itself; the third is due at the
 # same reach as the second, which comes first in the config, so it arrives at
 # the next reach, the 3rd.
 [[irq.inject]]
-vector = 41
+source = "timer"
 function = "tick"
 exact = true
 block = 0
 occurrence = 1
 
 [[irq.inject]]
-vector = 42
+source = 5
 function = "tick"
 exact = true
 block = 0
 occurrence = 2
 
 [[irq.inject]]
-vector = 43
+source = 6
 function = "tick"
 exact = true
 block = 0
 occurrence = 2
+
+[[virtio_mmio_empty]]
+base_addr = 0x10001000
+irq = 5
+
+[[virtio_mmio_empty]]
+base_addr = 0x10002000
+irq = 6

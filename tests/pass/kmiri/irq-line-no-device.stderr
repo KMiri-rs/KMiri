@@ -1,0 +1,6 @@
+KMiri IRQ: action=set-target line=6 reason=no-device-on-line
+KMiri IRQ: action=set-masked line=6 reason=no-device-on-line
+KMiri IRQ: action=ack line=6 reason=no-device-on-line
+KMiri IRQ: action=set-target line=4294967295 reason=no-device-on-line
+KMiri IRQ: action=set-masked line=4294967295 reason=no-device-on-line
+KMiri IRQ: action=ack line=4294967295 reason=no-device-on-line

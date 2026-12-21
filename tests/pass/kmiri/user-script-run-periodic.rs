@@ -1,22 +1,16 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/user-script-run-periodic.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/user-script-run-periodic.toml
 
 //! A `run` step of the user script (see user-script-run) is cut short by each
-//! interrupt, as a program computing on hardware is: the local APIC timer,
-//! periodic every millisecond, interrupts a program computing for 3 ms three
+//! interrupt, as a program computing on hardware is: the timer, which the
+//! kernel sets every millisecond, interrupts a program computing for 3 ms three
 //! times, not once for the whole span. `kern_miri_user_step` returns 2 at each
 //! interrupt, and the program computes for what is left when the kernel
 //! returns to it.
 
-#[path = "../../../dev/test_utils/physical_copy.rs"]
-mod utils;
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
-#[path = "../../../dev/test_utils/lapic.rs"]
-mod lapic;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-use lapic::*;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 unsafe extern "Rust" {
     fn kern_miri_user_step(
@@ -30,26 +24,26 @@ unsafe extern "Rust" {
 /// The program counter of the user context, where KMiri keeps the program's place in its steps.
 static mut PC: usize = 0;
 
-const VECTOR: u8 = 0x40;
+/// When the timer expires.
+static DEADLINE: AtomicU64 = AtomicU64::new(0);
 /// The CPU is in user mode.
 static IN_USER: AtomicBool = AtomicBool::new(false);
 /// The timer interrupts that arrived in user mode.
 static FROM_USER: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn entry(vector: u8) {
-    assert_eq!(vector, VECTOR);
+fn entry(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::TIMER);
     assert!(IN_USER.load(Ordering::SeqCst), "the timer fired in kernel mode");
+    irq::set_timer(DEADLINE.fetch_add(1_000_000, Ordering::SeqCst) + 1_000_000);
     FROM_USER.fetch_add(1, Ordering::SeqCst);
 }
 
 fn main() {
-    unsafe { utils::prepare_paging() };
     irq::register_entry(entry);
     irq::disable();
-    write(SVR, 0xff | SVR_ENABLE);
-    write(LVT_TIMER, u32::from(VECTOR) | LVT_PERIODIC);
-    write(DIVIDE, DIVIDE_BY_1);
-    write(INITIAL_COUNT, 1_000_000);
+    let start = irq::now() + 1_000_000;
+    DEADLINE.store(start, Ordering::SeqCst);
+    irq::set_timer(start);
 
     let mut ran = 0;
     loop {

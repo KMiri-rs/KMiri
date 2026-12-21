@@ -1,6 +1,6 @@
 //! A virtio block device (VIRTIO 1.3, section 5.2 "Block Device") on the
-//! virtio MMIO transport (`virtio_mmio.rs`), at the physical address that
-//! `[virtio_blk]` in the KMiri config gives, or on PCI (`virtio_pci.rs`).
+//! virtio MMIO transport (`virtio_mmio.rs`), at the physical address that a
+//! `[[virtio_blk]]` entry of the KMiri config gives.
 //!
 //! The requests are parsed and carried out by rust-vmm's `virtio-blk`
 //! (`Request::parse`, `StdIoBackend`), on a disk in memory, with its DMA
@@ -10,8 +10,7 @@
 //! request whose data is not whole sectors, or lies beyond the disk, completes
 //! with `VIRTIO_BLK_S_IOERR`. A chain that is not a block request (no header,
 //! no status descriptor) is reported. One virtqueue of at most 256 entries.
-//! Its interrupt line is `irq` if the config gives one; requests complete
-//! `delay` ticks after the driver notifies the queue.
+//! Requests complete `delay` nanoseconds after the driver notifies the queue.
 //!
 //! The disk holds `capacity_sectors` sectors of 512 bytes. Byte `i` of the
 //! disk is initially `i % 251`, so a read can be told from zeroed memory. With
@@ -38,10 +37,14 @@ use crate::*;
 const DEVICE_ID_BLOCK: u32 = 2;
 const SECTOR_SIZE: u64 = 512;
 
+/// `[[virtio_blk]]` in the KMiri config.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VirtioBlkConfigToml {
     /// The physical address of the register window, outside RAM.
-    pub mmio_base: u64,
+    pub base_addr: u64,
+    /// The number of its interrupt line (`irq.rs`).
+    pub irq: u32,
     /// The size of the disk; with `file`, by default the size of the image.
     #[serde(default)]
     pub capacity_sectors: u64,
@@ -51,10 +54,7 @@ pub struct VirtioBlkConfigToml {
     pub file: Option<String>,
     #[serde(skip)]
     pub image: Option<Vec<u8>>,
-    /// The interrupt line of the transport (`virtio_mmio.rs`), if connected.
-    #[serde(default)]
-    pub irq: Option<u32>,
-    /// Ticks of the machine's time (`clock.rs`) from a notification to the
+    /// The nanoseconds (`clock.rs`) from a notification to the
     /// completion of the requests; 0 completes them before the notifying
     /// store returns.
     #[serde(default)]

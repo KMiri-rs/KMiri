@@ -6,3 +6,4 @@ total_mem_size = 0x02000000
 
 [[virtio_keyboard]]
 base_addr = 0x10008000
+irq = 8

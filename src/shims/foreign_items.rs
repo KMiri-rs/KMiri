@@ -20,7 +20,6 @@ use rustc_target::spec::Os;
 
 use super::alloc::EvalContextExt as _;
 use super::backtrace::EvalContextExt as _;
-use super::semihosting::EvalContextExt as _;
 use crate::concurrency::GenmcEvalContextExt as _;
 use crate::concurrency::thread::Stack;
 use crate::eval::{ExitType, ProgramExitHandler};
@@ -49,6 +48,21 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let this = self.eval_context_ref();
         let config = this.machine.kmiri_toml.as_ref().map(|toml| toml.cpuid().clone());
         mirch::cpuid(leaf, subleaf, this.machine.threads.active_cpu, &config.unwrap_or_default())
+    }
+
+    /// KMiri: reads argument `cpu` of the primitive `link_name`, the number of a CPU
+    /// that the machine has.
+    fn read_cpu_number(&self, cpu: &OpTy<'tcx>, link_name: Symbol) -> InterpResult<'tcx, usize> {
+        let this = self.eval_context_ref();
+        let cpu = this.read_target_usize(cpu)?;
+        let num_cpus = this.machine.threads.num_cpus();
+        match usize::try_from(cpu).ok().filter(|&cpu| cpu < num_cpus) {
+            Some(cpu) => interp_ok(cpu),
+            None =>
+                throw_machine_stop!(TerminationInfo::Abort(format!(
+                    "`{link_name}`: there is no CPU {cpu}: the machine has {num_cpus} CPUs"
+                ))),
+        }
     }
 
     /// KMiri: whether `instance` is `core::arch::x86_64::__cpuid_count`. Its body is the
@@ -986,147 +1000,193 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_pointer(ptr_dest, dest)?;
             }
 
-            // A semihosting request (see `shims/semihosting.rs`).
-            "kern_miri_semihosting" => {
-                let [op, param] = ecx.check_shim_sig_lenient(abi, CanonAbi::C, link_name, args)?;
-                let op = ecx.read_target_usize(op)?;
-                let param = ecx.read_pointer(param)?;
-                let ret = ecx.semihosting_call(op, param)?;
-                ecx.write_scalar(Scalar::from_target_usize(ret, ecx), dest)?;
+            // The virtual time in nanoseconds since the machine started
+            // (`mirch/clock.rs`).
+            "kern_miri_time_now" => {
+                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let now = ecx.machine.time_now();
+                ecx.write_scalar(Scalar::from_u64(now), dest)?;
             }
-            // OS thread operations
+            // The timer of the current CPU interrupts from time `deadline` on, until
+            // this is called again; `u64::MAX` turns it off.
+            "kern_miri_timer_set" => {
+                let [deadline] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let deadline = ecx.read_scalar(deadline)?.to_u64()?;
+                let cpu = ecx.machine.threads.active_cpu;
+                ecx.machine.irqs.cpus[cpu].deadline = deadline;
+            }
+            // An inter-processor interrupt to CPU `cpu`. What this CPU did before
+            // happens before the handler there.
+            "kern_miri_ipi_send" => {
+                let [cpu] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let cpu = ecx.read_cpu_number(cpu, link_name)?;
+                let clock = ecx.release_clock(|clock| clock.clone())?;
+                ecx.machine.send_ipi(cpu, clock);
+            }
+            // The interrupt line of a device (`mirch/irq.rs`): the CPU that takes its
+            // interrupts, whether it is masked, and the end of the handling of one.
+            // On a line without a device they do nothing: kernels set up every line
+            // their interrupt controller could have.
+            "kern_miri_irq_line_set_target" => {
+                let [line, cpu] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let line = ecx.read_scalar(line)?.to_u32()?;
+                let cpu = ecx.read_cpu_number(cpu, link_name)?;
+                if ecx.machine.irq_line_exists(line, "set-target") {
+                    ecx.machine.set_irq_line_target(line, cpu);
+                }
+            }
+            "kern_miri_irq_line_set_masked" => {
+                let [line, masked] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let line = ecx.read_scalar(line)?.to_u32()?;
+                let masked = ecx.read_scalar(masked)?.to_bool()?;
+                if ecx.machine.irq_line_exists(line, "set-masked") {
+                    ecx.machine.set_irq_line_masked(line, masked);
+                }
+            }
+            "kern_miri_irq_line_ack" => {
+                let [line] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let line = ecx.read_scalar(line)?.to_u32()?;
+                if ecx.machine.irq_line_exists(line, "ack") {
+                    ecx.machine.ack_irq_line(line);
+                }
+            }
+            // The kernel prints the `len` bytes at `ptr` on its console, which is
+            // standard output.
+            "kern_miri_console_write" => {
+                let [ptr, len] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ptr = ecx.read_pointer(ptr)?;
+                let len = ecx.read_target_usize(len)?;
+                let bytes = ecx.read_bytes_ptr_strip_provenance(ptr, Size::from_bytes(len))?;
+                if ecx.machine.debugger.is_some() {
+                    ecx.machine.push_debugger_output(false, bytes);
+                } else {
+                    let mut stdout = std::io::stdout();
+                    let _ignore = stdout.write_all(bytes).and_then(|()| stdout.flush());
+                }
+                if mirch::console_shows(bytes) {
+                    // Devices waiting for a text look at it before the next basic
+                    // block.
+                    ecx.machine.next_device_event = 0;
+                }
+            }
+            // Ends the run; `code` is the exit status of KMiri.
+            "kern_miri_power_off" => {
+                let [code] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let code = ecx.read_scalar(code)?.to_u32()?;
+                // The operating system keeps the low 8 bits, so that 256 would say
+                // that all went well.
+                if code > 255 {
+                    throw_machine_stop!(TerminationInfo::Abort(format!(
+                        "`{link_name}`: the exit code {code} is not in 0..=255"
+                    )));
+                }
+                throw_machine_stop!(TerminationInfo::Exit {
+                    exit_code: code.cast_signed(),
+                    leak_check: false
+                });
+            }
+            // The `index`-th device, by the address of its registers: writes that
+            // address, the size of the register window, the number of its interrupt
+            // line and its flags, and returns whether there is one.
+            "kern_miri_device_entry" => {
+                let [index, base, len, line, flags] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let index = ecx.read_target_usize(index)?;
+                let outs = [(base, false), (len, false), (line, true), (flags, true)];
+                let device = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| ecx.machine.devices.get(index))
+                    .map(|device| device.as_ref().unwrap());
+                let Some(device) = device else {
+                    ecx.write_scalar(Scalar::from_bool(false), dest)?;
+                    return interp_ok(EmulateItemResult::NeedsReturn);
+                };
+                let (base, len) = device.window();
+                let values = [base, len, u64::from(device.irq_line()), 0];
+                for ((out, is_u32), value) in outs.into_iter().zip(values) {
+                    let layouts = &ecx.machine.layouts;
+                    let layout = if is_u32 { layouts.u32 } else { layouts.usize };
+                    let place = ecx.ptr_to_mplace(ecx.read_pointer(out)?, layout);
+                    ecx.write_scalar(Scalar::from_uint(value, layout.size), &place)?;
+                }
+                ecx.write_scalar(Scalar::from_bool(true), dest)?;
+            }
+            // The interrupt flag of the current CPU.
             "kern_miri_irq_is_enabled" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                if !ecx.machine.irq_config.enabled() {
-                    throw_machine_stop!(TerminationInfo::Abort(
-                        "IRQ shim used while KMiri IRQ simulation is disabled".to_owned()
-                    ));
-                }
                 let cpu = ecx.machine.threads.active_cpu;
-                ecx.write_scalar(Scalar::from_bool(ecx.machine.irq_cpus[cpu].enabled), dest)?;
+                ecx.write_scalar(Scalar::from_bool(ecx.machine.irqs.cpus[cpu].enabled), dest)?;
             }
             "kern_miri_irq_disable" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                if !ecx.machine.irq_config.enabled() {
-                    throw_machine_stop!(TerminationInfo::Abort(
-                        "IRQ shim used while KMiri IRQ simulation is disabled".to_owned()
-                    ));
-                }
                 let cpu = ecx.machine.threads.active_cpu;
-                ecx.machine.irq_cpus[cpu].enabled = false;
+                ecx.machine.irqs.cpus[cpu].enabled = false;
                 if ecx.machine.irq_config.trace() {
                     eprintln!(
-                        "KMiri IRQ: cpu={cpu} thread={:?} action=disable block_count={} pending={}",
+                        "KMiri IRQ: cpu={cpu} thread={:?} action=disable block_count={}",
                         ecx.machine.threads.active_thread(),
                         ecx.machine.basic_block_count,
-                        ecx.machine.irq_cpus[cpu].pending.len(),
                     );
                 }
             }
-            // `kern_miri_wait_for_interrupt(enable_irq: bool)`: the CPU stops until
-            // an interrupt is pending, after turning interrupts on if `enable_irq`
-            // (x86 `sti; hlt`, which no interrupt can come between). Without
-            // `enable_irq` the interrupt flag is left alone. With interrupts off,
-            // the instruction decides: RISC-V `wfi` (a machine with a CLINT or a
-            // PLIC) wakes when an interrupt becomes pending, which is then taken
-            // only once interrupts are on; x86 `hlt` (any other machine) is woken
-            // by no maskable interrupt, so the CPU stays halted.
+            // The current CPU stops until an interrupt is pending for it, whatever its
+            // interrupt flag, after turning the flag on if `enable_irq`; no interrupt
+            // comes in between. Then it takes the interrupt if the flag is on, and
+            // goes on.
             "kern_miri_wait_for_interrupt" => {
                 let [enable] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let enable = ecx.read_scalar(enable)?.to_bool()?;
                 let cpu = ecx.machine.threads.active_cpu;
-                if !ecx.machine.irq_config.enabled() {
-                    if enable {
-                        ecx.machine.irq_cpus[cpu].enabled = true;
-                    }
-                    if !ecx.machine.halt_disabled_noted {
-                        ecx.machine.halt_disabled_noted = true;
-                        eprintln!(
-                            "KMiri: halt returns immediately because IRQ simulation is disabled"
-                        );
-                    }
-                } else {
-                    if ecx.machine.cpu_in_irq(cpu) {
-                        throw_machine_stop!(TerminationInfo::Abort(
-                            "halt inside an interrupt handler is not supported".to_owned()
-                        ));
-                    }
-                    if enable {
-                        ecx.machine.irq_cpus[cpu].enabled = true;
-                    }
-                    let riscv = ecx.machine.clint.is_some() || ecx.machine.plic.is_some();
-                    if !ecx.machine.irq_cpus[cpu].enabled && !riscv {
-                        ecx.machine.threads.halt_cpu_for_good(cpu);
-                    } else if !ecx.machine.irq_pending(cpu) {
-                        ecx.machine.threads.set_cpu_halted(cpu, true);
-                    }
+                if ecx.machine.cpu_in_irq(cpu) {
+                    throw_machine_stop!(TerminationInfo::Abort(format!(
+                        "`{link_name}`: called inside an interrupt handler"
+                    )));
                 }
+                if enable {
+                    ecx.machine.irqs.cpus[cpu].enabled = true;
+                }
+                if !ecx.machine.irq_pending(cpu) {
+                    ecx.machine.wait_for_irq(cpu);
+                }
+            }
+            // The current CPU stops for good: no interrupt wakes it.
+            "kern_miri_cpu_stop" => {
+                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let cpu = ecx.machine.threads.active_cpu;
+                ecx.machine.threads.halt_cpu_for_good(cpu);
+                // The context stays at this call: a call has to go somewhere, so it
+                // enters a function of which it never takes a step.
+                let nowhere = crate::helpers::resolve_path(
+                    *ecx.tcx,
+                    &["core", "hint", "spin_loop"],
+                    Namespace::ValueNS,
+                );
+                ecx.call_function(
+                    nowhere,
+                    ExternAbi::Rust,
+                    &[],
+                    None,
+                    ReturnContinuation::Goto { ret: None, unwind: mir::UnwindAction::Unreachable },
+                )?;
+                return interp_ok(EmulateItemResult::AlreadyJumped);
             }
             "kern_miri_irq_enable" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                if !ecx.machine.irq_config.enabled() {
-                    throw_machine_stop!(TerminationInfo::Abort(
-                        "IRQ shim used while KMiri IRQ simulation is disabled".to_owned()
-                    ));
-                }
                 let cpu = ecx.machine.threads.active_cpu;
-                ecx.machine.irq_cpus[cpu].enabled = true;
+                ecx.machine.irqs.cpus[cpu].enabled = true;
                 if ecx.machine.irq_config.trace() {
                     eprintln!(
-                        "KMiri IRQ: cpu={cpu} thread={:?} action=enable block_count={} pending={}",
+                        "KMiri IRQ: cpu={cpu} thread={:?} action=enable block_count={}",
                         ecx.machine.threads.active_thread(),
                         ecx.machine.basic_block_count,
-                        ecx.machine.irq_cpus[cpu].pending.len(),
                     );
                 }
             }
-            // Mask or unmask one level interrupt of the current CPU, named by its
-            // vector, like a bit of RISC-V `mie`. A masked interrupt stays raised, but
-            // it is not delivered and does not wake a CPU that waits for an interrupt.
-            // Every interrupt starts unmasked.
-            "kern_miri_irq_source_set_enabled" => {
-                let [vector, enabled] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let vector = ecx.read_scalar(vector)?.to_u8()?;
-                let enabled = ecx.read_scalar(enabled)?.to_bool()?;
-                if !ecx.machine.irq_config.enabled() {
-                    throw_machine_stop!(TerminationInfo::Abort(
-                        "IRQ shim used while KMiri IRQ simulation is disabled".to_owned()
-                    ));
-                }
-                let cpu = ecx.machine.threads.active_cpu;
-                ecx.machine.set_irq_source_enabled(cpu, vector, enabled);
-                if ecx.machine.irq_config.trace() {
-                    eprintln!(
-                        "KMiri IRQ: cpu={cpu} action=source-{} vector={vector} block_count={}",
-                        if enabled { "unmask" } else { "mask" },
-                        ecx.machine.basic_block_count,
-                    );
-                }
-            }
-            // Whether the interrupt with vector `vector` is raised for the current CPU,
-            // masked or not, like a bit of RISC-V `mip`: a level that its device holds, or
-            // a queued interrupt.
-            "kern_miri_irq_source_is_pending" => {
-                let [vector] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let vector = ecx.read_scalar(vector)?.to_u8()?;
-                if !ecx.machine.irq_config.enabled() {
-                    throw_machine_stop!(TerminationInfo::Abort(
-                        "IRQ shim used while KMiri IRQ simulation is disabled".to_owned()
-                    ));
-                }
-                let cpu = ecx.machine.threads.active_cpu;
-                let raised = ecx.machine.irq_level_raised(cpu, vector)
-                    || ecx.machine.irq_cpus[cpu].pending.iter().any(|p| p.vector == vector);
-                ecx.write_scalar(Scalar::from_bool(raised), dest)?;
-            }
+            // The function that every CPU calls when it takes an interrupt, with what
+            // it is (`mirch::IrqSource::entry_args`).
             "kern_miri_register_irq_entry" => {
                 let [entry] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                if !ecx.machine.irq_config.enabled() {
-                    throw_machine_stop!(TerminationInfo::Abort(format!(
-                        "{link_name}: IRQ entry registered while KMiri IRQ simulation is disabled"
-                    )));
-                }
                 if ecx.machine.irq_entry.is_some() {
                     throw_machine_stop!(TerminationInfo::Abort(format!(
                         "{link_name}: IRQ entry already registered"
@@ -1138,38 +1198,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     eprintln!(
                         "KMiri IRQ: cpu={} action=entry-registered block_count={}",
                         ecx.machine.threads.active_cpu, ecx.machine.basic_block_count,
-                    );
-                }
-            }
-            // Raises `vector` on the current CPU, as a device would. For tests.
-            "kern_miri_test_raise_irq" => {
-                let [vector] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let vector = ecx.read_scalar(vector)?.to_u8()?;
-                if !ecx.machine.irq_config.enabled() {
-                    throw_machine_stop!(TerminationInfo::Abort(format!(
-                        "{link_name}: vector {vector} used while KMiri IRQ simulation is disabled"
-                    )));
-                }
-                if vector < 32 {
-                    throw_machine_stop!(TerminationInfo::Abort(format!(
-                        "{link_name}: vector {vector} is reserved for CPU exceptions (valid range 32..=255)"
-                    )));
-                }
-                let cpu = ecx.machine.threads.active_cpu;
-                if ecx.machine.irq_entry.is_none() {
-                    throw_machine_stop!(TerminationInfo::Abort(format!(
-                        "{link_name}: vector {vector} raised before IRQ entry was registered"
-                    )));
-                }
-                let event_id =
-                    ecx.machine.queue_irq(cpu, vector, crate::machine::IrqSource::Test);
-                if ecx.machine.irq_config.trace() {
-                    eprintln!(
-                        "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=queued vector={vector} source=Test block_count={} pending={} IF={}",
-                        ecx.machine.threads.active_thread(),
-                        ecx.machine.basic_block_count,
-                        ecx.machine.irq_cpus[cpu].pending.len(),
-                        ecx.machine.irq_cpus[cpu].enabled,
                     );
                 }
             }
@@ -1201,9 +1229,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     ecx.write_scalar(Scalar::from_bool(false), dest)?;
                 }
             }
-            // The physical address of the RSDP of the machine's ACPI tables
-            // (`mirch/acpi.rs`), as a boot loader passes it, or 0 without
-            // `[acpi]`.
             // The initial RAM disk of `[initrd]`: its physical address, or 0
             // without one; its length goes to `len`.
             "kern_miri_initrd" => {
@@ -1265,61 +1290,15 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_scalar(Scalar::from_target_usize(at, ecx), &pc)?;
                 ecx.write_scalar(Scalar::from_target_usize(kind, ecx), dest)?;
             }
-            "kern_miri_acpi_rsdp" => {
-                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let rsdp = ecx.acpi_rsdp()?;
-                ecx.write_scalar(Scalar::from_target_usize(rsdp, ecx), dest)?;
-            }
-            "kern_miri_cpu_reg_read" | "kern_miri_cpu_reg_write" => {
-                // A register of the current CPU (`mirch/cpu_regs.rs`).
-                let (kind, index, value) = if link_name.as_str() == "kern_miri_cpu_reg_read" {
-                    let [kind, index] =
-                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                    (kind, index, None)
-                } else {
-                    let [kind, index, value] =
-                        ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                    (kind, index, Some(value))
-                };
-                let kind_n = ecx.read_scalar(kind)?.to_u32()?;
-                let index = ecx.read_scalar(index)?.to_u32()?;
-                let Some(kind) = mirch::CpuRegKind::from_number(kind_n) else {
-                    throw_unsup_format!("`{link_name}`: there is no register kind {kind_n}");
-                };
-                if kind == mirch::CpuRegKind::Cr && index == 3 {
-                    throw_unsup_format!(
-                        "`{link_name}`: CR3 is the page table root (`kern_miri_set_root_page_table`)"
-                    );
-                }
-                let cpu = ecx.machine.threads.active_cpu;
-                match value {
-                    None => {
-                        let value = ecx
-                            .machine
-                            .cpu_regs
-                            .borrow()
-                            .get(&(cpu, kind, index))
-                            .copied()
-                            .unwrap_or_else(|| {
-                                mirch::cpu_reg_reset(
-                                    ecx.machine.kmiri_toml.as_deref(),
-                                    kind,
-                                    index,
-                                    cpu,
-                                )
-                            });
-                        ecx.write_scalar(Scalar::from_u64(value), dest)?;
-                    }
-                    Some(value) => {
-                        let value = ecx.read_scalar(value)?.to_u64()?;
-                        ecx.machine.cpu_regs.borrow_mut().insert((cpu, kind, index), value);
-                    }
-                }
-            }
             "kern_miri_current_cpu" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let cpu = ecx.machine.threads.active_cpu;
                 ecx.write_scalar(Scalar::from_target_usize(cpu.try_into().unwrap(), ecx), dest)?;
+            }
+            "kern_miri_cpu_count" => {
+                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let count = ecx.machine.threads.num_cpus();
+                ecx.write_scalar(Scalar::from_target_usize(count.try_into().unwrap(), ecx), dest)?;
             }
             "kern_miri_start_cpu" => {
                 // Starts CPU `cpu`, which is off, at `func(arg)` on the given stack, like a
@@ -1327,17 +1306,11 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 // first step: the same edge as creating a thread.
                 let [cpu, func, arg, stack_end, stack_size] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let cpu = ecx.read_target_usize(cpu)?;
+                let cpu = ecx.read_cpu_number(cpu, link_name)?;
                 let start_routine = ecx.read_pointer(func)?;
                 let func_arg = ecx.read_immediate(arg)?;
                 let stack_end = ecx.read_target_usize(stack_end)?;
                 let stack_size = ecx.read_target_usize(stack_size)?;
-                let num_cpus = ecx.machine.threads.num_cpus();
-                let Some(cpu) = usize::try_from(cpu).ok().filter(|&cpu| cpu < num_cpus) else {
-                    throw_machine_stop!(TerminationInfo::Abort(format!(
-                        "the program tried to start CPU {cpu}, but the machine has {num_cpus} CPUs"
-                    )))
-                };
                 if ecx.machine.threads.is_cpu_started(cpu) {
                     throw_machine_stop!(TerminationInfo::Abort(format!(
                         "the program tried to start CPU {cpu}, which is already running"
@@ -1357,8 +1330,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.machine.kernel_threads.insert(id);
                 ecx.machine.threads.start_cpu(cpu, id);
                 mirch::inherit_page_table(cpu);
-                // A CPU comes out of reset with interrupts disabled.
-                ecx.machine.irq_cpus[cpu].enabled = false;
             }
             "kern_miri_jump" => {
                 // Continues at a saved program counter the way a CPU does: calls the
@@ -1638,41 +1609,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
                 ecx.copy_cpu_local_section(dst)?;
-            }
-            // x86 port I/O. No device is modelled behind any port, so the bus
-            // floats, as on a PC where nothing decodes the port: a read returns
-            // all ones for the access width and a write is dropped. A kernel's
-            // drivers then take their own "device absent" paths.
-            "kern_miri_port_read" => {
-                let [port, size] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let port = ecx.read_scalar(port)?.to_u16()?;
-                let size = ecx.read_target_usize(size)?;
-                if !matches!(size, 1 | 2 | 4) {
-                    throw_unsup_format!("`{link_name}`: unsupported access size {size}");
-                }
-                if let Some(value) = mirch::device_port_access(ecx, port, size, None)? {
-                    ecx.write_scalar(Scalar::from_u32(value), dest)?;
-                    return interp_ok(EmulateItemResult::NeedsReturn);
-                }
-                let value: u32 = match size {
-                    1 => 0xff,
-                    2 => 0xffff,
-                    4 => 0xffff_ffff,
-                    _ => throw_unsup_format!("`{link_name}`: unsupported access size {size}"),
-                };
-                ecx.write_scalar(Scalar::from_u32(value), dest)?;
-            }
-            "kern_miri_port_write" => {
-                let [port, size, value] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let port = ecx.read_scalar(port)?.to_u16()?;
-                let size = ecx.read_target_usize(size)?;
-                let value = ecx.read_scalar(value)?.to_u32()?;
-                if !matches!(size, 1 | 2 | 4) {
-                    throw_unsup_format!("`{link_name}`: unsupported access size {size}");
-                }
-                mirch::device_port_access(ecx, port, size, Some(value))?;
             }
             // `kern_miri_copy(dst, src, len, fault) -> usize`, `kern_miri_fill(dst,
             // value, len, fault) -> usize`, `kern_miri_atomic_load_u32(ptr, fault) ->

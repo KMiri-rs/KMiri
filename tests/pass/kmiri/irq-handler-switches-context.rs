@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! A handler that switches to another kernel context, as a kernel that preempts
 //! on interrupt return does. The CPU then runs that context, which takes an
 //! interrupt of its own, and the interrupted context finishes its handler when
@@ -27,16 +27,20 @@ fn step(from: usize) {
     assert_eq!(STEP.compare_exchange(from, from + 1, Ordering::SeqCst, Ordering::SeqCst), Ok(from));
 }
 
-extern "Rust" fn handler(vector: u8) {
-    match vector {
-        40 => {
+fn handler(kind: u32, _line: u32) {
+    match kind {
+        irq::IPI => {
             // On A.
             step(1);
             unsafe { kern_miri_context_switch(B.load(Ordering::SeqCst)) };
             // A again, still inside this handler.
             step(4);
         }
-        41 => step(2), // On B.
+        irq::TIMER => {
+            // On B.
+            irq::stop_timer();
+            step(2);
+        }
         _ => unreachable!(),
     }
 }
@@ -44,7 +48,7 @@ extern "Rust" fn handler(vector: u8) {
 fn a(_: usize) {
     irq::enable();
     step(0);
-    irq::raise(40);
+    irq::raise();
     std::hint::black_box(());
     step(5);
 }
@@ -52,7 +56,7 @@ fn a(_: usize) {
 fn b(_: usize) {
     // A is inside its handler, but this CPU now runs B, which is not.
     irq::enable();
-    irq::raise(41);
+    irq::set_timer(0);
     std::hint::black_box(());
     step(3);
     unsafe { kern_miri_context_switch(A.load(Ordering::SeqCst)) };

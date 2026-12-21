@@ -1,1 +1,0 @@
--global virtio-mmio.force-legacy=false -device virtio-rng-device

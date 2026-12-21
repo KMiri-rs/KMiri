@@ -48,8 +48,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
         // kmiri: a volatile access through an address that lands on untyped
         // pages, which hold raw bytes rather than an interpreter allocation.
-        // Or one in the register window of a device on the device bus, or
-        // outside RAM where there is no device. Or the kernel's `memcpy`.
+        // Or one in the register window of a device on the device bus. Or the
+        // kernel's `memcpy`.
         // A volatile access to memory that the kernel handed to devices
         // synchronizes with them, before it and after it (`mirch/dma.rs`).
         let handed_over = ecx.machine.kmiri_toml.is_some()
@@ -59,7 +59,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         if ecx.machine.kmiri_toml.is_some()
             && (crate::mirch::volatile_on_device(ecx, instance, args, dest)?
-                || crate::mirch::volatile_outside_ram(ecx, instance, args, dest)?
                 || crate::mirch::volatile_on_untyped(ecx, instance, args, dest)?)
         {
             if handed_over {

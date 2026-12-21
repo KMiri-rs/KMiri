@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-eligible.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-eligible.toml
 // An `[[irq.inject]]` entry counts only the times its point is reached with
 // interrupts enabled.
 
@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 static FIRED_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-extern "Rust" fn entry(_vector: u8) {
+fn entry(_kind: u32, _line: u32) {
+    irq::next_tick();
     FIRED_AT.store(CALLS.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
@@ -21,7 +22,7 @@ fn eligible_probe() {
 
 fn main() {
     irq::register_entry(entry);
-    irq::start_timer(40);
+    irq::start_timer();
     irq::disable();
     eligible_probe(); // call 0: not counted
     irq::enable();

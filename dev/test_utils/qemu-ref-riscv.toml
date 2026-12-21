@@ -1,26 +1,12 @@
-# QEMU's RISC-V `virt` machine as the `qemu-ref-riscv-*` tests need it: its
-# interrupt controllers, its UART and two of its virtio MMIO slots, the last
-# with an entropy device, at the addresses QEMU has them. No page tables: the
-# tests access the devices at their physical addresses, above the RAM.
+# Two of the virtio MMIO slots of QEMU's RISC-V `virt` machine, the last with an
+# entropy device, for `qemu-ref-riscv-virtio-mmio`. No page tables: the test
+# accesses the devices at their physical addresses, above the RAM.
 page_table = false
 total_mem_size = 0x02000000
 
-[irq]
-enabled = true
-enabled_at_start = false
-
-[clint]
-base_addr = 0x2000000
-
-[plic]
-base_addr = 0xc000000
-
-[[uart16550]]
-base_addr = 0x10000000
-irq = 10
-
 [[virtio_mmio_empty]]
 base_addr = 0x10001000
+irq = 1
 
 [[virtio_rng]]
 base_addr = 0x10008000

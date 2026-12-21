@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-uaf.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-uaf.toml
 // An interrupt between loading a pointer and using it, inside one basic block:
 // the handler frees what the pointer points to. An interrupt at the start of a
 // block cannot fall in this window (pass/kmiri/irq-every-block-misses-in-block-window.rs);
@@ -9,7 +9,8 @@ mod irq;
 
 static mut SLOT: *mut u64 = std::ptr::null_mut();
 
-extern "Rust" fn entry(_vector: u8) {
+fn entry(_kind: u32, _line: u32) {
+    irq::next_tick();
     unsafe {
         let old = SLOT;
         SLOT = Box::into_raw(Box::new(2));
@@ -28,7 +29,7 @@ fn read_slot() -> u64 {
 fn main() {
     unsafe { SLOT = Box::into_raw(Box::new(1)) };
     irq::register_entry(entry);
-    irq::start_timer(40);
+    irq::start_timer();
     let value = read_slot();
     assert!(value == 1 || value == 2);
 }

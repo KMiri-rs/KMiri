@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/acpi.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/no-paging.toml
 
 //! Without `cmdline` and `[initrd]` in the KMiri config (see
 //! boot-cmdline-initrd), the boot loader passed neither: the address and the

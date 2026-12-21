@@ -37,9 +37,7 @@
 //! This orders more than hardware does (a device works on after it sent an
 //! interrupt, and one device is not another), which can hide a data race but
 //! never reports one that is not there. Untyped pages are not checked for
-//! data races, so rings and buffers there are not affected. A device's own
-//! memory (`device_memory_write`) changes with the store that makes it
-//! change, as a register does: the access is the thread's.
+//! data races, so rings and buffers there are not affected.
 
 use rustc_abi::{Align, Size};
 use rustc_middle::mir::interpret::{AllocInit, alloc_range};
@@ -58,7 +56,7 @@ pub fn device_write<'tcx>(
     dma(this, |this| {
         this.set_devices_act(true);
         check_mapped(this, paddr, bytes.len(), true)?;
-        let pieces = pieces(this, paddr, bytes.len(), Memory::Ram)?;
+        let pieces = pieces(this, paddr, bytes.len())?;
         write_pieces(this, pieces, bytes)
     })
 }
@@ -74,21 +72,6 @@ fn dma<'tcx, T>(
     this.machine.in_dma = false;
     this.set_devices_act(false);
     interp_ok(value)
-}
-
-/// Writes `bytes` at physical address `paddr` to memory of a device's own,
-/// as the device does: the array of a flash (`pflash_cfi01.rs`), which a
-/// `[[kalloc]]` region of the KMiri config holds. The write is made and
-/// checked as `device_write` makes and checks one to RAM.
-pub fn device_memory_write<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    paddr: u64,
-    bytes: &[u8],
-) -> InterpResult<'tcx> {
-    dma(this, |this| {
-        let pieces = pieces(this, paddr, bytes.len(), Memory::Device)?;
-        write_pieces(this, pieces, bytes)
-    })
 }
 
 fn write_pieces<'tcx>(
@@ -121,20 +104,7 @@ pub fn device_read<'tcx>(
     dma(this, |this| {
         this.set_devices_act(true);
         check_mapped(this, paddr, len, false)?;
-        let pieces = pieces(this, paddr, len, Memory::Ram)?;
-        read_pieces(this, pieces, len)
-    })
-}
-
-/// Reads `len` bytes at physical address `paddr` of memory of a device's own,
-/// as `device_memory_write` writes it.
-pub fn device_memory_read<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    paddr: u64,
-    len: usize,
-) -> InterpResult<'tcx, Vec<u8>> {
-    dma(this, |this| {
-        let pieces = pieces(this, paddr, len, Memory::Device)?;
+        let pieces = pieces(this, paddr, len)?;
         read_pieces(this, pieces, len)
     })
 }
@@ -347,18 +317,6 @@ fn check_mapped<'tcx>(
     interp_ok(())
 }
 
-/// Splits the `len` bytes at `paddr` at the bounds of the interpreter
-/// allocations there (each piece is one allocation or lies outside all of
-/// them), after exposing those allocations.
-/// What a device accesses.
-#[derive(Clone, Copy, PartialEq)]
-enum Memory {
-    /// RAM.
-    Ram,
-    /// Memory of its own, outside RAM, which one interpreter allocation holds.
-    Device,
-}
-
 /// Whether an allocation of the interpreter holds a byte of physical memory in
 /// `[paddr, end)`.
 pub fn overlaps_allocation(this: &MiriInterpCx<'_>, paddr: u64, end: u64) -> bool {
@@ -374,15 +332,16 @@ pub fn overlaps_allocation(this: &MiriInterpCx<'_>, paddr: u64, end: u64) -> boo
         .any(|(base, alloc_id)| base + this.get_alloc_info(alloc_id).size.bytes() > paddr)
 }
 
+/// Splits the `len` bytes at `paddr` at the bounds of the interpreter
+/// allocations there: each piece is one allocation or lies outside all of
+/// them.
 fn pieces<'tcx>(
     this: &MiriInterpCx<'tcx>,
     paddr: u64,
     len: usize,
-    memory: Memory,
 ) -> InterpResult<'tcx, Vec<(u64, usize)>> {
     let Some(end) = paddr.checked_add(len as u64).filter(|&end| {
-        end <= total_mem_size() as u64
-            && (memory == Memory::Device || super::is_ram_range(paddr as usize, len))
+        end <= total_mem_size() as u64 && super::is_ram_range(paddr as usize, len)
     }) else {
         throw_unsup_format!(
             "a device accessed {len} bytes at physical address {paddr:#x}, outside RAM"
@@ -395,24 +354,11 @@ fn pieces<'tcx>(
         let last = map.partition_point(|(base, _)| *base < end);
         map.range_to_vec(first.saturating_sub(1)..last)
     };
-    if memory == Memory::Device
-        && !candidates.iter().any(|&(base, alloc_id)| {
-            base <= paddr && end <= base + this.get_alloc_info(alloc_id).size.bytes()
-        })
-    {
-        throw_unsup_format!(
-            "a device accessed {len} bytes of its memory at physical address {paddr:#x}, which no `[[kalloc]]` region holds"
-        );
-    }
     let mut cuts = vec![paddr, end];
     for (base, alloc_id) in candidates {
         let size = this.get_alloc_info(alloc_id).size.bytes();
         if size == 0 || base + size <= paddr {
             continue;
-        }
-        // Memory handed over was exposed then.
-        if memory == Memory::Device {
-            crate::alloc_addresses::expose_allocation(paddr as usize, alloc_id, this);
         }
         cuts.extend([base, base + size].into_iter().filter(|&cut| paddr < cut && cut < end));
     }

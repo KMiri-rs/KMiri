@@ -354,11 +354,10 @@ pub fn resolve_memory_map(
         return entries;
     }
     // The boot data that KMiri places in reserved memory, each on pages of its
-    // own: the ACPI tables, the command line with its NUL, the initial RAM disk.
+    // own: the command line with its NUL, the initial RAM disk.
     let pages = |len: usize| len.next_multiple_of(page_size()).max(page_size());
     let boot_data_size = toml.map_or(0, |toml| {
-        toml.acpi().map_or(0, |_| crate::mirch::ACPI_BLOCK_SIZE)
-            + toml.cmdline().map_or(0, |cmdline| pages(cmdline.len() + 1))
+        toml.cmdline().map_or(0, |cmdline| pages(cmdline.len() + 1))
             + toml.initrd().map_or(0, |initrd| pages(initrd.contents.len()))
     });
     default_memory_map(config.total_mem_size, config.kernel_code_size, boot_data_size)

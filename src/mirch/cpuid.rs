@@ -3,16 +3,15 @@
 //! An x86 kernel learns from the `cpuid` instruction what its CPU is and
 //! which features it has. KMiri interprets the kernel rather than running it
 //! on a CPU, so it answers `cpuid` from this table, which describes the CPU
-//! that KMiri models, as the ACPI tables (`acpi.rs`) describe its machine:
+//! that KMiri models:
 //!
 //! - leaf 0: the highest basic leaf (0x15) and the vendor `KMiriMachine`;
 //! - leaf 1: family, model and stepping 0; the initial APIC ID of the CPU
-//!   asking (KMiri's CPU numbers are the APIC IDs, as in the MADT); and the
+//!   asking (KMiri's CPU numbers are the APIC IDs); and the
 //!   features of the x86-64 baseline that KMiri's interpretation provides:
 //!   FPU, PSE, PAE, CX8, APIC, PGE, CMOV, MMX, FXSR, SSE and SSE2; with TSC
 //!   (`rdtsc`, which reads the machine clock), RDRAND (`rdrand`, from
-//!   Miri's random number generator) and MSR (`rdmsr`/`wrmsr`, a register file,
-//!   `mirch/cpu_regs.rs`). It has no XSAVE or x2APIC, which
+//!   Miri's random number generator) and MSR. It has no XSAVE or x2APIC, which
 //!   KMiri does not model, and the hypervisor bit is clear: no hypervisor
 //!   runs the CPU. With `hypervisor = true` in `[cpuid]` the bit is set, as
 //!   on QEMU, where the CPU property `hypervisor` is on by default;
@@ -71,9 +70,8 @@ const HYPERVISOR: &[u8; 12] = b"TCGTCGTCGTCG";
 /// The hypervisor bit, in ECX of leaf 1.
 const LEAF1_ECX_HYPERVISOR: u32 = 1 << 31;
 
-/// The frequency of the TSC. On x86 the machine clock (`mirch/clock.rs`)
-/// ticks once per basic block, as there is no CLINT, and the TSC counts its
-/// ticks: a basic block takes a nanosecond.
+/// The frequency of the TSC, which counts the nanoseconds of the machine's
+/// virtual time (`mirch/clock.rs`).
 pub const TSC_HZ: u32 = 1_000_000_000;
 
 /// The target features that the CPU has beyond those of the x86-64 baseline,

@@ -1,19 +1,15 @@
 total_mem_size = 0x08000000
 
-[irq]
-enabled = true
-# The test enables interrupts itself, after setting up the device.
-enabled_at_start = false
-
-# The transport's interrupt line is PLIC source 8, as for QEMU's last
-# virtio-mmio slot on `virt`.
-[plic]
-base_addr = 0xc000000
-
-# Where QEMU's `virt` puts the first virtio-console-device (its last slot).
 [[virtio_console]]
 base_addr = 0x10008000
 irq = 8
-input = "root\n"
+
 # The input arrives once the driver has transmitted this.
-input_after = "> "
+[[virtio_console.input]]
+after = "> "
+bytes = "root\n"
+
+# A second later.
+[[virtio_console.input]]
+delay = 1000000000
+bytes = "ls\n"

@@ -2,8 +2,4 @@ page_table = false
 total_mem_size = 0x8000000
 
 [irq]
-enabled = true
 tick_interval_basic_blocks = 1
-
-# The timer is the local APIC's (`irq::start_timer`).
-[lapic]

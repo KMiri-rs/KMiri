@@ -12,8 +12,8 @@ pub use physical_copy::*;
 
 /// The physical address of the device's registers, as in `virtio-rng.toml`.
 pub const DEVICE: usize = 0x1000_8000;
-pub const PLIC: usize = 0xc00_0000;
-pub const SOURCE: usize = 8;
+/// Its interrupt line.
+pub const LINE: u32 = 8;
 pub const RINGS: usize = SRC;
 pub const DESC: usize = RINGS;
 pub const AVAIL: usize = RINGS + 0x100;
@@ -28,14 +28,6 @@ pub unsafe fn reg_write(offset: usize, value: u32) {
     unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().write_volatile(value.into()) }
 }
 
-pub unsafe fn plic_read(offset: usize) -> u32 {
-    unsafe { at(LINEAR + PLIC + offset).cast::<u32>().read_volatile() }
-}
-
-pub unsafe fn plic_write(offset: usize, value: u32) {
-    unsafe { at(LINEAR + PLIC + offset).cast::<u32>().write_volatile(value.into()) }
-}
-
 /// Physical memory at `paddr` as a pointer to `T`, through `LINEAR`.
 pub fn phys<T>(paddr: usize) -> *mut T {
     at(LINEAR + paddr).cast()
@@ -45,6 +37,11 @@ pub fn phys<T>(paddr: usize) -> *mut T {
 /// following the driver initialization of VIRTIO 1.3, 3.1.1, accepting only
 /// `VIRTIO_F_VERSION_1`.
 pub unsafe fn init_device() {
+    unsafe { init_device_accepting(1 << 32) }
+}
+
+/// `init_device`, with the driver accepting the features `accepted`.
+pub unsafe fn init_device_accepting(accepted: u64) {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
@@ -57,9 +54,9 @@ pub unsafe fn init_device() {
         reg_write(0x070, 0);
         reg_write(0x070, 1 | 2);
         reg_write(0x024, 1);
-        reg_write(0x020, 1);
+        reg_write(0x020, (accepted >> 32) as u32);
         reg_write(0x024, 0);
-        reg_write(0x020, 0);
+        reg_write(0x020, accepted as u32);
         reg_write(0x070, 1 | 2 | 8);
         assert_eq!(reg_read(0x070), 1 | 2 | 8, "FEATURES_OK");
         reg_write(0x030, 0);

@@ -13,17 +13,18 @@
 use serde::Deserialize;
 
 use super::bus::{Device, DeviceAccess};
+use super::virtio_mmio::VIRTIO_MMIO_WINDOW;
 use crate::*;
 
 /// `[[virtio_mmio_empty]]` in the KMiri config.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VirtioMmioEmptyConfigToml {
     /// Physical address of the register window.
     pub base_addr: u64,
+    /// The number of its interrupt line (`irq.rs`), which stays inactive.
+    pub irq: u32,
 }
-
-/// The size of the register window.
-pub const VIRTIO_MMIO_EMPTY_WINDOW: u64 = 0x200;
 
 const MAGIC_VALUE: u32 = 0x7472_6976;
 const VERSION: u32 = 2;
@@ -41,17 +42,26 @@ fn register_value(offset: u64) -> u32 {
 
 pub struct VirtioMmioEmpty {
     base_addr: u64,
+    irq: u32,
 }
 
 impl VirtioMmioEmpty {
     pub fn new(config: &VirtioMmioEmptyConfigToml) -> Self {
-        Self { base_addr: config.base_addr }
+        Self { base_addr: config.base_addr, irq: config.irq }
     }
 }
 
 impl Device for VirtioMmioEmpty {
     fn window(&self) -> (u64, u64) {
-        (self.base_addr, VIRTIO_MMIO_EMPTY_WINDOW)
+        (self.base_addr, VIRTIO_MMIO_WINDOW)
+    }
+
+    fn irq_line(&self) -> u32 {
+        self.irq
+    }
+
+    fn irq_active(&self) -> bool {
+        false
     }
 
     fn access<'tcx>(
@@ -63,7 +73,7 @@ impl Device for VirtioMmioEmpty {
         let (base, addr, size) = (self.base_addr, access.paddr, access.size);
         let offset = addr.wrapping_sub(base);
         if addr < base
-            || access.end() > base + VIRTIO_MMIO_EMPTY_WINDOW
+            || access.end() > base + VIRTIO_MMIO_WINDOW
             || size != 4
             || !offset.is_multiple_of(4)
             || access.ty.is_some_and(|ty| !ty.is_integral())

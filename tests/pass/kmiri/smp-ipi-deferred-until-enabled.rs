@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! An IPI sent while the target CPU has IRQs disabled is not delivered until
 //! the target CPU re-enables IRQs.
 
@@ -10,14 +10,13 @@ mod smp;
 use std::hint::spin_loop;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-const VECTOR: u8 = 41;
 static CPU1_DISABLED: AtomicBool = AtomicBool::new(false);
 static SENT: AtomicBool = AtomicBool::new(false);
 static HANDLED_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CPU1_DONE: AtomicBool = AtomicBool::new(false);
 
-extern "Rust" fn handler(vector: u8) {
-    assert_eq!(vector, VECTOR);
+fn handler(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::IPI);
     assert_eq!(smp::current(), 1);
     HANDLED_COUNT.fetch_add(1, Ordering::Release);
 }
@@ -46,7 +45,7 @@ fn main() {
     while !CPU1_DISABLED.load(Ordering::Acquire) {
         spin_loop();
     }
-    irq::send_ipi(1, VECTOR);
+    irq::send_ipi(1);
     SENT.store(true, Ordering::Release);
     while !CPU1_DONE.load(Ordering::Acquire) {
         spin_loop();

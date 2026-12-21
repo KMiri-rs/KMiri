@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-block.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-block.toml
 // The window of fail/kmiri/irq-statement-unit-in-block-uaf.rs with an
 // interrupt at the start of every basic block: none falls inside the window,
 // which lies within one block.
@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static mut SLOT: *mut u64 = std::ptr::null_mut();
 static HANDLED: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn entry(_vector: u8) {
+fn entry(_kind: u32, _line: u32) {
+    irq::next_tick();
     unsafe {
         let old = SLOT;
         SLOT = Box::into_raw(Box::new(2));
@@ -31,7 +32,7 @@ fn read_slot() -> u64 {
 fn main() {
     unsafe { SLOT = Box::into_raw(Box::new(1)) };
     irq::register_entry(entry);
-    irq::start_timer(40);
+    irq::start_timer();
     for _ in 0..20 {
         assert!(read_slot() >= 1);
     }

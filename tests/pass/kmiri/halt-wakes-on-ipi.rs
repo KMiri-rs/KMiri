@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! A halted CPU wakes immediately when an IPI is queued to it.
 
 #[path = "../../../dev/test_utils/irq.rs"]
@@ -12,7 +12,7 @@ static FLAG: AtomicBool = AtomicBool::new(false);
 static CPU1_DONE: AtomicBool = AtomicBool::new(false);
 static LOOPS: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn handler(_vector: u8) {}
+fn handler(_kind: u32, _line: u32) {}
 
 fn cpu1_entry(_: usize) {
     let mut n = 0usize;
@@ -32,7 +32,7 @@ fn main() {
         std::hint::spin_loop();
     }
     FLAG.store(true, Ordering::Release);
-    irq::send_ipi(1, 40);
+    irq::send_ipi(1);
     while !CPU1_DONE.load(Ordering::Acquire) {
         std::hint::spin_loop();
     }

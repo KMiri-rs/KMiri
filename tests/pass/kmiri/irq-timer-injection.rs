@@ -1,9 +1,7 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
-
-const TIMER_VECTOR: u8 = 40;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,14 +11,15 @@ extern "Rust" fn timer_handler() {
     TIMER_RUNS.fetch_add(1, Ordering::SeqCst);
 }
 
-extern "Rust" fn entry(vector: u8) {
-    assert_eq!(vector, TIMER_VECTOR);
+fn entry(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::TIMER);
+    irq::next_tick();
     timer_handler();
 }
 
 fn main() {
     irq::register_entry(entry);
-    irq::start_timer(TIMER_VECTOR);
+    irq::start_timer();
     // The interrupt that `start_timer` waits for does not count.
     TIMER_RUNS.store(0, Ordering::SeqCst);
     while TIMER_RUNS.load(Ordering::SeqCst) == 0 {

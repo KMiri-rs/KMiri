@@ -1,8 +1,8 @@
-error: unsupported operation: virtio-pci: a 4-byte access at the unaligned offset $HEX of BAR 4
+error: unsupported operation: virtio-mmio at $HEX: the driver did something the device library ignores: invalid virtio mmio read: 0x4:0x2 (virtio_device::mmio)
   --> tests/fail/kmiri/volatile-small-aggregate-split.rs:LL:CC
    |
-LL |         at(LINEAR + bar + DEVICE_CFG + 2).cast::<[u8; 6]>().read_volatile();
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         at(LINEAR + $HEX_8000).cast::<[u8; 6]>().read_volatile();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

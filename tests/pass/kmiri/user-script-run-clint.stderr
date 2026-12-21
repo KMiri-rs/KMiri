@@ -1,5 +1,0 @@
-[kmiri user] step 0: ran for 500000 ns
-[kmiri user] step 1: syscall ID()
-[kmiri user] step 1: returned 7
-[kmiri user] step 2: ran for 2000000 ns
-[kmiri user] step 3: syscall ID()

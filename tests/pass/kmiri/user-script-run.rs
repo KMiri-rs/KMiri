@@ -1,24 +1,18 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/user-script-run.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/user-script-run.toml
 
 //! A user program of the user script (see user-script) can run for a while
 //! (`run = "<nanoseconds>"`): the machine's time moves on, and
 //! `kern_miri_user_step` returns 2. The CPU was in user mode with interrupts
 //! on all that time, so the kernel lets the interrupts that became pending in,
-//! as interrupts from user mode: here the local APIC timer, set to 1 ms before
+//! as interrupts from user mode: here the timer, set to 1 ms before
 //! the program starts, fires during the program's first 2 ms. The interrupt
 //! takes the CPU out of the program (2 is returned at 1 ms); the program
 //! computes for the other millisecond when the kernel returns to it.
 
-#[path = "../../../dev/test_utils/physical_copy.rs"]
-mod utils;
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
-#[path = "../../../dev/test_utils/lapic.rs"]
-mod lapic;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-use lapic::*;
 
 unsafe extern "Rust" {
     fn kern_miri_user_step(
@@ -32,26 +26,23 @@ unsafe extern "Rust" {
 /// The program counter of the user context, where KMiri keeps the program's place in its steps.
 static mut PC: usize = 0;
 
-const VECTOR: u8 = 0x40;
 /// The CPU is in user mode.
 static IN_USER: AtomicBool = AtomicBool::new(false);
 /// The timer interrupts that arrived in user mode.
 static FROM_USER: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn entry(vector: u8) {
-    assert_eq!(vector, VECTOR);
+fn entry(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::TIMER);
     assert!(IN_USER.load(Ordering::SeqCst), "the timer fired in kernel mode");
+    irq::stop_timer();
     FROM_USER.fetch_add(1, Ordering::SeqCst);
 }
 
 fn main() {
-    unsafe { utils::prepare_paging() };
     irq::register_entry(entry);
     irq::disable();
-    write(SVR, 0xff | SVR_ENABLE);
-    write(LVT_TIMER, VECTOR.into());
-    write(DIVIDE, DIVIDE_BY_1);
-    write(INITIAL_COUNT, 1_000_000);
+    let start = irq::now();
+    irq::set_timer(start + 1_000_000);
 
     let (mut ret, mut ran) = (0, 0);
     loop {
@@ -70,11 +61,12 @@ fn main() {
                 irq::enable();
                 irq::disable();
                 IN_USER.store(false, Ordering::SeqCst);
-                assert_eq!(FROM_USER.load(Ordering::SeqCst), 1, "the one-shot timer, once");
+                assert_eq!(FROM_USER.load(Ordering::SeqCst), 1, "the timer, once");
             }
             event => panic!("event {event}"),
         }
     }
     assert_eq!(ran, 3);
-    assert_eq!(read(CURRENT_COUNT), 0);
+    let elapsed = irq::now() - start;
+    assert!((2_500_000..2_600_000).contains(&elapsed), "{elapsed}");
 }

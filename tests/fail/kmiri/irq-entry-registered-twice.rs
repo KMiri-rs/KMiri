@@ -1,15 +1,13 @@
 // Registering even the same entry twice must abort, not silently replace it.
 // No IRQ is raised; this checks the registration contract itself.
 //@error-in-other-file: kern_miri_register_irq_entry: IRQ entry already registered
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/no-paging.toml
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
 
-const TIMER_VECTOR: u8 = 40;
-
-extern "Rust" fn entry(vector: u8) {
-    assert_eq!(vector, TIMER_VECTOR);
+fn entry(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::IPI);
 }
 
 fn main() {

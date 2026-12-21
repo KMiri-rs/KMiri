@@ -8,7 +8,6 @@ pub mod kmiri_user;
 mod math;
 #[cfg(all(feature = "native-lib", unix))]
 pub mod native_lib;
-pub mod semihosting;
 mod unix;
 mod windows;
 

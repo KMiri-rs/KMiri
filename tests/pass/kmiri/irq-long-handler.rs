@@ -7,12 +7,11 @@ mod irq;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const VECTOR: u8 = 40;
 const ROUNDS: usize = 20_000;
 static WORK: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn entry(vector: u8) {
-    assert_eq!(vector, VECTOR);
+fn entry(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::IPI);
     // Every round is at least one basic block.
     for _ in 0..ROUNDS {
         WORK.fetch_add(1, Ordering::Relaxed);
@@ -21,6 +20,7 @@ extern "Rust" fn entry(vector: u8) {
 
 fn main() {
     irq::register_entry(entry);
-    irq::raise(VECTOR);
+    irq::enable();
+    irq::raise();
     assert_eq!(WORK.load(Ordering::Relaxed), ROUNDS);
 }

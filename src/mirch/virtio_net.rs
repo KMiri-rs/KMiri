@@ -1,6 +1,6 @@
-//! A virtio network device (VIRTIO 1.3, section 5.1), behind either
-//! transport: `[[virtio_net]]` puts one on the virtio MMIO transport
-//! (`virtio_mmio.rs`), `[[virtio_net_pci]]` on virtio-pci (`virtio_pci.rs`).
+//! A virtio network device (VIRTIO 1.3, section 5.1) on the virtio MMIO
+//! transport (`virtio_mmio.rs`), at the physical address that a
+//! `[[virtio_net]]` entry of the KMiri config gives.
 //!
 //! rust-vmm has no network device to build on (only the queues, in
 //! `virtio-queue`, and the definitions of the packet header and the feature
@@ -152,9 +152,8 @@ pub enum VirtioNetPeer {
 pub struct VirtioNetConfigToml {
     /// The physical address of the register window, outside RAM.
     pub base_addr: u64,
-    /// The interrupt line of the transport (`virtio_mmio.rs`), if connected.
-    #[serde(default)]
-    pub irq: Option<u32>,
+    /// The number of its interrupt line (`irq.rs`).
+    pub irq: u32,
     /// The MAC address, as `52:54:00:12:34:56` (the default, QEMU's).
     #[serde(default = "default_mac")]
     pub mac: String,

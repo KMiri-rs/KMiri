@@ -7,27 +7,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-unsafe extern "Rust" {
-    fn kern_miri_port_read(port: u16, size: usize) -> u32;
-    fn kern_miri_port_write(port: u16, size: usize, value: u32);
-}
-
-pub fn inb(port: u16) -> u8 {
-    unsafe { kern_miri_port_read(port, 1) as u8 }
-}
-
-pub fn outb(port: u16, value: u8) {
-    unsafe { kern_miri_port_write(port, 1, value.into()) }
-}
-
-pub fn inl(port: u16) -> u32 {
-    unsafe { kern_miri_port_read(port, 4) }
-}
-
-pub fn outl(port: u16, value: u32) {
-    unsafe { kern_miri_port_write(port, 4, value) }
-}
-
 #[path = "physical_copy.rs"]
 mod physical_copy;
 
@@ -80,43 +59,6 @@ pub fn wr8(addr: usize, value: u8) {
     store(addr, 1, value.into())
 }
 
-/// A plain load of a byte of memory at physical address `addr` (on a machine
-/// without page tables); what it reads is not used.
-pub fn touch(addr: usize) {
-    let _byte = unsafe { std::ptr::with_exposed_provenance::<u8>(addr).read() };
-}
-
-/// The I/O APIC's register `reg`, through IOREGSEL and IOWIN.
-pub fn ioapic_read(reg: u32) -> u32 {
-    wr32(0xfec0_0000, reg);
-    rd32(0xfec0_0010)
-}
-
-pub fn ioapic_write(reg: u32, value: u32) {
-    wr32(0xfec0_0000, reg);
-    wr32(0xfec0_0010, value);
-}
-
-/// I/O APIC pin `pin`: edge-triggered, unmasked, `vector`, to CPU 0.
-pub fn ioapic_route(pin: u32, vector: u8) {
-    ioapic_write(0x11 + 2 * pin, 0);
-    ioapic_write(0x10 + 2 * pin, vector.into());
-}
-
 pub fn line(name: &str, value: u32) {
     eprintln!("{name}={value:x}");
-}
-
-/// The i8042: while its status (port 0x64) says "output buffer full", prints
-/// the status and the byte (port 0x60), at most `max` bytes; then the status.
-pub fn drain(name: &str, max: usize) {
-    for _ in 0..max {
-        let status = inb(0x64);
-        if status & 1 == 0 {
-            break;
-        }
-        line(&format!("{name}.status"), status.into());
-        line(name, inb(0x60).into());
-    }
-    line(&format!("{name}.end"), inb(0x64).into());
 }

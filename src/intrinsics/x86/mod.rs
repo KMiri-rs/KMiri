@@ -59,7 +59,7 @@ pub(super) trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
 
             // Used to implement the `_rdtsc` function. The time-stamp counter
-            // counts the ticks of the machine clock (`mirch/clock.rs`); the
+            // counts the nanoseconds of the machine clock (`mirch/clock.rs`); the
             // CPUID table gives its frequency (`mirch/cpuid.rs`).
             "rdtsc" => {
                 let [] = ecx.check_shim_sig_llvm_intrinsic(link_name, args)?;

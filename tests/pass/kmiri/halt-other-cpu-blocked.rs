@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! A halted CPU must not run while the only other CPU is blocked (here: sleeping).
 //! It wakes on the IPI that the other CPU sends once it runs again.
 
@@ -14,7 +14,7 @@ static CPU0_HALTING: AtomicBool = AtomicBool::new(false);
 static SENT: AtomicBool = AtomicBool::new(false);
 static HANDLED: AtomicBool = AtomicBool::new(false);
 
-extern "Rust" fn handler(_vector: u8) {
+fn handler(_kind: u32, _line: u32) {
     HANDLED.store(true, Ordering::Release);
 }
 
@@ -24,7 +24,7 @@ fn cpu1_entry(_: usize) {
     }
     std::thread::sleep(Duration::from_millis(10));
     SENT.store(true, Ordering::Release);
-    irq::send_ipi(0, 40);
+    irq::send_ipi(0);
 }
 
 fn main() {

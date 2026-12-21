@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/acpi.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-net.toml -Zmiri-permissive-provenance
 
 //! A register of a device read with a plain load through a reference to the
 //! device's registers (see device-window-reference): a compiler may drop or
@@ -10,14 +10,14 @@ mod utils;
 
 use utils::*;
 
-/// The registers of the I/O APIC.
+/// The first register of a virtio-mmio device.
 #[repr(C)]
 struct Registers {
-    select: u32,
+    magic: u32,
 }
 
 fn main() {
     unsafe { prepare_paging() };
-    let registers: &'static Registers = unsafe { &*at(LINEAR + 0xfec0_0000).cast() };
-    let _select = registers.select; //~ ERROR: a non-volatile read of 4 bytes
+    let registers: &'static Registers = unsafe { &*at(LINEAR + 0x1000_8000).cast() };
+    let _magic = registers.magic; //~ ERROR: a non-volatile read of 4 bytes
 }

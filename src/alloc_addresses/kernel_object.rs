@@ -110,70 +110,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         Some(alloc_id)
     }
 
-    /// `kern_miri_acpi_rsdp`: the address of the RSDP of the machine's ACPI
-    /// tables (`mirch/acpi.rs`), or 0 without `[acpi]`. The first call puts
-    /// the tables in firmware-reserved memory, as one exposed allocation that
-    /// the kernel reads through any address mapping to it.
-    fn acpi_rsdp(&mut self) -> InterpResult<'tcx, u64> {
-        let this = self.eval_context_mut();
-        if let Some(base) = this.machine.acpi_base.get() {
-            return interp_ok(base);
-        }
-        let Some(toml) = this.machine.kmiri_toml.as_ref() else {
-            return interp_ok(0);
-        };
-        let (Some(acpi), Some(ioapic)) = (toml.acpi().cloned(), toml.ioapic().cloned()) else {
-            return interp_ok(0);
-        };
-        let size = mirch::ACPI_BLOCK_SIZE as u64;
-        let reserved = |base: u64| {
-            mirch::memory_map().iter().any(|entry| {
-                entry.kind == mirch::MemoryMapKind::Reserved
-                    && entry.base <= base
-                    && base + size <= entry.base + entry.len
-            })
-        };
-        let base = acpi.base_addr.or_else(|| {
-            mirch::memory_map()
-                .iter()
-                .find(|entry| entry.kind == mirch::MemoryMapKind::Reserved && entry.len >= size)
-                .map(|entry| entry.base)
-        });
-        let Some(base) = base.filter(|&base| reserved(base)) else {
-            throw_unsup_format!(
-                "the ACPI tables need a page of reserved memory in the memory map, at `[acpi] base_addr` if given"
-            );
-        };
-        let tables = mirch::acpi_tables(
-            base,
-            this.machine.threads.num_cpus(),
-            &acpi,
-            &ioapic,
-            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.pci()),
-            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.hpet()),
-            this.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.pit().is_some()),
-            this.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.i8042().is_some()),
-            this.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.rtc().is_some()),
-        );
-        // SAFETY: the page lies in a region of the memory map, which lies in
-        // the simulated physical memory.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                tables.as_ptr(),
-                mirch::paddr_to_mem(base as usize),
-                tables.len(),
-            );
-        }
-        let allocation = mirch::create_allocation_at(
-            base as usize,
-            Layout::from_size_align(tables.len(), mirch::page_size()).unwrap(),
-            this.machine.get_default_alloc_params(),
-        );
-        this.insert_kernel_allocation(base as usize, base as usize, allocation, None);
-        this.machine.acpi_base.set(Some(base));
-        interp_ok(base)
-    }
-
     /// `kern_miri_initrd`: the physical address and length of the `[initrd]`,
     /// or `(0, 0)` without one. The first call puts the file in
     /// firmware-reserved memory, as a boot loader does before the kernel
@@ -220,8 +156,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
     /// Puts `contents` in firmware-reserved memory of the memory map, at
     /// `base_addr` if given, else at the end of the first reserved region it
-    /// fits in, page-aligned and clear of the ACPI tables and the earlier boot
-    /// blobs; returns where. The pages are one exposed allocation that the
+    /// fits in, page-aligned and clear of the earlier boot blobs; returns where. The pages are one exposed allocation that the
     /// kernel reads through any address mapping to it.
     fn boot_blob(
         &mut self,
@@ -233,23 +168,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let len = contents.len() as u64;
         let page = mirch::page_size() as u64;
         let size = len.next_multiple_of(page).max(page);
-        // The ACPI tables take the start of the first reserved region, unless
-        // `[acpi] base_addr` puts them elsewhere.
-        let acpi = this.machine.kmiri_toml.as_ref().and_then(|toml| toml.acpi()).map(|acpi| {
-            acpi.base_addr.unwrap_or_else(|| {
-                mirch::memory_map()
-                    .iter()
-                    .find(|entry| {
-                        entry.kind == mirch::MemoryMapKind::Reserved
-                            && entry.len >= mirch::ACPI_BLOCK_SIZE as u64
-                    })
-                    .map_or(u64::MAX, |entry| entry.base)
-            })
-        });
-        let mut taken: Vec<(u64, u64)> = this.machine.boot_blobs.borrow().clone();
-        if let Some(acpi) = acpi {
-            taken.push((acpi, mirch::ACPI_BLOCK_SIZE as u64));
-        }
+        let taken: Vec<(u64, u64)> = this.machine.boot_blobs.borrow().clone();
         let clear = |base: u64| {
             taken.iter().all(|&(start, len)| base + size <= start || start.saturating_add(len) <= base)
         };
@@ -280,7 +199,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         };
         let Some(base) = base.filter(|&base| fits(base)) else {
             throw_unsup_format!(
-                "the {what} ({len} bytes) needs page-aligned reserved memory of the memory map, clear of the ACPI tables and the other boot data, at its `base_addr` if given"
+                "the {what} ({len} bytes) needs page-aligned reserved memory of the memory map, clear of the other boot data, at its `base_addr` if given"
             );
         };
         // SAFETY: the range lies in a region of the memory map, which lies in

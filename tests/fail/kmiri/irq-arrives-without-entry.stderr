@@ -1,16 +1,13 @@
-error: unsupported operation: interrupt vector 48 arrived on CPU 0 with interrupts on, but the kernel registered no interrupt entry (`kern_miri_register_irq_entry`)
-  --> tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
+error: abnormal termination: an interrupt (ipi) arrived on CPU 0 with interrupts on, but the kernel registered no interrupt entry (`kern_miri_register_irq_entry`)
+  --> tests/fail/kmiri/../../../dev/test_utils/irq.rs:LL:CC
    |
-LL |     unsafe { at(LINEAR + DEVICE + $HEX).cast::<u32>().write_volatile(0) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |     unsafe { kern_miri_irq_enable() };
+   |                                      ^ abnormal termination occurred here
    |
-   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
    = note: stack backtrace:
-           0: utils::notify
-               at tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
-           1: utils::request
-               at tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
-           2: main
+           0: irq::enable
+               at tests/fail/kmiri/../../../dev/test_utils/irq.rs:LL:CC
+           1: main
                at tests/fail/kmiri/irq-arrives-without-entry.rs:LL:CC
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace

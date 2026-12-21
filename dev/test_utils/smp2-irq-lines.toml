@@ -1,0 +1,19 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[[virtio_keyboard]]
+base_addr = 0x10002000
+irq = 3
+
+[[virtio_keyboard]]
+base_addr = 0x10001000
+irq = 7
+
+[[virtio_mmio_empty]]
+base_addr = 0x10003000
+irq = 5
+
+[smp]
+num_cpus = 2
+switch_rate = 0.0
+seed = 0

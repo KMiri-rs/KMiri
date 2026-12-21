@@ -753,31 +753,20 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             if let Some(run) = &step.run {
                 let nanos = eval_step(run, &st.values)?;
-                if this.machine.irq_config.enabled() {
-                    let left = match st.run {
-                        Some((j, left)) if j == i => left,
-                        _ => this.machine.clock.ticks_from_nanos(nanos),
-                    };
-                    if left > 0 {
-                        // The caller halts the CPU until the run is over or an
-                        // interrupt comes; then the kernel resumes this step.
-                        st.run = Some((i, left));
-                        return interp_ok((UserEvent::Ran, i));
-                    }
-                    st.run = None;
-                    eprintln!("[kmiri user] {who}step {i}: ran for {nanos} ns");
-                    st.next = go_on(steps, i, who, None)?;
-                    continue;
+                let left = match st.run {
+                    Some((j, left)) if j == i => left,
+                    _ => nanos,
+                };
+                if left > 0 {
+                    // The caller halts the CPU until the run is over or an
+                    // interrupt comes; then the kernel resumes this step.
+                    st.run = Some((i, left));
+                    return interp_ok((UserEvent::Ran, i));
                 }
-                let now = this.machine.time_now();
-                let blocks = this.machine.basic_block_count;
-                let ticks = this.machine.clock.ticks_from_nanos(nanos);
-                this.machine.clock.set(now.saturating_add(ticks), blocks);
-                // A device whose time has come acts before the next basic block.
-                this.machine.next_device_event = 0;
+                st.run = None;
                 eprintln!("[kmiri user] {who}step {i}: ran for {nanos} ns");
                 st.next = go_on(steps, i, who, None)?;
-                return interp_ok((UserEvent::Ran, i));
+                continue;
             }
             if let Some(nr) = step.nr {
                 if step.args.len() > 6 || step.write.is_some() || step.check.is_some() || step.load.is_some() {

@@ -1,8 +1,7 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! A context switched away inside its handler on one CPU is switched back to
-//! on another CPU and returns from the interrupt there. On x86 the return
-//! restores the interrupt flag of the CPU it returns on; elsewhere the flag
-//! stays as the program left it, off (see `irq-return-interrupt-flag.rs`).
+//! on another CPU and returns from the interrupt there: interrupts are then on
+//! on that CPU.
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -19,7 +18,6 @@ unsafe extern "Rust" {
         stack_size: usize,
     ) -> usize;
     fn kern_miri_context_switch(thread: usize);
-    fn kern_miri_irq_is_enabled() -> bool;
 }
 
 static A: AtomicUsize = AtomicUsize::new(0);
@@ -27,22 +25,21 @@ static OTHER: AtomicUsize = AtomicUsize::new(0);
 static A_SWITCHED_AWAY: AtomicBool = AtomicBool::new(false);
 static DONE: AtomicBool = AtomicBool::new(false);
 
-extern "Rust" fn handler(_vector: u8) {
+fn handler(_kind: u32, _line: u32) {
     assert_eq!(smp::current(), 0);
     unsafe { kern_miri_context_switch(OTHER.load(Ordering::SeqCst)) };
     // Switched back to by CPU 1, still inside the handler.
     assert_eq!(smp::current(), 1);
-    assert!(!unsafe { kern_miri_irq_is_enabled() });
+    assert!(!irq::is_enabled());
 }
 
 fn a(_: usize) {
     irq::enable();
-    irq::raise(40);
+    irq::raise();
     std::hint::black_box(());
     // Returned from the interrupt on CPU 1.
     assert_eq!(smp::current(), 1);
-    let x86 = cfg!(any(target_arch = "x86", target_arch = "x86_64"));
-    assert_eq!(unsafe { kern_miri_irq_is_enabled() }, x86);
+    assert!(irq::is_enabled());
     DONE.store(true, Ordering::SeqCst);
 }
 

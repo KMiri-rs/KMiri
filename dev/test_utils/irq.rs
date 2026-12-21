@@ -2,15 +2,25 @@
 
 #![allow(dead_code)]
 
+/// What the interrupt entry is called for, its first argument (`kind`). The
+/// second is the number of the line for `LINE`, and 0 otherwise.
+pub const TIMER: u32 = 0;
+pub const IPI: u32 = 1;
+pub const LINE: u32 = 2;
+
 unsafe extern "Rust" {
     fn kern_miri_irq_is_enabled() -> bool;
     fn kern_miri_irq_disable();
     fn kern_miri_irq_enable();
-    fn kern_miri_register_irq_entry(entry: extern "Rust" fn(u8));
-    fn kern_miri_test_raise_irq(vector: u8);
+    fn kern_miri_register_irq_entry(entry: fn(u32, u32));
     fn kern_miri_wait_for_interrupt(enable_irq: bool);
-    fn kern_miri_irq_source_set_enabled(vector: u8, enabled: bool);
-    fn kern_miri_irq_source_is_pending(vector: u8) -> bool;
+    fn kern_miri_current_cpu() -> usize;
+    fn kern_miri_ipi_send(cpu: usize);
+    fn kern_miri_time_now() -> u64;
+    fn kern_miri_timer_set(deadline: u64);
+    fn kern_miri_irq_line_set_target(line: u32, cpu: usize);
+    fn kern_miri_irq_line_set_masked(line: u32, masked: bool);
+    fn kern_miri_irq_line_ack(line: u32);
 }
 
 pub struct IrqGuard {
@@ -19,8 +29,8 @@ pub struct IrqGuard {
 
 impl IrqGuard {
     pub fn new() -> Self {
-        let was_enabled = unsafe { kern_miri_irq_is_enabled() };
-        unsafe { kern_miri_irq_disable() };
+        let was_enabled = is_enabled();
+        disable();
         Self { was_enabled }
     }
 }
@@ -28,79 +38,19 @@ impl IrqGuard {
 impl Drop for IrqGuard {
     fn drop(&mut self) {
         if self.was_enabled {
-            unsafe { kern_miri_irq_enable() };
+            enable();
         }
     }
 }
 
-pub fn raise(vector: u8) {
-    unsafe { kern_miri_test_raise_irq(vector) };
-}
-
-pub fn register_entry(entry: extern "Rust" fn(u8)) {
+/// Registers the entry. Every CPU starts with interrupts off: a test that
+/// takes them turns them on (`enable`, `start_timer`, `halt`).
+pub fn register_entry(entry: fn(u32, u32)) {
     unsafe { kern_miri_register_irq_entry(entry) };
 }
 
-/// The local APIC of `[lapic]` at its default address, for tests that run
-/// without paging, where its registers are at their physical address.
-const LAPIC: usize = 0xfee0_0000;
-
-fn lapic_read(reg: usize) -> u32 {
-    unsafe { std::ptr::with_exposed_provenance::<u32>(LAPIC + reg).read_volatile() }
-}
-
-fn lapic_write(reg: usize, value: u32) {
-    unsafe { std::ptr::with_exposed_provenance_mut::<u32>(LAPIC + reg).write_volatile(value) }
-}
-
-/// Makes the timer of this CPU's local APIC the CPU's tick with `vector`, as
-/// a kernel does, and returns once the CPU has taken its first interrupt,
-/// which the registered entry receives like any other. From then on each
-/// count of the injection counters of `[irq]` that fires makes the timer
-/// expire early: time moves on to its expiry and the local APIC sends
-/// `vector`. By itself the timer expires only every second (10^9 counts, more
-/// basic blocks than a test runs). Interrupts must be on.
-pub fn start_timer(vector: u8) {
-    const LVT_TIMER: usize = 0x320;
-    const INITIAL_COUNT: usize = 0x380;
-    const CURRENT_COUNT: usize = 0x390;
-    const DIVIDE: usize = 0x3e0;
-    const IRR: usize = 0x200;
-    const DIVIDE_BY_1: u32 = 0xb;
-    const PERIODIC: u32 = 1 << 17;
-    const SVR: usize = 0xf0;
-    const SVR_ENABLE: u32 = 1 << 8;
-    let requested =
-        || lapic_read(IRR + 0x10 * (vector as usize / 32)) & 1 << (vector % 32) != 0;
-    // The local APIC of a CPU other than the first starts disabled in
-    // software, which masks its timer; a kernel enables it.
-    lapic_write(SVR, lapic_read(SVR) | SVR_ENABLE);
-    lapic_write(DIVIDE, DIVIDE_BY_1);
-    // A first, short count that expires by itself: until the CPU has taken an
-    // interrupt of its timer the counters leave the timer alone.
-    lapic_write(LVT_TIMER, vector.into());
-    lapic_write(INITIAL_COUNT, 100);
-    while lapic_read(CURRENT_COUNT) != 0 || requested() {
-        std::hint::spin_loop();
-    }
-    // The long count before the periodic mode: periodic with the short count,
-    // the timer would expire every 101 counts until the next write.
-    lapic_write(INITIAL_COUNT, 1_000_000_000);
-    lapic_write(LVT_TIMER, u32::from(vector) | PERIODIC);
-}
-
-/// Sends `vector` to CPU `cpu` through the local APIC of `[lapic]`, as a
-/// kernel does: the destination's APIC ID to the high half of the interrupt
-/// command register, then the vector (fixed delivery) to its low half, which
-/// sends it. For tests that run without paging, where the registers are at
-/// their physical address.
-pub fn send_ipi(cpu: usize, vector: u8) {
-    const ICR_LOW: usize = 0xfee0_0300;
-    const ICR_HIGH: usize = 0xfee0_0310;
-    unsafe {
-        std::ptr::with_exposed_provenance_mut::<u32>(ICR_HIGH).write_volatile((cpu as u32) << 24);
-        std::ptr::with_exposed_provenance_mut::<u32>(ICR_LOW).write_volatile(vector.into());
-    }
+pub fn is_enabled() -> bool {
+    unsafe { kern_miri_irq_is_enabled() }
 }
 
 pub fn enable() {
@@ -111,14 +61,70 @@ pub fn disable() {
     unsafe { kern_miri_irq_disable() };
 }
 
+/// Sends CPU `cpu` an IPI.
+pub fn send_ipi(cpu: usize) {
+    unsafe { kern_miri_ipi_send(cpu) };
+}
+
+/// Interrupts this CPU: an IPI to itself, which with interrupts on arrives
+/// before the next statement.
+pub fn raise() {
+    unsafe { kern_miri_ipi_send(kern_miri_current_cpu()) };
+}
+
+/// The time since the machine started, in nanoseconds.
+pub fn now() -> u64 {
+    unsafe { kern_miri_time_now() }
+}
+
+/// The timer of this CPU expires at `deadline`.
+pub fn set_timer(deadline: u64) {
+    unsafe { kern_miri_timer_set(deadline) };
+}
+
+pub fn stop_timer() {
+    set_timer(u64::MAX);
+}
+
+/// The time between two ticks, more basic blocks than a test runs: only the
+/// injection counters of `[irq]`, or halting, get to one.
+pub const TICK: u64 = 1_000_000_000;
+
+/// Sets the timer a tick ahead. The timer is a level, so the handler of a tick
+/// calls this too, or the interrupt comes back as soon as interrupts are on.
+pub fn next_tick() {
+    set_timer(now() + TICK);
+}
+
+/// Starts the ticks of this CPU and turns its interrupts on. Each time an
+/// injection counter of `[irq]` fires, time moves on to the next tick.
+pub fn start_timer() {
+    next_tick();
+    enable();
+}
+
+/// Stops this CPU until an interrupt is pending, leaving the flag as it is.
+pub fn wait() {
+    unsafe { kern_miri_wait_for_interrupt(false) }
+}
+
+/// Turns interrupts on and stops this CPU until one comes, in one step.
 pub fn halt() {
     unsafe { kern_miri_wait_for_interrupt(true) }
 }
 
-pub fn set_source_enabled(vector: u8, enabled: bool) {
-    unsafe { kern_miri_irq_source_set_enabled(vector, enabled) }
+pub fn set_line_target(line: u32, cpu: usize) {
+    unsafe { kern_miri_irq_line_set_target(line, cpu) };
 }
 
-pub fn source_is_pending(vector: u8) -> bool {
-    unsafe { kern_miri_irq_source_is_pending(vector) }
+pub fn mask_line(line: u32) {
+    unsafe { kern_miri_irq_line_set_masked(line, true) };
+}
+
+pub fn unmask_line(line: u32) {
+    unsafe { kern_miri_irq_line_set_masked(line, false) };
+}
+
+pub fn ack_line(line: u32) {
+    unsafe { kern_miri_irq_line_ack(line) };
 }

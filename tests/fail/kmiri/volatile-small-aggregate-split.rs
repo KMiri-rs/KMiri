@@ -1,17 +1,17 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/pci.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-net.toml -Zmiri-permissive-provenance
 
 //! A volatile load of `[u8; 6]` from a device is 4 bytes and then 2 on x86-64.
-//! At offset 2 of virtio-pci's device region the 4 bytes are not aligned,
-//! which virtio-pci reports: the first access is 4 bytes, not 1 or 6.
+//! The registers of a virtio-mmio device take whole 4-byte accesses only: the
+//! first access is one, and the second is reported.
 
-#[path = "../../../dev/test_utils/pci_util.rs"]
+#[path = "../../../dev/test_utils/physical_copy.rs"]
 mod utils;
 
 use utils::*;
 
 fn main() {
     unsafe {
-        let bar = init_device(SLOT_BLK as usize);
-        at(LINEAR + bar + DEVICE_CFG + 2).cast::<[u8; 6]>().read_volatile(); //~ ERROR: unaligned offset
+        prepare_paging();
+        at(LINEAR + 0x1000_8000).cast::<[u8; 6]>().read_volatile(); //~ ERROR: invalid virtio mmio read
     }
 }

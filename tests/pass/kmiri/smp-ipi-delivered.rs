@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! An IPI sent from CPU 0 to CPU 1 is delivered to the registered IRQ entry on CPU 1.
 
 #[path = "../../../dev/test_utils/irq.rs"]
@@ -9,14 +9,13 @@ mod smp;
 use std::hint::spin_loop;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-const VECTOR: u8 = 40;
 static CPU1_READY: AtomicBool = AtomicBool::new(false);
 static HANDLED: AtomicBool = AtomicBool::new(false);
 static HANDLED_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
 static STOP: AtomicBool = AtomicBool::new(false);
 
-extern "Rust" fn handler(vector: u8) {
-    assert_eq!(vector, VECTOR);
+fn handler(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::IPI);
     HANDLED_CPU.store(smp::current(), Ordering::Relaxed);
     HANDLED.store(true, Ordering::Release);
 }
@@ -35,7 +34,7 @@ fn main() {
     while !CPU1_READY.load(Ordering::Acquire) {
         spin_loop();
     }
-    irq::send_ipi(1, VECTOR);
+    irq::send_ipi(1);
     while !HANDLED.load(Ordering::Acquire) {
         spin_loop();
     }
