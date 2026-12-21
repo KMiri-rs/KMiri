@@ -432,9 +432,9 @@ endef
 define RUN_ASTERINAS_USER_TEST
 log=$$(mktemp); t=$(PROJ)/tests/asterinas-user; \
 gcc -static -nostdlib -O1 -fno-stack-protector -o $$t/init $$t/init.c && python3 $$t/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
-(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+rc=0; (cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || rc=$$?; \
 cat "$$log"; \
-if grep -qF "[kmiri user] step 22: syscall 231(0x0)" "$$log" && grep -qF "The init process terminates with code 0" "$$log" && grep -qF "(exit status: 2)" "$$log" && ! grep -qF "Undefined Behavior" "$$log" && \
+if grep -qF "[kmiri user] step 22: syscall 231(0x0)" "$$log" && grep -qF "The init process terminates with code 0" "$$log" && [ "$$rc" = 2 ] && ! grep -qF "Undefined Behavior" "$$log" && \
 	awk '/\[kmiri user\] step 5: returned/ { r = 1; next } r && /action=delivered source=timer / { d = 1 } /\[kmiri user\] step 6: ran for/ { s = 1; exit } END { exit !(d && s) }' "$$log"; then \
 	echo "Observed the init script running to exit_group(0), with a timer interrupt in user mode."; rm -f "$$log"; \
 else \
@@ -450,11 +450,11 @@ endef
 define RUN_ASTERINAS_USER_FORK_TEST
 log=$$(mktemp); t=$(PROJ)/tests/asterinas-user-fork; \
 gcc -static -nostdlib -O1 -fno-stack-protector -o $$t/init $$t/init.c && python3 $(PROJ)/tests/asterinas-user/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
-(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+rc=0; (cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || rc=$$?; \
 cat "$$log"; \
 if grep -qF "[kmiri user] worker[1] starts: the child of step 4" "$$log" && grep -q "^\[kmiri user\] worker\[1\] step 1: page fault at 0x[0-9a-f]* (write, present)" "$$log" && \
 	grep -qF "[kmiri user] worker[1] step 4: syscall 231(0x3)" "$$log" && grep -qF "[kmiri user] step 8: returned 2" "$$log" && grep -qF "[kmiri user] step 10: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "(exit status: 2)" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && [ "$$rc" = 2 ] && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the init process forking, and parent and child running their steps to the end."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "asterinas-user-fork failed to run the steps of the parent and of the forked child to the end"; exit 1; \
@@ -471,12 +471,12 @@ log=$$(mktemp); t=$(PROJ)/tests/asterinas-user-exec; f="-static -nostdlib -O1 -f
 gcc $$f -o $$t/init $$t/init.c && gcc $$f -Wl,-Ttext=0x801000 -o $$t/worker $$t/worker.c && \
 	[ "$$(readelf -h $$t/worker | awk '/Entry point/ { print $$4 }')" = 0x801000 ] && \
 	python3 $(PROJ)/tests/asterinas-user/mkcpio.py $$t/initrd.cpio init=$$t/init worker=$$t/worker || exit 1; \
-(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+rc=0; (cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || rc=$$?; \
 cat "$$log"; \
 if grep -qF "[kmiri user] execer[1] step 0: syscall 59(" "$$log" && \
 	awk '/\[kmiri user\] execer\[1\] step 0: syscall 59\(/ { e = 1; next } e && /\[kmiri user\] program 1 starts/ { s = 1 } s && /\[kmiri user\] program 1 step 4: syscall 231\(0x7\)/ { x = 1 } END { exit !(s && x) }' "$$log" && \
 	grep -qF "[kmiri user] program 0 step 4: returned 2" "$$log" && grep -qF "[kmiri user] program 0 step 6: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "(exit status: 2)" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && [ "$$rc" = 2 ] && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the forked child replacing itself with /worker, whose steps ran to its exit."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "asterinas-user-exec failed to run the steps of the program that the child replaced itself with"; exit 1; \
@@ -492,11 +492,11 @@ endef
 define RUN_ASTERINAS_USER_THREAD_TEST
 t=$(PROJ)/tests/asterinas-user-thread; log=$$t/kmiri.log; f="-static -nostdlib -O1 -fno-stack-protector -fno-pie -no-pie"; \
 gcc $$f -o $$t/init $$t/init.c && python3 $(PROJ)/tests/asterinas-user/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
-(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+rc=0; (cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || rc=$$?; \
 cat "$$log"; \
 if grep -qF "[kmiri user] t[1] starts: the child of step 6" "$$log" && grep -qF "[kmiri user] t[1] step 2: syscall 60(0x0)" "$$log" && \
 	grep -qF "[kmiri user] step 10: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "(exit status: 2)" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && [ "$$rc" = 2 ] && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the thread running its steps to its exit, and the init process joining it."; \
 else \
 	echo "asterinas-user-thread failed to run the steps of the thread and of its parent to the end"; exit 1; \
@@ -513,13 +513,13 @@ endef
 define RUN_ASTERINAS_USER_SIGNAL_TEST
 t=$(PROJ)/tests/asterinas-user-signal; log=$$t/kmiri.log; f="-static -nostdlib -O1 -fno-stack-protector -fno-pie -no-pie"; \
 gcc $$f -o $$t/init $$t/init.c && python3 $(PROJ)/tests/asterinas-user/mkcpio.py $$t/initrd.cpio init=$$t/init || exit 1; \
-(cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || true; \
+rc=0; (cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$$t/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri --run) >"$$log" 2>&1 || rc=$$?; \
 cat "$$log"; \
 if grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr1\[[0-9]*\] returns to it" "$$log" && \
 	grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr2\[[0-9]*\] returns to it" "$$log" && \
 	grep -qF "[kmiri user] step 18: the kernel restarts the system call" "$$log" && \
 	grep -q "^\[kmiri user\] waiter\[[0-9]*\] step 1: syscall 231(0x5)" "$$log" && grep -qF "[kmiri user] step 29: syscall 231(0x0)" "$$log" && \
-	grep -qF "The init process terminates with code 0" "$$log" && grep -qF "(exit status: 2)" "$$log" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	grep -qF "The init process terminates with code 0" "$$log" && [ "$$rc" = 2 ] && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the kernel calling both signal handlers, their return through rt_sigreturn, and the restarted read."; \
 else \
 	echo "asterinas-user-signal failed to run the steps of the program and of its signal handlers to the end"; exit 1; \
