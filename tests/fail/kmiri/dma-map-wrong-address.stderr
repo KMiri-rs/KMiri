@@ -1,0 +1,10 @@
+error: abnormal termination: `kern_miri_dma_map`: the device address $HEX is not the physical address of the memory, $HEX: this machine has no address translation for devices (`dma_translation`)
+  --> tests/fail/kmiri/dma-map-wrong-address.rs:LL:CC
+   |
+LL |         kern_miri_dma_map(DST + $HEX, phys(DST), $HEX, BOTH);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

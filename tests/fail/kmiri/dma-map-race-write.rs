@@ -14,7 +14,7 @@ fn main() {
     unsafe {
         init_mapped_device();
         let buf = (&raw mut BUF).cast::<u8>();
-        kern_miri_dma_map(buf, 512, TO_DEVICE);
+        kern_miri_dma_map(buf.addr() - KERNEL, buf, 512, TO_DEVICE);
         assert_eq!(request(T_OUT, 1, buf.addr() - KERNEL), 0);
         buf.write(1); //~ ERROR: Data race detected
     }

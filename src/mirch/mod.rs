@@ -31,7 +31,7 @@ pub use self::config::*;
 pub use self::config_toml::*;
 pub use self::console_output::console_shows;
 pub use self::cpuid::{TARGET_FEATURES, cpuid};
-pub use self::dma::{DmaMappings, dma_map, dma_unmap, handed_over, volatile_handed_over};
+pub use self::dma::{DmaAccess, DmaMappings, dma_map, dma_unmap, handed_over, volatile_handed_over};
 pub use self::irq::*;
 pub use self::irq_points::*;
 pub use self::page_table::*;

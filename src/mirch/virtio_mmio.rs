@@ -60,12 +60,14 @@ impl VirtioMmio {
         irq: u32,
         delay: u64,
         device: Box<dyn VirtioDevice>,
+        translation: bool,
     ) -> Self {
         let core = VirtioCore::new(
             format!("virtio-mmio at {base_addr:#x}"),
             delay,
             device,
             QUEUE_NUM_MAX,
+            translation,
         );
         VirtioMmio { base_addr, irq, core }
     }

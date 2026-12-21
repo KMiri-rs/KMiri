@@ -80,6 +80,10 @@ pub struct KMiriConfigToml {
     /// A TLB for every CPU (`tlb.rs`).
     #[serde(default)]
     tlb: Option<super::TlbConfigToml>,
+    /// Whether the accesses of the devices to memory go through address
+    /// translation, an IOMMU (`dma.rs`).
+    #[serde(default)]
+    dma_translation: bool,
     /// Virtio block devices on the MMIO transport (`virtio_blk.rs`).
     #[serde(default)]
     virtio_blk: Vec<VirtioBlkConfigToml>,
@@ -1011,6 +1015,10 @@ impl KMiriConfigToml {
         let keyboard = self.virtio_keyboard.iter().map(|d| (d.base_addr, d.irq, "virtio_keyboard"));
         let empty = self.virtio_mmio_empty.iter().map(|d| (d.base_addr, d.irq, "virtio_mmio_empty"));
         blk.chain(rng).chain(console).chain(net).chain(gpu).chain(keyboard).chain(empty).collect()
+    }
+
+    pub fn dma_translation(&self) -> bool {
+        self.dma_translation
     }
 
     pub fn virtio_blk(&self) -> &[VirtioBlkConfigToml] {

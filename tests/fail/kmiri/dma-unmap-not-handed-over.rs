@@ -10,7 +10,7 @@ use utils::*;
 fn main() {
     unsafe {
         init_mapped_device();
-        kern_miri_dma_unmap(phys(RINGS), 0x1000);
-        kern_miri_dma_unmap(phys(RINGS), 0x1000); //~ ERROR: are not handed to devices
+        kern_miri_dma_unmap(RINGS, 0x1000);
+        kern_miri_dma_unmap(RINGS, 0x1000); //~ ERROR: are not handed to devices
     }
 }

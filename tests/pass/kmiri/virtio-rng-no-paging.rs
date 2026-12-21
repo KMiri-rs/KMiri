@@ -8,7 +8,7 @@
 use std::ptr::{addr_of, addr_of_mut, with_exposed_provenance_mut};
 
 unsafe extern "Rust" {
-    fn kern_miri_dma_map(ptr: *const u8, len: usize, direction: usize);
+    fn kern_miri_dma_map(daddr: usize, ptr: *mut u8, len: usize, direction: usize);
 }
 
 const DEVICE: usize = 0x1000_8000;
@@ -63,10 +63,10 @@ fn main() {
         let used = addr_of_mut!(USED).expose_provenance();
         let buf = addr_of_mut!(BUF).expose_provenance();
         // Handed to the device: the rings it reads, and what it writes.
-        kern_miri_dma_map(addr_of!(DESC).cast(), size_of::<Descriptors>(), 0);
-        kern_miri_dma_map(addr_of!(AVAIL).cast(), size_of::<Avail>(), 0);
-        kern_miri_dma_map(addr_of!(USED).cast(), size_of::<Used>(), 1);
-        kern_miri_dma_map(addr_of!(BUF).cast(), 16, 1);
+        kern_miri_dma_map(desc, addr_of_mut!(DESC).cast(), size_of::<Descriptors>(), 0);
+        kern_miri_dma_map(avail, addr_of_mut!(AVAIL).cast(), size_of::<Avail>(), 0);
+        kern_miri_dma_map(used, addr_of_mut!(USED).cast(), size_of::<Used>(), 1);
+        kern_miri_dma_map(buf, addr_of_mut!(BUF).cast(), 16, 1);
 
         // VIRTIO 1.3, 3.1.1, accepting only `VIRTIO_F_VERSION_1`.
         assert_eq!(reg_read(0x000), 0x7472_6976);

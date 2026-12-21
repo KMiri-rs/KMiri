@@ -51,6 +51,9 @@ use crate::*;
 pub const F_INDIRECT_DESC: u64 = 1 << 28;
 pub const F_EVENT_IDX: u64 = 1 << 29;
 pub const F_VERSION_1: u64 = 1 << 32;
+/// The device reaches memory as the platform has it for devices: through
+/// address translation (`dma.rs`).
+pub const F_ACCESS_PLATFORM: u64 = 1 << 33;
 pub const F_RING_RESET: u64 = 1 << 40;
 pub const STATUS_ACKNOWLEDGE: u8 = 1;
 pub const STATUS_DRIVER: u8 = 2;
@@ -267,9 +270,9 @@ pub struct Registers {
 }
 
 impl Registers {
-    fn new(device: &dyn VirtioDevice, queue_max: u32) -> Self {
+    fn new(device: &dyn VirtioDevice, features: u64, queue_max: u32) -> Self {
         let sizes = device.queue_sizes().iter().map(|&size| (size, queue_max)).collect();
-        let initial = (device.features(), sizes, device.config_space());
+        let initial = (features, sizes, device.config_space());
         Registers { config: Self::fresh(&initial), device_id: device.device_id(), notified: Vec::new(), initial }
     }
 
@@ -341,22 +344,29 @@ pub struct VirtioCore {
     delay: u64,
     pub registers: Registers,
     device: Box<dyn VirtioDevice>,
+    /// The features that the machine adds to those of the device, which the
+    /// driver has to accept: `F_ACCESS_PLATFORM` with address translation.
+    required_features: u64,
     /// For each queue, when the device acts on it after a notification.
     due: Vec<Option<u64>>,
 }
 
 impl VirtioCore {
     /// `queue_max`: the largest size the driver may give a queue.
+    /// `translation`: the machine translates the device's accesses to memory.
     pub fn new(
         label: String,
         delay: u64,
         device: Box<dyn VirtioDevice>,
         queue_max: u32,
+        translation: bool,
     ) -> Self {
         rvmm_log::install();
-        let registers = Registers::new(&*device, queue_max);
+        let required_features = if translation { F_ACCESS_PLATFORM } else { 0 };
+        let registers =
+            Registers::new(&*device, device.features() | required_features, queue_max);
         let due = vec![None; registers.config.queues.len()];
-        VirtioCore { label, delay, registers, device, due }
+        VirtioCore { label, delay, registers, device, required_features, due }
     }
 
     pub fn status(&self) -> u8 {
@@ -398,7 +408,9 @@ impl VirtioCore {
     ///
     /// - The driver must accept only offered features, or `FEATURES_OK` stays
     ///   clear (section 3.1.1); `virtio-device` would only log unoffered
-    ///   features. A driver that does not accept `VIRTIO_F_VERSION_1` is
+    ///   features. With address translation it must accept
+    ///   `VIRTIO_F_ACCESS_PLATFORM`, as on QEMU (`virtio_validate_features`).
+    ///   A driver that does not accept `VIRTIO_F_VERSION_1` is
     ///   taken: the specification lets a device refuse it (section 6.2), but
     ///   QEMU's virtio-pci devices do not, modern-only ones included (QEMU
     ///   10.2 with DragonOS's block driver, which does not accept it). A
@@ -416,8 +428,10 @@ impl VirtioCore {
         let old = self.status();
         if value & STATUS_FEATURES_OK != 0 && old & STATUS_FEATURES_OK == 0 {
             let accepted = self.registers.config.driver_features;
-            let unmodelled = accepted & !self.device.modelled_features();
-            if accepted & !self.device.features() != 0 {
+            let required = self.required_features;
+            let unmodelled = accepted & !(self.device.modelled_features() | required);
+            if accepted & !(self.device.features() | required) != 0 || accepted & required != required
+            {
                 value &= !STATUS_FEATURES_OK;
             } else if unmodelled != 0 {
                 throw_unsup_format!(

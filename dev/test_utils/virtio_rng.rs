@@ -42,11 +42,17 @@ pub unsafe fn init_device() {
 
 /// `init_device`, with the driver accepting the features `accepted`.
 pub unsafe fn init_device_accepting(accepted: u64) {
+    unsafe { init_device_with(accepted, RINGS) }
+}
+
+/// `init_device_accepting`, with the rings handed to the device at device
+/// address `rings`.
+pub unsafe fn init_device_with(accepted: u64, rings: usize) {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
         zero_frames(RINGS, 1);
-        hand_over(RINGS, 0x1000);
+        kern_miri_dma_map(rings, phys(RINGS), 0x1000, 2);
 
         assert_eq!(reg_read(0x000), 0x7472_6976);
         assert_eq!(reg_read(0x004), 2);
@@ -61,18 +67,17 @@ pub unsafe fn init_device_accepting(accepted: u64) {
         assert_eq!(reg_read(0x070), 1 | 2 | 8, "FEATURES_OK");
         reg_write(0x030, 0);
         reg_write(0x038, QUEUE_SIZE as u32);
-        reg_write(0x080, DESC as u32);
-        reg_write(0x084, 0);
-        reg_write(0x090, AVAIL as u32);
-        reg_write(0x094, 0);
-        reg_write(0x0a0, USED as u32);
-        reg_write(0x0a4, 0);
+        for (register, ring) in [(0x080, DESC), (0x090, AVAIL), (0x0a0, USED)] {
+            let ring = rings + (ring - RINGS);
+            reg_write(register, ring as u32);
+            reg_write(register + 4, (ring >> 32) as u32);
+        }
         reg_write(0x044, 1);
         reg_write(0x070, 1 | 2 | 8 | 4);
     }
 }
 
-/// Makes the device-writable buffer of `len` bytes at physical address
+/// Makes the device-writable buffer of `len` bytes at device address
 /// `addr` available as descriptor `index`, and notifies queue 0.
 pub unsafe fn request(index: usize, addr: usize, len: u32) {
     unsafe {

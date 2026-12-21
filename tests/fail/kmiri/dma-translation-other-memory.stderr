@@ -1,0 +1,10 @@
+error: abnormal termination: `kern_miri_dma_map`: some of the 16 bytes at device address $HEX are other memory that is still handed to devices
+  --> tests/fail/kmiri/dma-translation-other-memory.rs:LL:CC
+   |
+LL |         kern_miri_dma_map(0x20_0000_0008, bufs.add(16), 16, 1);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

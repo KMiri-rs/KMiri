@@ -63,6 +63,9 @@ pub enum TerminationInfo {
         retag_explain: bool,
     },
     UnsupportedForeignItem(String),
+    /// A device accessed memory that the kernel did not hand to it, on a
+    /// machine that translates device addresses (`mirch/dma.rs`).
+    DeviceAccessBlocked(String),
 }
 
 pub struct RacingOp {
@@ -77,7 +80,7 @@ impl fmt::Display for TerminationInfo {
         match self {
             Exit { exit_code, .. } =>
                 write!(f, "the evaluated program completed with exit code {exit_code}"),
-            Abort(msg) => write!(f, "{msg}"),
+            Abort(msg) | DeviceAccessBlocked(msg) => write!(f, "{msg}"),
             Interrupted => write!(f, "interpretation was interrupted"),
             UnsupportedInIsolation(msg) => write!(f, "{msg}"),
             Int2PtrWithStrictProvenance =>
@@ -281,6 +284,7 @@ pub fn report_result<'tcx>(
         let title = match info {
             &Exit { exit_code, leak_check } => return Some((exit_code, leak_check)),
             Abort(_) => Some("abnormal termination"),
+            DeviceAccessBlocked(_) => Some("device access blocked by address translation"),
             Interrupted => None,
             UnsupportedInIsolation(_) | Int2PtrWithStrictProvenance | UnsupportedForeignItem(_) =>
                 Some("unsupported operation"),
@@ -476,9 +480,8 @@ pub fn report_result<'tcx>(
     // kmiri: an access that a device made (DMA) is reported at the code the
     // CPU was running; say which device made it.
     let mut extras = extras;
-    if let Some(note) = ecx.machine.device_acting_note() {
-        extras.insert(0, (ExtraKind::Note, None, note));
-    }
+    let notes = ecx.machine.device_acting_notes().into_iter();
+    extras.splice(0..0, notes.map(|note| (ExtraKind::Note, None, note)));
 
     let stacktrace = ecx.generate_stacktrace();
     let (stacktrace, pruned) = prune_stacktrace(stacktrace, &ecx.machine);

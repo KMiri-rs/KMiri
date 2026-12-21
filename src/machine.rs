@@ -824,11 +824,11 @@ pub struct MiriMachine<'tcx> {
     pub(crate) clock: mirch::Clock,
     /// The device of `devices` that is acting, by the base of its window, and
     /// whether it acts on its own (`true`) rather than on an MMIO access; kept
-    /// when it fails, for the error report (`device_acting_note`).
+    /// when it fails, for the error report (`device_acting_notes`).
     pub(crate) device_acting: Option<(u64, bool)>,
-    /// Whether a DMA access (`mirch/dma.rs`) is under way; kept when it
-    /// fails, for the error report (`device_acting_note`).
-    pub(crate) in_dma: bool,
+    /// The DMA access (`mirch/dma.rs`) under way, if any; kept when it fails,
+    /// for the error report (`device_acting_notes`).
+    pub(crate) dma: Option<mirch::DmaAccess>,
     /// What the kernel handed to devices (`kern_miri_dma_map`).
     pub(crate) dma_mappings: mirch::DmaMappings,
     /// Where the `[initrd]` lies, once the kernel asked for it.
@@ -952,10 +952,11 @@ impl<'tcx> MiriMachine<'tcx> {
     }
 
     /// For an error in a DMA access (`mirch/dma.rs`): which device made the
-    /// access, and what the code in the report is.
-    pub(crate) fn device_acting_note(&self) -> Option<String> {
-        let (base, on_its_own) = self.device_acting.filter(|_| self.in_dma)?;
-        Some(if on_its_own {
+    /// access, what the code in the report is, and whether the memory was
+    /// handed to devices at all.
+    pub(crate) fn device_acting_notes(&self) -> Vec<String> {
+        let Some(dma) = &self.dma else { return Vec::new() };
+        let device = self.device_acting.map(|(base, on_its_own)| if on_its_own {
             format!(
                 "this access was made by the device at {base:#x} (DMA), acting on its own when its time came; the code shown here is what the active CPU was running then"
             )
@@ -963,7 +964,8 @@ impl<'tcx> MiriMachine<'tcx> {
             format!(
                 "this access was made by the device at {base:#x} (DMA), acting on the MMIO access shown here"
             )
-        })
+        });
+        device.into_iter().chain(dma.not_handed_over_note()).collect()
     }
 
     /// Ends the innermost interrupt that `thread`, which has just taken a step
@@ -1153,8 +1155,10 @@ impl<'tcx> MiriMachine<'tcx> {
                 config.kmiri_toml.as_ref().map_or(1, |toml| toml.clock().nanos_per_basic_block()),
             ),
             device_acting: None,
-            in_dma: false,
-            dma_mappings: Default::default(),
+            dma: None,
+            dma_mappings: mirch::DmaMappings::new(
+                config.kmiri_toml.as_ref().is_some_and(|toml| toml.dma_translation()),
+            ),
             initrd_base: std::cell::Cell::new(None),
             cmdline_base: std::cell::Cell::new(None),
             boot_blobs: Default::default(),

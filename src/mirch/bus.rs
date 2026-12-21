@@ -121,29 +121,32 @@ pub fn advance_devices<'tcx>(this: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx
 
 /// The devices of the KMiri config, by the address of their registers.
 pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>>> {
+    let mmio = |base_addr, irq, delay, device| -> Box<dyn Device> {
+        Box::new(VirtioMmio::new(base_addr, irq, delay, device, toml.dma_translation()))
+    };
     let mut devices: Vec<Box<dyn Device>> = Vec::new();
     for blk in toml.virtio_blk() {
         let device = Box::new(VirtioBlk::new(blk));
-        devices.push(Box::new(VirtioMmio::new(blk.base_addr, blk.irq, blk.delay, device)));
+        devices.push(mmio(blk.base_addr, blk.irq, blk.delay, device));
     }
     for rng in toml.virtio_rng() {
-        devices.push(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, 0, Box::new(VirtioRng))));
+        devices.push(mmio(rng.base_addr, rng.irq, 0, Box::new(VirtioRng)));
     }
     for console in toml.virtio_console() {
         let device = Box::new(VirtioConsole::new(&console.input));
-        devices.push(Box::new(VirtioMmio::new(console.base_addr, console.irq, 0, device)));
+        devices.push(mmio(console.base_addr, console.irq, 0, device));
     }
     for net in toml.virtio_net() {
         let device = Box::new(VirtioNet::new(&net.mac, net.peer));
-        devices.push(Box::new(VirtioMmio::new(net.base_addr, net.irq, 0, device)));
+        devices.push(mmio(net.base_addr, net.irq, 0, device));
     }
     for gpu in toml.virtio_gpu() {
         let device = Box::new(VirtioGpu::new(gpu));
-        devices.push(Box::new(VirtioMmio::new(gpu.base_addr, gpu.irq, 0, device)));
+        devices.push(mmio(gpu.base_addr, gpu.irq, 0, device));
     }
     for keyboard in toml.virtio_keyboard() {
         let device = Box::new(VirtioKeyboard::new(&keyboard.input));
-        devices.push(Box::new(VirtioMmio::new(keyboard.base_addr, keyboard.irq, 0, device)));
+        devices.push(mmio(keyboard.base_addr, keyboard.irq, 0, device));
     }
     for transport in toml.virtio_mmio_empty() {
         devices.push(Box::new(VirtioMmioEmpty::new(transport)));

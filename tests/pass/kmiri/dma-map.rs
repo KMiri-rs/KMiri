@@ -22,28 +22,28 @@ fn main() {
 
         let buf = (&raw mut BUF).cast::<u8>();
         let paddr = buf.addr() - KERNEL;
-        kern_miri_dma_map(buf, 512, FROM_DEVICE);
+        kern_miri_dma_map(paddr, buf, 512, FROM_DEVICE);
         assert_eq!(request(T_IN, 1, paddr), 0);
-        kern_miri_dma_unmap(buf, 512);
+        kern_miri_dma_unmap(paddr, 512);
         for i in 0..512 {
             assert_eq!(buf.add(i).read(), disk_byte(512 + i));
             buf.add(i).write(i as u8 ^ 0x5a);
         }
 
-        kern_miri_dma_map(buf, 512, TO_DEVICE);
+        kern_miri_dma_map(paddr, buf, 512, TO_DEVICE);
         assert_eq!(request(T_OUT, 3, paddr), 0);
-        kern_miri_dma_unmap(buf, 512);
+        kern_miri_dma_unmap(paddr, 512);
 
         let data = DST;
         kern_miri_alloc_pages(data, 1);
-        kern_miri_dma_map(phys(data), 0x1000, BOTH);
-        kern_miri_dma_map(phys(data), 0x1000, BOTH);
-        kern_miri_dma_unmap(phys(data), 0x1000);
+        kern_miri_dma_map(data, phys(data), 0x1000, BOTH);
+        kern_miri_dma_map(data, phys(data), 0x1000, BOTH);
+        kern_miri_dma_unmap(data, 0x1000);
         assert_eq!(request(T_IN, 3, data), 0);
         for i in 0..512 {
             assert_eq!(phys::<u8>(data + i).read_volatile(), i as u8 ^ 0x5a);
         }
         assert_eq!(request(T_OUT, 2, data), 0);
-        kern_miri_dma_unmap(phys(data), 0x1000);
+        kern_miri_dma_unmap(data, 0x1000);
     }
 }

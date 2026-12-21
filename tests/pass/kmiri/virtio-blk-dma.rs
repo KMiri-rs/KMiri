@@ -45,9 +45,9 @@ fn main() {
         assert_eq!(request(T_OUT, 3, data), 0);
         let before = (&raw const BUF).cast::<u8>();
         let buf = (&raw mut BUF).addr() - KERNEL;
-        kern_miri_dma_map(before, 512, 1);
+        kern_miri_dma_map(buf, before.cast_mut(), 512, 1);
         assert_eq!(request(T_IN, 3, buf), 0);
-        kern_miri_dma_unmap(before, 512);
+        kern_miri_dma_unmap(buf, 512);
         for i in 0..512 {
             assert_eq!(before.add(i).read(), i as u8 ^ 0x5a);
         }
