@@ -1,0 +1,1 @@
+-global virtio-mmio.force-legacy=false -drive if=none,id=d0,driver=null-co,size=4096,read-zeroes=on,snapshot=on -device virtio-blk-device,drive=d0

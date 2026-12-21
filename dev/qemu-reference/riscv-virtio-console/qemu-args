@@ -1,0 +1,1 @@
+-global virtio-mmio.force-legacy=false -chardev stdio,id=c0,signal=off -device virtio-serial-device -device virtconsole,chardev=c0
