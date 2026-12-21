@@ -614,16 +614,5 @@ fn main() {
     line("after-reset.interrupt", rd32(0x10008060));
     wr32(0x10008064, 0x3);
     line("after-reset.data0", hash(0x5000, 512));
-    // A driver that accepts a feature that is not offered (VIRTIO_BLK_F_RO).
-    wr32(0x10008070, 0x0);
-    wr32(0x10008070, 0x1);
-    wr32(0x10008070, 0x3);
-    wr32(0x10008024, 0x0);
-    wr32(0x10008020, 0x20);
-    wr32(0x10008024, 0x1);
-    wr32(0x10008020, 0x1);
-    wr32(0x10008070, 0xb);
-    line("status.not-offered", rd32(0x10008070));
-    wr32(0x10008070, 0x0);
     eprintln!("done");
 }

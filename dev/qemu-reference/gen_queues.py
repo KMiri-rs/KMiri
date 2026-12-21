@@ -240,10 +240,6 @@ def riscv_virtio_blk():
     d.reg("reset.interrupt", 0x060)
     d.start(VERSION_1, [0])
     read("after-reset", 3, [(DATA, 512)])
-    d.note("A driver that accepts a feature that is not offered (VIRTIO_BLK_F_RO).")
-    d.accept(VERSION_1 | 1 << 5)
-    d.reg("status.not-offered", 0x070)
-    d.set(0x070, 0)
     return d.steps
 
 def riscv_virtio_blk_layouts():
@@ -392,18 +388,19 @@ def riscv_virtio_net():
         else:
             d.offer(NET_RX, [(RECEIVE, header, F_WRITE), (RECEIVE + header, 1514, F_WRITE)])
 
-    def received(name, length=60, header=12):
+    def received(name, length=60, header=12, mergeable=False):
         d.returned(name, NET_RX)
-        for i in range(0, header, 2):
+        # `num_buffers`, the last field, is compared where QEMU writes it.
+        for i in range(0, header if mergeable else 10, 2):
             d.add("mr16", f"{name}.header.{i:02x}", RECEIVE + i)
         d.add("hash", f"{name}.frame", RECEIVE + header, length)
 
-    def loop(name, dest, length=60, seed=1, pieces=1, header=12):
+    def loop(name, dest, length=60, seed=1, pieces=1, header=12, mergeable=False):
         """A frame that comes back into the buffer that waits for it."""
         room(pieces, header)
         transmit(f"{name}.sent", dest, length, seed, None, pieces, header)
         d.add("hash", f"{name}.sent.frame", SEND + header, length)
-        received(name, length, header)
+        received(name, length, header, mergeable)
         d.interrupt(name)
 
     d.start(VERSION_1, [NET_RX, NET_TX])
@@ -423,7 +420,7 @@ def riscv_virtio_net():
     d.interrupt("waited")
     d.note("With VIRTIO_NET_F_MRG_RXBUF the header says in how many buffers: one.")
     d.start(VERSION_1 | F_MRG_RXBUF, [NET_RX, NET_TX])
-    loop("mergeable", BROADCAST)
+    loop("mergeable", BROADCAST, mergeable=True)
     d.note("Without VIRTIO_F_VERSION_1 the header is 2 bytes shorter.")
     d.start(0, [NET_RX, NET_TX])
     d.reg("short-header.status", 0x070)

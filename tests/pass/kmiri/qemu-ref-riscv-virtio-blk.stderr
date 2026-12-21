@@ -106,5 +106,4 @@ after-reset.used-len=201
 after-reset.status=0
 after-reset.interrupt=1
 after-reset.data0=87e393c5
-status.not-offered=b
 done

@@ -95,7 +95,6 @@ void main(void) {
     line("frame.header.04", mr16(0x5004));
     line("frame.header.06", mr16(0x5006));
     line("frame.header.08", mr16(0x5008));
-    line("frame.header.0a", mr16(0x500a));
     line("frame.frame", hash(0x500c, 60));
     line("frame.interrupt", rd32(0x10008060u));
     wr32(0x10008064u, 0x3u);
@@ -144,7 +143,6 @@ void main(void) {
     line("shortest.header.04", mr16(0x5004));
     line("shortest.header.06", mr16(0x5006));
     line("shortest.header.08", mr16(0x5008));
-    line("shortest.header.0a", mr16(0x500a));
     line("shortest.frame", hash(0x500c, 14));
     line("shortest.interrupt", rd32(0x10008060u));
     wr32(0x10008064u, 0x3u);
@@ -185,7 +183,6 @@ void main(void) {
     line("longest.header.04", mr16(0x5004));
     line("longest.header.06", mr16(0x5006));
     line("longest.header.08", mr16(0x5008));
-    line("longest.header.0a", mr16(0x500a));
     line("longest.frame", hash(0x500c, 1514));
     line("longest.interrupt", rd32(0x10008060u));
     wr32(0x10008064u, 0x3u);
@@ -248,7 +245,6 @@ void main(void) {
     line("waited.header.04", mr16(0x5004));
     line("waited.header.06", mr16(0x5006));
     line("waited.header.08", mr16(0x5008));
-    line("waited.header.0a", mr16(0x500a));
     line("waited.frame", hash(0x500c, 60));
     fill(0x5000, 64, 0x9);
     maddr(0x50, 0x5000);
@@ -266,7 +262,6 @@ void main(void) {
     line("waited-too.header.04", mr16(0x5004));
     line("waited-too.header.06", mr16(0x5006));
     line("waited-too.header.08", mr16(0x5008));
-    line("waited-too.header.0a", mr16(0x500a));
     line("waited-too.frame", hash(0x500c, 61));
     line("waited.interrupt", rd32(0x10008060u));
     wr32(0x10008064u, 0x3u);

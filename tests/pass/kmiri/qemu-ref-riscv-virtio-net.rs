@@ -103,7 +103,6 @@ fn main() {
     line("frame.header.04", mr16(0x5004).into());
     line("frame.header.06", mr16(0x5006).into());
     line("frame.header.08", mr16(0x5008).into());
-    line("frame.header.0a", mr16(0x500a).into());
     line("frame.frame", hash(0x500c, 60));
     line("frame.interrupt", rd32(0x10008060));
     wr32(0x10008064, 0x3);
@@ -152,7 +151,6 @@ fn main() {
     line("shortest.header.04", mr16(0x5004).into());
     line("shortest.header.06", mr16(0x5006).into());
     line("shortest.header.08", mr16(0x5008).into());
-    line("shortest.header.0a", mr16(0x500a).into());
     line("shortest.frame", hash(0x500c, 14));
     line("shortest.interrupt", rd32(0x10008060));
     wr32(0x10008064, 0x3);
@@ -193,7 +191,6 @@ fn main() {
     line("longest.header.04", mr16(0x5004).into());
     line("longest.header.06", mr16(0x5006).into());
     line("longest.header.08", mr16(0x5008).into());
-    line("longest.header.0a", mr16(0x500a).into());
     line("longest.frame", hash(0x500c, 1514));
     line("longest.interrupt", rd32(0x10008060));
     wr32(0x10008064, 0x3);
@@ -256,7 +253,6 @@ fn main() {
     line("waited.header.04", mr16(0x5004).into());
     line("waited.header.06", mr16(0x5006).into());
     line("waited.header.08", mr16(0x5008).into());
-    line("waited.header.0a", mr16(0x500a).into());
     line("waited.frame", hash(0x500c, 60));
     fill(0x5000, 64, 0x9);
     maddr(0x50, 0x5000);
@@ -274,7 +270,6 @@ fn main() {
     line("waited-too.header.04", mr16(0x5004).into());
     line("waited-too.header.06", mr16(0x5006).into());
     line("waited-too.header.08", mr16(0x5008).into());
-    line("waited-too.header.0a", mr16(0x500a).into());
     line("waited-too.frame", hash(0x500c, 61));
     line("waited.interrupt", rd32(0x10008060));
     wr32(0x10008064, 0x3);
