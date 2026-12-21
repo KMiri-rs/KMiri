@@ -1,4 +1,4 @@
-error: unsupported operation: virtio-blk: an indirect descriptor, but the driver did not accept VIRTIO_F_INDIRECT_DESC, at 3
+error: unsupported operation: virtio: an indirect descriptor, but the driver did not accept VIRTIO_F_INDIRECT_DESC at 3
   --> tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
    |
 LL |     unsafe { at(LINEAR + DEVICE + $HEX).cast::<u32>().write_volatile(0) }

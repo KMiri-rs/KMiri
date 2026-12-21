@@ -1,4 +1,4 @@
-error: unsupported operation: virtio-blk: the chain at 0 is not a block request: unexpected read only descriptor
+error: unsupported operation: virtio: a device-readable descriptor follows a writable one at 0
   --> tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
    |
 LL |     unsafe { at(LINEAR + DEVICE + $HEX).cast::<u32>().write_volatile(0) }

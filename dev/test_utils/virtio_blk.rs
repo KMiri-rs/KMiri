@@ -120,7 +120,7 @@ pub unsafe fn request(typ: u32, sector: u64, data: usize) -> u8 {
         assert_eq!(phys::<u32>(elem).read_volatile(), 0, "the chain's head");
         let status = phys::<u8>(STATUS).read_volatile();
         let written = phys::<u32>(elem + 4).read_volatile();
-        assert_eq!(written, if typ == T_IN && status == 0 { 513 } else { 1 });
+        assert_eq!(written, if typ == T_IN { 513 } else { 1 }, "what the device may write");
         status
     }
 }

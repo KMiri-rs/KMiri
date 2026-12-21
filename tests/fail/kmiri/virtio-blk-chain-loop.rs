@@ -1,5 +1,5 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-blk.toml -Zmiri-permissive-provenance
-//@error-in-other-file: not a block request
+//@error-in-other-file: a device-readable descriptor follows a writable one
 
 //! The status descriptor chains back to the header: a loop.
 

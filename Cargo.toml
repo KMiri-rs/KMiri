@@ -43,10 +43,8 @@ socket2 = "0.6.5"
 # rust-vmm
 virtio-queue = { git = "https://github.com/rust-vmm/vm-virtio", rev = "87bf424736548126983c278b0d49a7b061e38b12" }
 virtio-device = { git = "https://github.com/rust-vmm/vm-virtio", rev = "87bf424736548126983c278b0d49a7b061e38b12" }
-virtio-blk = { git = "https://github.com/rust-vmm/vm-virtio", rev = "87bf424736548126983c278b0d49a7b061e38b12", features = ["backend-stdio"] }
 virtio-console = { git = "https://github.com/rust-vmm/vm-virtio", rev = "87bf424736548126983c278b0d49a7b061e38b12" }
 virtio-bindings = { git = "https://github.com/rust-vmm/vm-virtio", rev = "87bf424736548126983c278b0d49a7b061e38b12" }
-vmm-sys-util = "0.15"
 log = "0.4"
 vm-memory = { version = "=0.18.0", default-features = false }
 

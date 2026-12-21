@@ -1526,12 +1526,10 @@ dependencies = [
  "tui-overlay",
  "ui_test",
  "virtio-bindings",
- "virtio-blk",
  "virtio-console",
  "virtio-device",
  "virtio-queue",
  "vm-memory",
- "vmm-sys-util",
  "windows-sys",
 ]
 
@@ -2865,19 +2863,6 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "virtio-bindings"
 version = "0.2.7"
 source = "git+https://github.com/rust-vmm/vm-virtio?rev=87bf424736548126983c278b0d49a7b061e38b12#87bf424736548126983c278b0d49a7b061e38b12"
-
-[[package]]
-name = "virtio-blk"
-version = "0.1.0"
-source = "git+https://github.com/rust-vmm/vm-virtio?rev=87bf424736548126983c278b0d49a7b061e38b12#87bf424736548126983c278b0d49a7b061e38b12"
-dependencies = [
- "log",
- "virtio-bindings",
- "virtio-device",
- "virtio-queue",
- "vm-memory",
- "vmm-sys-util",
-]
 
 [[package]]
 name = "virtio-console"

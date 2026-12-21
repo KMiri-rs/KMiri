@@ -1,4 +1,4 @@
-error: unsupported operation: virtio-blk: the chain at 0 is not a block request: descriptor chain too short
+error: unsupported operation: virtio: malformed descriptor chain at 0
   --> tests/fail/kmiri/../../../dev/test_utils/virtio_blk.rs:LL:CC
    |
 LL |     unsafe { at(LINEAR + DEVICE + $HEX).cast::<u32>().write_volatile(0) }
