@@ -121,6 +121,21 @@ not make them:
   accepted `VIRTIO_NET_F_MRG_RXBUF`: the model sets it to 1, as VIRTIO 1.3,
   5.1.6.4.1 demands; QEMU does not write the field, so that a driver that
   reads it finds what the buffer held before.
+- An interrupt line whose device still has a nonzero interrupt status when the
+  kernel acknowledges the line: in KMiri the interrupt comes again at once, as
+  the RISC-V PLIC specification 1.0.0 ("Interrupt Gateways") demands and as
+  QEMU's x86 IOAPIC does (`ioapic_eoi_broadcast`). QEMU's RISC-V PLIC
+  (`hw/intc/sifive_plic.c`) notes an interrupt only when the device signals
+  one, and does not look at the line on completion. A driver that leaves the
+  status as it is works on QEMU's RISC-V machine, and takes the interrupt over
+  and over in KMiri (`tests/pass/kmiri/irq-line-status-not-cleared.rs`). QEMU's
+  IOAPIC holds the line back for 10 ms after 10000 interrupts in a row, KMiri
+  never does.
+- An interrupt that a CPU with interrupts off has not taken yet when the driver
+  clears the status of the device: KMiri drops it. A PLIC, that of the
+  specification and QEMU's, and the local APIC of an x86 CPU have noted it by
+  then and deliver it all the same, and the handler finds nothing to do. KMiri
+  does not show what a kernel does then.
 
 The scripts do not make the access of the second entry, nor print the value of
-the third.
+the third; they compare no interrupt controller.
