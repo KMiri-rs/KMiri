@@ -101,7 +101,7 @@ if (cd $(PROJ)/tests/frame-atomic-uninit && $(ASTERINAS_ENV_VARS) cargo osdk mir
 	cat "$$log"; rm -f "$$log"; echo "frame-atomic-uninit unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
-if grep -q "Undefined Behavior: .*memory is uninitialized" "$$log" && grep -qF "ostd::arch::mm::__atomic_load_fallible" "$$log"; then \
+if grep -q "Undefined Behavior: .*memory is uninitialized" "$$log" && grep -qF "ostd::arch::mm::util::__atomic_load_fallible" "$$log"; then \
 	echo "Observed expected uninitialized read in the fallible atomic load."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "frame-atomic-uninit failed without the expected uninitialized read"; exit 1; \
@@ -133,11 +133,12 @@ endef
 
 # Safe `IoMem<Insensitive>::read_once` with an unsupported 3-byte `PodOnce` type
 # reaches `core::hint::unreachable_unchecked` (Asterinas #3894).
-# A control 4-byte read/write must succeed first; then KMiri must report
-# entering unreachable code through `iomem_podonce_size::kernel_main`.
+# A control 4-byte read/write, of a register of the empty virtio slot in its
+# `kmiri.toml`, must succeed first; then KMiri must report entering unreachable
+# code through `iomem_podonce_size::kernel_main`.
 define RUN_IOMEM_PODONCE_SIZE_TEST
 log=$$(mktemp); \
-if (cd $(PROJ)/tests/iomem-podonce-size && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1; then \
+if (cd $(PROJ)/tests/iomem-podonce-size && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/iomem-podonce-size/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1; then \
 	cat "$$log"; rm -f "$$log"; echo "iomem-podonce-size unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
