@@ -146,6 +146,7 @@ VERSION_1 = 1 << 32
 # virtio-blk
 
 BLK_IN, BLK_OUT, BLK_FLUSH, BLK_GET_ID = 0, 1, 4, 8
+F_FLUSH = 1 << 9
 HEADERS, DATA = BUFFERS, BUFFERS + 0x1000
 
 def blk_header(d, at, kind, sector):
@@ -165,6 +166,7 @@ def riscv_virtio_blk():
     d.add("rdmask", "features.version-1", DEVICE + 0x010, 1)
     d.set(0x014, 0)
     d.add("rdmask", "features.read-only", DEVICE + 0x010, 1 << 5)
+    d.add("rdmask", "features.flush", DEVICE + 0x010, F_FLUSH)
 
     def submit(kind, sector, data, slot=0, notify=True):
         """A request; `data` is a list of (offset, length)."""
@@ -240,6 +242,13 @@ def riscv_virtio_blk():
     d.reg("reset.interrupt", 0x060)
     d.start(VERSION_1, [0])
     read("after-reset", 3, [(DATA, 512)])
+    d.note("A driver that accepts VIRTIO_BLK_F_FLUSH.")
+    d.start(VERSION_1 | F_FLUSH, [0])
+    d.reg("flush-accepted.driver-ok", 0x070)
+    d.add("fill", DATA, 512, 4)
+    request("flush-accepted.write", BLK_OUT, 6, [(DATA, 512)])
+    request("flush-accepted.flush", BLK_FLUSH, 0, [])
+    read("flush-accepted.read", 6, [(DATA, 512)])
     return d.steps
 
 def riscv_virtio_blk_layouts():
