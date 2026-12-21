@@ -6,6 +6,11 @@ A model written after reading QEMU's source can still differ from what QEMU
 does. This directory holds the programs that find such differences by running
 the same accesses on QEMU itself.
 
+The virtqueues, the MMIO registers and the console are rust-vmm's libraries.
+What the other devices do with a request is KMiri's own; for the block device
+that is `virtio_blk.rs`, since rust-vmm's `virtio-blk` expects the parts of a
+request in descriptors of their own.
+
 ## How it works
 
 A reference guest is a small bare-metal program in C, which runs in machine
