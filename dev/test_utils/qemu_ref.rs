@@ -5,33 +5,17 @@
 
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 #[path = "physical_copy.rs"]
 mod physical_copy;
 
-/// Where physical address 0 is: 0 on a machine without page tables, the
-/// linear mapping after `map_devices`.
-static LINEAR: AtomicUsize = AtomicUsize::new(0);
-
-/// Maps physical memory, the devices' registers with it, for `rd32` and
-/// `wr32`, on a machine with page tables. Without them the devices are at
-/// their physical addresses.
-pub fn map_devices() {
-    unsafe { physical_copy::prepare_paging() }
-    LINEAR.store(physical_copy::LINEAR, Ordering::Relaxed);
-}
-
-/// A load of `size` bytes at physical address `addr`: a volatile load,
-/// through the page tables after `map_devices`.
+/// A volatile load of `size` bytes at physical address `addr`, on a machine
+/// without page tables.
 fn load(addr: usize, size: usize) -> u64 {
-    let linear = LINEAR.load(Ordering::Relaxed);
-    unsafe { physical_copy::volatile_read(physical_copy::at(linear + addr), size) }
+    unsafe { physical_copy::volatile_read(physical_copy::at(addr), size) }
 }
 
 fn store(addr: usize, size: usize, value: u64) {
-    let linear = LINEAR.load(Ordering::Relaxed);
-    unsafe { physical_copy::volatile_write(physical_copy::at(linear + addr), size, value) }
+    unsafe { physical_copy::volatile_write(physical_copy::at(addr), size, value) }
 }
 
 /// The 4 bytes at physical address `addr`.

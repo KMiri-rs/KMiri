@@ -607,11 +607,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// The allocation of the register window of the device whose window holds
     /// `paddr`, made on first use. Device memory exists: a kernel can make a
     /// reference to a block of registers (`&Registers`), as Tock's `StaticRef`
-    /// and DragonOS's HPET driver do. The bytes of the allocation are not
-    /// physical memory and are never used: a volatile access goes to the device
-    /// (`mirch::volatile_on_device`), and another access is reported
-    /// (`MiriMachine::before_memory_read`). A window that a `[[kalloc]]` region
-    /// covers has that region as its memory instead.
+    /// does. The bytes of the allocation are not physical memory and are never
+    /// used: a volatile access goes to the device (`mirch::volatile_on_device`),
+    /// and another access is reported (`MiriMachine::before_memory_read`). A
+    /// window that a `[[kalloc]]` region covers has that region as its memory
+    /// instead.
     fn device_window_allocation(&self, paddr: usize) -> Option<AllocId> {
         let ecx = self.eval_context_ref();
         if ecx.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.kalloc_containing(paddr).is_some()) {
