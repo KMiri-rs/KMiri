@@ -184,7 +184,8 @@ endef
 # A read through a freed `Vec` buffer, or a second free of it, must be reported
 # as a use-after-free in the test's own code, though the buffer pointer only
 # carries the slot's address and the slot may be reused. So must a read of an
-# item that went back to its `DynCpuLocalChunk`.
+# item that went back to its `DynCpuLocalChunk`, and the use of a `CurrentTask`
+# whose `Task` the scheduler has moved to another `Arc`.
 define RUN_HEAP_UAF_TEST
 log=$$(mktemp); \
 if (cd $(PROJ)/tests/$(1) && $(ASTERINAS_ENV_VARS) cargo osdk miri test) >"$$log" 2>&1; then \
@@ -528,6 +529,7 @@ endef
 
 ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-map-hole-unbacked page-table-realloc segment-zeroed \
                    task-switch-back task-exit-last task-exit-with-runnable \
+                   task-moved-current task-moved-current-control \
                    irq-simulation irq-trap-path irq-nested-bottom-half irq-rcu-uaf \
                    irq-rcu-uaf-lifo heap-box-drop \
                    heap-vec-raw-uaf heap-vec-raw-uaf-reused heap-vec-double-free \
@@ -626,7 +628,7 @@ asterinas-test-all: install install-osdk
 			$(RUN_MMIO_FLOATING_BUS_TEST); \
 		elif [ "$${test}" = memory-map-hole-unbacked ]; then \
 			$(RUN_MEMORY_MAP_HOLE_UNBACKED_TEST); \
-		elif [ "$${test}" = heap-vec-raw-uaf ] || [ "$${test}" = heap-vec-raw-uaf-reused ] || [ "$${test}" = heap-vec-double-free ] || [ "$${test}" = task-stack-freed-uaf ] || [ "$${test}" = dyn-cpu-local-item-uaf ]; then \
+		elif [ "$${test}" = heap-vec-raw-uaf ] || [ "$${test}" = heap-vec-raw-uaf-reused ] || [ "$${test}" = heap-vec-double-free ] || [ "$${test}" = task-stack-freed-uaf ] || [ "$${test}" = dyn-cpu-local-item-uaf ] || [ "$${test}" = task-moved-current ]; then \
 			$(call RUN_HEAP_UAF_TEST,$${test}); \
 		elif [ "$${test}" = dyn-cpu-local-item-oob ]; then \
 			$(RUN_DYN_CPU_LOCAL_ITEM_OOB_TEST); \
