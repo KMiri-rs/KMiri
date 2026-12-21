@@ -1,0 +1,18 @@
+total_mem_size = 0x08000000
+
+[irq]
+enabled = true
+tick_interval_basic_blocks = 0
+inject_at_basic_blocks = []
+random_injection_rate = 0.0
+random_seed = 0
+trace = false
+
+[lapic]
+
+# The user program computes for 3 ms and exits.
+[[user.step]]
+run = "3000000"
+
+[[user.step]]
+nr = 60

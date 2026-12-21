@@ -905,6 +905,8 @@ pub struct MiriMachine<'tcx> {
     pub(crate) boot_blobs: RefCell<Vec<(u64, u64)>>,
     /// The positions of the user programs in their steps (`shims/kmiri_user.rs`).
     pub(crate) user_script: RefCell<crate::shims::kmiri_user::UserScript>,
+    /// For each CPU, the user program that computes on it (`start_user_run`).
+    pub(crate) user_runs: Vec<Option<crate::shims::kmiri_user::UserRun>>,
     /// The CPU registers that have been written (`mirch/cpu_regs.rs`), by
     /// CPU, kind and index.
     pub(crate) cpu_regs: RefCell<FxHashMap<(usize, mirch::CpuRegKind, u32), u64>>,
@@ -920,7 +922,9 @@ impl<'tcx> MiriMachine<'tcx> {
         let event_id = self.next_irq_event_id;
         self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
         self.irq_cpus[cpu].pending.push_back(PendingIrq { vector, event_id, source, clock: None });
-        self.threads.set_cpu_halted(cpu, false);
+        if self.irq_wakes(cpu) {
+            self.threads.set_cpu_halted(cpu, false);
+        }
         event_id
     }
 
@@ -986,8 +990,11 @@ impl<'tcx> MiriMachine<'tcx> {
                     None => existing.clock = Some(new_clock),
                 }
             }
-            self.threads.set_cpu_halted(cpu, false);
-            return (existing.event_id, true);
+            let event_id = existing.event_id;
+            if self.irq_wakes(cpu) {
+                self.threads.set_cpu_halted(cpu, false);
+            }
+            return (event_id, true);
         }
         let event_id = self.next_irq_event_id;
         self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
@@ -997,7 +1004,9 @@ impl<'tcx> MiriMachine<'tcx> {
             source: IrqSource::Ipi,
             clock,
         });
-        self.threads.set_cpu_halted(cpu, false);
+        if self.irq_wakes(cpu) {
+            self.threads.set_cpu_halted(cpu, false);
+        }
         (event_id, false)
     }
 
@@ -1021,6 +1030,69 @@ impl<'tcx> MiriMachine<'tcx> {
     /// The machine's virtual time now (`mirch/clock.rs`).
     pub(crate) fn time_now(&self) -> u64 {
         self.clock.now(self.basic_block_count)
+    }
+
+    /// The program of user cursor `cursor` computes in user mode for `left`
+    /// more ticks (a `run` step) on the active CPU. The CPU executes nothing
+    /// meanwhile and is halted, as in `kern_miri_wait_for_interrupt`, until
+    /// the time is over or an interrupt that it takes in user mode comes
+    /// (`wake_user_runs`); the other CPUs go on, and the time goes by as they
+    /// execute, or jumps when all are halted (`concurrency/scheduler.rs`). An
+    /// interrupt that is there already stops the program at once.
+    pub(crate) fn start_user_run(&mut self, cursor: usize, left: u64) {
+        let cpu = self.threads.active_cpu;
+        let start = self.time_now();
+        let now_in = self.irq_deliverable(cpu);
+        self.user_runs[cpu] = Some(crate::shims::kmiri_user::UserRun {
+            cursor,
+            start,
+            end: start.saturating_add(left),
+            stopped: now_in.then_some(start),
+        });
+        if !now_in {
+            self.threads.set_cpu_halted(cpu, true);
+        }
+    }
+
+    /// Before each basic block: a CPU whose user program computes
+    /// (`start_user_run`) wakes when the time is over, and the time a CPU of
+    /// one left user mode, woken by an interrupt, is kept.
+    pub(crate) fn wake_user_runs(&mut self) {
+        if self.user_runs.iter().all(Option::is_none) {
+            return;
+        }
+        let now = self.time_now();
+        for cpu in 0..self.user_runs.len() {
+            let Some(run) = &mut self.user_runs[cpu] else { continue };
+            if run.stopped.is_some() {
+                continue;
+            }
+            if !self.threads.is_cpu_halted(cpu) {
+                run.stopped = Some(now);
+            } else if now >= run.end {
+                run.stopped = Some(run.end);
+                self.threads.set_cpu_halted(cpu, false);
+            }
+        }
+    }
+
+    /// Whether an interrupt wakes halted CPU `cpu`: one pending
+    /// (`irq_pending`), or, while its user program computes
+    /// (`start_user_run`), one it can take now (`irq_deliverable`). One that
+    /// an `[[irq.inject]]` entry holds back has not come yet, so the program
+    /// goes on.
+    pub(crate) fn irq_wakes(&self, cpu: usize) -> bool {
+        if self.user_run_end(cpu).is_some() {
+            self.irq_deliverable(cpu)
+        } else {
+            self.irq_pending(cpu)
+        }
+    }
+
+    /// When the user program that computes on halted CPU `cpu` is done, if
+    /// one does (`start_user_run`).
+    pub(crate) fn user_run_end(&self, cpu: usize) -> Option<u64> {
+        self.user_runs[cpu].filter(|run| run.stopped.is_none()).map(|run| run.end)
     }
 
     /// Moves the time on to `time` while every CPU is halted. The periodic
@@ -1246,7 +1318,7 @@ impl<'tcx> MiriMachine<'tcx> {
             if self.threads.is_cpu_halted(cpu) {
                 // A level that became pending (the CLINT timer passing the CPU's
                 // compare value) wakes the CPU.
-                if self.irq_pending(cpu) {
+                if self.irq_wakes(cpu) {
                     self.threads.set_cpu_halted(cpu, false);
                 }
                 if let Some((event_id, vector, source)) = self.maybe_queue_timer_irq(cpu) {
@@ -1488,6 +1560,7 @@ impl<'tcx> MiriMachine<'tcx> {
             cmdline_base: std::cell::Cell::new(None),
             boot_blobs: Default::default(),
             user_script: Default::default(),
+            user_runs: vec![None; smp_config.num_cpus()],
             cpu_regs: Default::default(),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,
@@ -2942,6 +3015,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
 
         ecx.machine.basic_block_count += 1u64; // a u64 that is only incremented by 1 will "never" overflow
         mirch::advance_due_devices(ecx)?;
+        ecx.machine.wake_user_runs();
         ecx.machine.since_gc += 1;
         // Possibly report our progress. This will point at the terminator we are about to execute.
         if let Some(report_progress) = ecx.machine.report_progress {
@@ -2974,7 +3048,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             for cpu in 0..ecx.machine.threads.num_cpus() {
                 // A level that became pending (the CLINT timer passing the CPU's
                 // compare value) wakes the CPU.
-                if ecx.machine.threads.is_cpu_halted(cpu) && ecx.machine.irq_pending(cpu) {
+                if ecx.machine.threads.is_cpu_halted(cpu) && ecx.machine.irq_wakes(cpu) {
                     ecx.machine.threads.set_cpu_halted(cpu, false);
                 }
             }
