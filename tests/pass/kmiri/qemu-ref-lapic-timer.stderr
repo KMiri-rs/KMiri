@@ -1,9 +1,0 @@
-periodic.1ms.in-10.5ms=a
-periodic.div16.in-20ms=c
-periodic.div128.in-10.5ms=8
-one-shot.2ms.in-5ms=1
-one-shot.current-after=0
-masked.periodic.in-5ms=0
-stopped.in-5ms=0
-stopped.current=0
-done

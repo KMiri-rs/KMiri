@@ -48,7 +48,7 @@ impl<'tcx> Sink<'_, 'tcx> {
     }
 }
 
-/// A bounce buffer for `len` bytes at physical address `addr`, and what of it
+/// A bounce buffer for `len` bytes at device address `addr`, and what of it
 /// has been written back (to find writes that bypass `mark_dirty`).
 struct Bounce {
     addr: u64,
@@ -79,7 +79,7 @@ impl<'a, 'tcx> Guest<'a, 'tcx> {
         for bounce in bounces.into_inner() {
             if bounce.buf != *bounce.flushed.borrow() {
                 throw_unsup_format!(
-                    "a device library changed guest memory at physical address {:#x} without reporting the write",
+                    "a device library changed guest memory at device address {:#x} without reporting the write",
                     bounce.addr
                 );
             }
@@ -92,33 +92,33 @@ impl<'a, 'tcx> Guest<'a, 'tcx> {
     }
 }
 
-/// Reads `len` bytes at `paddr` through `vm-memory`, as a device library does.
+/// Reads `len` bytes at `daddr` through `vm-memory`, as a device library does.
 pub fn guest_read<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
-    paddr: u64,
+    daddr: u64,
     len: usize,
 ) -> InterpResult<'tcx, Vec<u8>> {
     let mut bytes = vec![0u8; len];
     let guest = Guest::new(this);
-    let result = guest.read_slice(&mut bytes, GuestAddress(paddr));
+    let result = guest.read_slice(&mut bytes, GuestAddress(daddr));
     guest.finish()?;
     if let Err(error) = result {
-        throw_unsup_format!("a device read of {len} bytes at {paddr:#x}: {error}");
+        throw_unsup_format!("a device read of {len} bytes at {daddr:#x}: {error}");
     }
     interp_ok(bytes)
 }
 
-/// Writes `bytes` at `paddr` through `vm-memory`, as a device library does.
+/// Writes `bytes` at `daddr` through `vm-memory`, as a device library does.
 pub fn guest_write<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
-    paddr: u64,
+    daddr: u64,
     bytes: &[u8],
 ) -> InterpResult<'tcx> {
     let guest = Guest::new(this);
-    let result = guest.write_slice(bytes, GuestAddress(paddr));
+    let result = guest.write_slice(bytes, GuestAddress(daddr));
     guest.finish()?;
     if let Err(error) = result {
-        throw_unsup_format!("a device write of {} bytes at {paddr:#x}: {error}", bytes.len());
+        throw_unsup_format!("a device write of {} bytes at {daddr:#x}: {error}", bytes.len());
     }
     interp_ok(())
 }
@@ -152,18 +152,18 @@ impl<'tcx> Bitmap for Flush<'_, 'tcx> {
         if self.sink.failed() {
             return;
         }
-        let paddr = self.bounce.addr + start as u64;
+        let daddr = self.bounce.addr + start as u64;
         if !self.bounce.writable {
             let refused = || -> InterpResult<'tcx> {
                 throw_unsup_format!(
-                    "a device library wrote {len} bytes at physical address {paddr:#x} to memory it asked to read only"
+                    "a device library wrote {len} bytes at device address {daddr:#x} to memory it asked to read only"
                 )
             };
             self.sink.keep(refused());
             return;
         }
         let mut cx = self.sink.cx.borrow_mut();
-        let result = device_write(&mut cx, paddr, bytes);
+        let result = device_write(&mut cx, daddr, bytes);
         drop(cx);
         self.sink.keep(result);
     }

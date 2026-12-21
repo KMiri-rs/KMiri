@@ -1,7 +1,6 @@
-//! A virtio console device (VIRTIO 1.3, section 5.3), behind either transport:
-//! `[[virtio_console]]` puts one on the virtio MMIO transport
-//! (`virtio_mmio.rs`), `[[virtio_console_pci]]` on virtio-pci
-//! (`virtio_pci.rs`).
+//! A virtio console device (VIRTIO 1.3, section 5.3) on the virtio MMIO
+//! transport (`virtio_mmio.rs`), at the physical address that a
+//! `[[virtio_console]]` entry of the KMiri config gives.
 //!
 //! What the device does with the buffers of the receive and transmit queues
 //! is rust-vmm's `virtio-console` (`Console`). The rest is QEMU's
@@ -18,18 +17,16 @@
 //! - Configuration: `cols` and `rows` are 0 (no `VIRTIO_CONSOLE_F_SIZE`),
 //!   `max_nr_ports` is 31. A non-zero write to `emerg_wr` sends its low byte
 //!   to the output and reads back as 0.
-//! - The output is standard output, as for the 16550 UART.
-//! - The input is the `input` string of the config entry. It arrives once
-//!   the driver has transmitted the text `input_after` (at once if that is
-//!   empty), as the input of the 16550 UART does: QEMU gets its input from a
-//!   character backend at any time, and a driver that is not ready for it
-//!   may drop it. When it has arrived, the device fills the receive buffers
-//!   the driver has made available, then and whenever the driver notifies it
-//!   of more.
+//! - The output is standard output.
+//! - The input is that of the config entry (`[[virtio_console.input]]`), each
+//!   piece of which arrives at its time (`console_output.rs`, `InputQueue`).
+//!   When a piece has arrived, the device fills the receive buffers the driver
+//!   has made available, then and whenever the driver notifies it of more; what
+//!   does not fit yet stays in the device. A reset neither drops nor repeats
+//!   input. (QEMU gets its input from a character backend, which keeps what the
+//!   device has no buffer for.)
 
-use std::cell::RefCell;
 use std::io::{self, Write, stdout};
-use std::rc::Rc;
 
 use serde::Deserialize;
 use virtio_console::console::{Console, MAX_CAPACITY};
@@ -37,7 +34,7 @@ use virtio_queue::QueueT;
 use vm_memory::bitmap::BitmapSlice;
 use vm_memory::{VolatileMemoryError, VolatileSlice, WriteVolatile};
 
-use super::console_output::console_shows;
+use super::console_output::{InputQueue, console_shows};
 use super::virtio::{
     F_EVENT_IDX, F_INDIRECT_DESC, F_RING_RESET, F_VERSION_1, NOT_ACCEPTED_INDIRECT, Queue,
     VirtioDevice, uses_indirect,
@@ -62,7 +59,7 @@ const QUEUE_SIZES: [u32; 64] = {
     sizes
 };
 
-/// The most input a config entry may hold: what `Console` buffers.
+/// The most input a console may have in the config: what `Console` buffers.
 pub const VIRTIO_CONSOLE_MAX_INPUT: usize = MAX_CAPACITY;
 
 /// `[[virtio_console]]` in the KMiri config.
@@ -71,26 +68,32 @@ pub const VIRTIO_CONSOLE_MAX_INPUT: usize = MAX_CAPACITY;
 pub struct VirtioConsoleConfigToml {
     /// The physical address of the register window, outside RAM.
     pub base_addr: u64,
-    /// The interrupt line of the transport (`virtio_mmio.rs`), if connected.
+    /// The number of its interrupt line (`irq.rs`).
+    pub irq: u32,
+    /// What the console receives.
     #[serde(default)]
-    pub irq: Option<u32>,
-    /// The bytes the console receives.
-    #[serde(default)]
-    pub input: String,
-    /// The input arrives once the driver has transmitted this text; at once
-    /// if it is empty.
-    #[serde(default)]
-    pub input_after: String,
+    pub input: Vec<VirtioConsoleInputToml>,
 }
 
-/// Standard output, which also keeps the end of what was transmitted.
-struct Out(Rc<RefCell<Vec<u8>>>);
+/// `[[virtio_console.input]]` in the KMiri config: `bytes` arrive `delay`
+/// nanoseconds after a console has shown `after` (`InputQueue`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VirtioConsoleInputToml {
+    #[serde(default)]
+    pub after: String,
+    #[serde(default)]
+    pub delay: u64,
+    pub bytes: String,
+}
+
+/// Standard output, as the console that the kernel prints on.
+struct Out;
 
 impl Write for Out {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let _ignore = stdout().write_all(buf);
         console_shows(buf);
-        self.0.borrow_mut().extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -112,53 +115,20 @@ impl WriteVolatile for Out {
 
 pub struct VirtioConsole {
     console: Console<Out>,
-    /// The input of the config entry, and the text it arrives after.
-    input: Vec<u8>,
-    after: Vec<u8>,
-    /// The end of what the driver transmitted, to find `after` in.
-    sent: Rc<RefCell<Vec<u8>>>,
-    /// The input has arrived.
-    arrived: bool,
-    /// The input arrived and the receive queue has not been looked at since.
-    receive_pending: bool,
+    /// The input of the config entry that has not arrived.
+    input: InputQueue<Vec<u8>>,
 }
 
 impl VirtioConsole {
     /// A console that receives `input`, at most `VIRTIO_CONSOLE_MAX_INPUT`
-    /// bytes, once the driver has transmitted `input_after`.
-    pub fn new(input: &str, input_after: &str) -> Self {
-        let sent = Rc::new(RefCell::new(Vec::new()));
-        let console = Console::new_with_capacity(MAX_CAPACITY, Out(Rc::clone(&sent)))
-            .expect("the capacity is the maximum one");
-        let mut device = VirtioConsole {
-            console,
-            input: input.as_bytes().to_vec(),
-            after: input_after.as_bytes().to_vec(),
-            sent,
-            arrived: false,
-            receive_pending: false,
-        };
-        device.reset();
-        device
-    }
-
-    /// The input arrives, if it has not yet and the driver has transmitted
-    /// the text it comes after.
-    fn check_arrival(&mut self) {
-        let mut sent = self.sent.borrow_mut();
-        let found = self.after.is_empty()
-            || sent.windows(self.after.len()).any(|window| window == &self.after[..]);
-        // Only the end can still be the start of the text.
-        let keep = self.after.len().saturating_sub(1).min(sent.len());
-        let drop = sent.len() - keep;
-        sent.drain(..drop);
-        if found && !self.arrived {
-            self.arrived = true;
-            self.receive_pending = !self.input.is_empty();
-            self.console
-                .enqueue_data(&mut self.input.clone())
-                .expect("the config check bounds the input");
-        }
+    /// bytes.
+    pub fn new(input: &[VirtioConsoleInputToml]) -> Self {
+        let console =
+            Console::new_with_capacity(MAX_CAPACITY, Out).expect("the capacity is the maximum one");
+        let input = InputQueue::new(input.iter().map(|entry| {
+            (entry.after.as_bytes().to_vec(), entry.delay, entry.bytes.as_bytes().to_vec())
+        }));
+        VirtioConsole { console, input }
     }
 }
 
@@ -205,19 +175,20 @@ impl VirtioDevice for VirtioConsole {
         false
     }
 
-    fn reset(&mut self) {
-        self.console.clear_input_buffer();
-        self.sent.borrow_mut().clear();
-        self.arrived = false;
-        self.receive_pending = false;
-        self.check_arrival();
-        // The driver notifies the receive queue when it has set it up.
-        self.receive_pending = false;
+    fn next_input(&self) -> Option<u64> {
+        self.input.due()
     }
 
-    /// When the input arrives, the device looks at the receive queue itself.
-    fn pending_queue(&mut self) -> Option<usize> {
-        std::mem::take(&mut self.receive_pending).then_some(RECEIVEQ)
+    /// The device looks at the receive queue itself when input arrives. If the
+    /// driver has not set the queue up, it does when the driver notifies it.
+    fn arrive(&mut self, now: u64, _ready: &dyn Fn(usize) -> bool) -> Option<usize> {
+        let arrived = self.input.arrived(now);
+        for bytes in &arrived {
+            self.console
+                .enqueue_data(&mut bytes.clone())
+                .expect("the config check bounds the input");
+        }
+        (!arrived.is_empty()).then_some(RECEIVEQ)
     }
 
     fn notify<'tcx>(
@@ -257,10 +228,6 @@ impl VirtioDevice for VirtioConsole {
                 used = true;
             }
             Ok(used)
-        })?;
-        if index == TRANSMITQ {
-            self.check_arrival();
-        }
-        interp_ok(())
+        })
     }
 }

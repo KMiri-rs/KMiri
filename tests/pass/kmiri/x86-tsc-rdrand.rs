@@ -1,6 +1,6 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/no-paging.toml
-//! x86 `rdtsc` reads the machine clock, which ticks once per basic block when
-//! there is no CLINT, and `rdrand` returns values of Miri's random number
+//! x86 `rdtsc` reads the machine clock, a tick a nanosecond (here a
+//! basic block), and `rdrand` returns values of Miri's random number
 //! generator and always succeeds. The CPUID table reports both, and the TSC
 //! frequency in leaf 0x15. The CPU has RDRAND whether or not the program is
 //! compiled with it.

@@ -15,9 +15,9 @@ static VICTIM: [u8; 512] = [0; 512];
 fn main() {
     unsafe {
         init_device();
-        // Handed to the device to write into: the driver's mistake.
-        kern_miri_dma_map((&raw const VICTIM).cast(), 512, 1);
         let victim = (&raw const VICTIM).addr() - KERNEL;
+        // Handed to the device to write into: the driver's mistake.
+        kern_miri_dma_map(victim, (&raw const VICTIM).cast_mut().cast(), 512, 1);
         let idx = submit(T_IN, 1, victim);
         notify();
         let used = phys::<u16>(USED + 2);

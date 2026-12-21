@@ -7,7 +7,7 @@
 //!   version 1 and queue reset; one queue of at most 8 entries; no
 //!   configuration space.
 //! - A buffer made available is filled when the driver notifies the queue,
-//!   and the used-buffer interrupt reaches the CPU through the PLIC.
+//!   and the used-buffer interrupt reaches the CPU by the line of the device.
 //! - With `VIRTQ_AVAIL_F_NO_INTERRUPT` set, it fills the buffer without
 //!   interrupting.
 
@@ -20,17 +20,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use utils::*;
 
-const EXTERNAL: u8 = 11;
 static ENTRIES: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn handler(vector: u8) {
-    assert_eq!(vector, EXTERNAL);
+fn handler(kind: u32, line: u32) {
+    assert_eq!((kind, line), (irq::LINE, LINE));
     unsafe {
-        assert_eq!(plic_read(0x20_0004), SOURCE as u32);
         assert_eq!(reg_read(0x060), 1, "used buffer notification");
         reg_write(0x064, 1);
-        plic_write(0x20_0004, SOURCE as u32);
     }
+    irq::ack_line(LINE);
     ENTRIES.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -50,8 +48,7 @@ fn main() {
         assert_eq!(reg_read(0x034), 1024);
         assert_eq!(at(LINEAR + DEVICE + 0x100).cast::<u32>().read_volatile(), 0xffff_ffff);
         irq::register_entry(handler);
-        plic_write(4 * SOURCE, 1);
-        plic_write(0x2000, 1 << SOURCE);
+        irq::unmask_line(LINE);
         irq::enable();
 
         let data = DST;

@@ -26,13 +26,13 @@ fn main() {
         let buf = (&raw mut BUF).cast::<u8>();
         let paddr = buf.addr() - KERNEL;
 
-        kern_miri_dma_map(buf, 512, FROM_DEVICE);
+        kern_miri_dma_map(paddr, buf, 512, FROM_DEVICE);
         assert_eq!(request(T_IN, 1, paddr), 0);
-        kern_miri_dma_unmap(buf, 512);
+        kern_miri_dma_unmap(paddr, 512);
         assert_eq!(buf.read(), disk_byte(512));
         buf.write(1);
 
-        kern_miri_dma_map(buf, 512, BOTH);
+        kern_miri_dma_map(paddr, buf, 512, BOTH);
         assert_eq!(request(T_IN, 2, paddr), 0);
         assert_eq!(reg_read(0x060), 1, "used buffer notification");
         assert_eq!(buf.read(), disk_byte(1024));
@@ -53,6 +53,6 @@ fn main() {
         assert_eq!(request(T_IN, 3, paddr), 0);
         assert_eq!(atomic.load(Ordering::Relaxed), 0x55);
         assert_eq!(buf.read(), 0x77);
-        kern_miri_dma_unmap(buf, 512);
+        kern_miri_dma_unmap(paddr, 512);
     }
 }

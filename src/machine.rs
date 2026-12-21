@@ -4,7 +4,6 @@
 use std::alloc::Layout;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::{fmt, process};
@@ -532,33 +531,6 @@ impl<'tcx> PrimitiveLayouts<'tcx> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IrqSource {
-    Timer,
-    Test,
-    Ipi,
-    /// A level of the CLINT (`mirch/clint.rs`).
-    Clint,
-    /// The external interrupt of the PLIC (`mirch/plic.rs`).
-    Plic,
-    /// A message of the I/O APIC (`mirch/ioapic.rs`).
-    IoApic,
-    /// A message that a PCI function wrote to the local APIC: MSI-X
-    /// (`mirch/msix.rs`).
-    Msi,
-    /// An interrupt that the config injects: a random one of
-    /// `random_vectors`, or one at a program point (`[[irq.inject]]`).
-    Injected,
-}
-
-/// A pending simulated interrupt, delivered to the entry on the current Miri thread.
-pub(crate) struct PendingIrq {
-    pub(crate) vector: u8,
-    pub(crate) event_id: u64,
-    pub(crate) source: IrqSource,
-    pub(crate) clock: Option<crate::concurrency::VClock>,
-}
-
 /// An interrupt a context is handling. It belongs to the context, not to the
 /// CPU: a kernel may switch to another context inside the handler, and the
 /// interrupted context finishes the handler when it is switched back to,
@@ -567,33 +539,8 @@ pub(crate) struct PendingIrq {
 /// them (`MiriMachine::irq_active`).
 pub(crate) struct ActiveIrq {
     pub(crate) event_id: u64,
-    pub(crate) vector: u8,
-    pub(crate) source: IrqSource,
+    pub(crate) source: mirch::IrqSource,
     pub(crate) stack_depth: usize,
-    pub(crate) was_enabled: bool,
-}
-
-pub(crate) struct CpuIrqState {
-    pub(crate) enabled: bool,
-    pub(crate) pending: VecDeque<PendingIrq>,
-    /// The level interrupts that are masked on this CPU, one bit per vector
-    /// (`kern_miri_irq_source_set_enabled`).
-    pub(crate) masked_sources: [u64; 4],
-    /// Whether the CPU has taken an interrupt of its local timer. Until then
-    /// the injection counters of `[irq]` leave the timer alone
-    /// (`MiriMachine::maybe_queue_timer_irq`).
-    pub(crate) local_timer_ticked: bool,
-}
-
-impl CpuIrqState {
-    fn new(enabled: bool) -> Self {
-        Self {
-            enabled,
-            pending: VecDeque::new(),
-            masked_sources: [0; 4],
-            local_timer_ticked: false,
-        }
-    }
 }
 
 /// The machine itself.
@@ -660,9 +607,6 @@ pub struct MiriMachine<'tcx> {
 
     /// This machine's monotone clock.
     pub(crate) monotonic_clock: MonotonicClock,
-    /// The command line a semihosting `SYS_GET_CMDLINE` request returns: the
-    /// program arguments joined by spaces.
-    pub(crate) semihosting_cmdline: String,
 
     /// The set of threads.
     pub(crate) threads: ThreadManager<'tcx>,
@@ -782,9 +726,10 @@ pub struct MiriMachine<'tcx> {
     /// been executed.
     pub(crate) step_count: u64,
 
-    /// KMiri's optional IRQ model, configured only through `-Zkmiri-toml`.
+    /// The `[irq]` section of the KMiri config.
     pub(crate) irq_config: IrqConfigToml,
-    pub(crate) irq_cpus: Vec<CpuIrqState>,
+    /// The interrupts of the CPUs and the device lines (`mirch/irq.rs`).
+    pub(crate) irqs: mirch::Irqs,
     /// The interrupts each context is inside the handlers of, outermost first.
     /// A CPU is handling an interrupt while the context it runs is in this map.
     pub(crate) irq_active: FxHashMap<ThreadId, Vec<ActiveIrq>>,
@@ -795,11 +740,12 @@ pub struct MiriMachine<'tcx> {
     pub(crate) smp_config: SmpConfigToml,
     /// Random choices about which CPU runs next.
     pub(crate) smp_rng: StdRng,
-    pub(crate) next_irq_event_id: u64,
+    /// What `kern_miri_register_irq_entry` registered.
     pub(crate) irq_entry: Option<Instance<'tcx>>,
-    /// The time that went by while every CPU was halted, which the periodic
-    /// tick of `[irq]` (`tick_interval_basic_blocks`) counts on top of
-    /// `irq_count`, as a timer counts time whether or not a CPU executes.
+    /// The time that went by while every CPU was halted, in basic blocks,
+    /// which the periodic tick of `[irq]` (`tick_interval_basic_blocks`) counts
+    /// on top of those executed, as a timer counts time whether or not a CPU
+    /// executes.
     pub(crate) periodic_tick_phase: u64,
 
     /// Handle of the optional shared object file for native functions.
@@ -868,34 +814,23 @@ pub struct MiriMachine<'tcx> {
 
     pub kmiri_toml: Option<Box<KMiriConfigToml>>,
 
-    /// The devices of the KMiri config on the device bus (`mirch/bus.rs`),
-    /// other than the CLINT and the PLIC. A slot is empty while its device
-    /// acts.
+    /// The devices of the KMiri config on the device bus (`mirch/bus.rs`), by
+    /// the address of their registers. A slot is empty while its device acts.
     pub(crate) devices: Vec<Option<Box<dyn mirch::Device>>>,
     /// The earliest time (`clock`) at which one of `devices` changes by itself
     /// (`Device::next_event`); `u64::MAX` if none will.
     pub(crate) next_device_event: u64,
-    /// The HPET (`mirch/hpet.rs`) has legacy replacement routing on: its
-    /// timer 0 has the interrupt of the PIT (`mirch/pit.rs`).
-    pub(crate) hpet_legacy: bool,
     /// The machine's virtual time (`mirch/clock.rs`).
     pub(crate) clock: mirch::Clock,
     /// The device of `devices` that is acting, by the base of its window, and
     /// whether it acts on its own (`true`) rather than on an MMIO access; kept
-    /// when it fails, for the error report (`device_acting_note`).
+    /// when it fails, for the error report (`device_acting_notes`).
     pub(crate) device_acting: Option<(u64, bool)>,
-    /// Whether a DMA access (`mirch/dma.rs`) is under way; kept when it
-    /// fails, for the error report (`device_acting_note`).
-    pub(crate) in_dma: bool,
+    /// The DMA access (`mirch/dma.rs`) under way, if any; kept when it fails,
+    /// for the error report (`device_acting_notes`).
+    pub(crate) dma: Option<mirch::DmaAccess>,
     /// What the kernel handed to devices (`kern_miri_dma_map`).
     pub(crate) dma_mappings: mirch::DmaMappings,
-    /// The CLINT of the KMiri config.
-    pub(crate) clint: Option<mirch::Clint>,
-    /// The PLIC of the KMiri config.
-    pub(crate) plic: Option<mirch::Plic>,
-    pub(crate) ioapic: Option<mirch::IoApic>,
-    /// Where the ACPI tables (`mirch/acpi.rs`) lie, once the kernel asked for them.
-    pub(crate) acpi_base: std::cell::Cell<Option<u64>>,
     /// Where the `[initrd]` lies, once the kernel asked for it.
     pub(crate) initrd_base: std::cell::Cell<Option<u64>>,
     /// Where the `cmdline` lies, once the kernel asked for it.
@@ -907,109 +842,13 @@ pub struct MiriMachine<'tcx> {
     pub(crate) user_script: RefCell<crate::shims::kmiri_user::UserScript>,
     /// For each CPU, the user program that computes on it (`start_user_run`).
     pub(crate) user_runs: Vec<Option<crate::shims::kmiri_user::UserRun>>,
-    /// The CPU registers that have been written (`mirch/cpu_regs.rs`), by
-    /// CPU, kind and index.
-    pub(crate) cpu_regs: RefCell<FxHashMap<(usize, mirch::CpuRegKind, u32), u64>>,
 
     /// Whether `exit` has been called (or, equivalently, `main` has returned).
     /// It is UB to call `exit` again.
     pub exit_called: bool,
-    pub halt_disabled_noted: bool,
 }
 
 impl<'tcx> MiriMachine<'tcx> {
-    pub(crate) fn queue_irq(&mut self, cpu: usize, vector: u8, source: IrqSource) -> u64 {
-        let event_id = self.next_irq_event_id;
-        self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
-        self.irq_cpus[cpu].pending.push_back(PendingIrq { vector, event_id, source, clock: None });
-        if self.irq_wakes(cpu) {
-            self.threads.set_cpu_halted(cpu, false);
-        }
-        event_id
-    }
-
-    /// Delivers a message of the I/O APIC from pin `pin`: vector `vector` to
-    /// the local APIC of the CPU with ID `dest` (KMiri's CPU numbers are the
-    /// APIC IDs), or of every CPU if `dest` is 0xff. A local APIC holds one
-    /// request per vector, so a request for a vector already pending merges
-    /// with it; a destination that is no CPU drops the message.
-    pub(crate) fn queue_ioapic_irq(&mut self, dest: u8, vector: u8, pin: u32) {
-        self.queue_apic_message(dest, vector, IrqSource::IoApic, "ioapic", format!("pin={pin}"));
-    }
-
-    /// Delivers a message that the function in PCI slot `slot` wrote to the
-    /// local APIC of CPU `dest` (every CPU if 0xff), as `queue_ioapic_irq`
-    /// does for a message of the I/O APIC.
-    pub(crate) fn queue_msi(&mut self, dest: u8, vector: u8, slot: u8) {
-        self.queue_apic_message(dest, vector, IrqSource::Msi, "msi", format!("slot={slot}"));
-    }
-
-    fn queue_apic_message(
-        &mut self,
-        dest: u8,
-        vector: u8,
-        source: IrqSource,
-        kind: &str,
-        origin: String,
-    ) {
-        let cpus: Vec<usize> = if dest == 0xff {
-            (0..self.irq_cpus.len()).collect()
-        } else if usize::from(dest) < self.irq_cpus.len() {
-            vec![usize::from(dest)]
-        } else {
-            vec![]
-        };
-        for cpu in cpus {
-            let merged = self.irq_cpus[cpu].pending.iter().any(|pending| pending.vector == vector);
-            let event_id = if merged { None } else { Some(self.queue_irq(cpu, vector, source)) };
-            if self.irq_config.trace() {
-                eprintln!(
-                    "KMiri IRQ: event={} cpu={cpu} action={kind}-{} vector={vector} source={source:?} {origin} block={}",
-                    event_id.map_or("-".to_string(), |id| id.to_string()),
-                    if merged { "merged" } else { "queued" },
-                    self.basic_block_count,
-                );
-            }
-        }
-    }
-
-    pub(crate) fn queue_ipi(
-        &mut self,
-        cpu: usize,
-        vector: u8,
-        clock: Option<crate::concurrency::VClock>,
-    ) -> (u64, bool) {
-        if let Some(existing) = self.irq_cpus[cpu]
-            .pending
-            .iter_mut()
-            .find(|p| p.source == IrqSource::Ipi && p.vector == vector)
-        {
-            if let Some(new_clock) = clock {
-                match &mut existing.clock {
-                    Some(existing_clock) => existing_clock.join(&new_clock),
-                    None => existing.clock = Some(new_clock),
-                }
-            }
-            let event_id = existing.event_id;
-            if self.irq_wakes(cpu) {
-                self.threads.set_cpu_halted(cpu, false);
-            }
-            return (event_id, true);
-        }
-        let event_id = self.next_irq_event_id;
-        self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
-        self.irq_cpus[cpu].pending.push_back(PendingIrq {
-            vector,
-            event_id,
-            source: IrqSource::Ipi,
-            clock,
-        });
-        if self.irq_wakes(cpu) {
-            self.threads.set_cpu_halted(cpu, false);
-        }
-        (event_id, false)
-    }
-
     /// Whether CPU `cpu` is inside an interrupt handler: whether the context it
     /// runs is.
     pub(crate) fn cpu_in_irq(&self, cpu: usize) -> bool {
@@ -1033,7 +872,7 @@ impl<'tcx> MiriMachine<'tcx> {
     }
 
     /// The program of user cursor `cursor` computes in user mode for `left`
-    /// more ticks (a `run` step) on the active CPU. The CPU executes nothing
+    /// more nanoseconds (a `run` step) on the active CPU. The CPU executes nothing
     /// meanwhile and is halted, as in `kern_miri_wait_for_interrupt`, until
     /// the time is over or an interrupt that it takes in user mode comes
     /// (`wake_user_runs`); the other CPUs go on, and the time goes by as they
@@ -1042,7 +881,7 @@ impl<'tcx> MiriMachine<'tcx> {
     pub(crate) fn start_user_run(&mut self, cursor: usize, left: u64) {
         let cpu = self.threads.active_cpu;
         let start = self.time_now();
-        let now_in = self.irq_deliverable(cpu);
+        let now_in = self.deliverable_irq(cpu).is_some();
         self.user_runs[cpu] = Some(crate::shims::kmiri_user::UserRun {
             cursor,
             start,
@@ -1050,8 +889,15 @@ impl<'tcx> MiriMachine<'tcx> {
             stopped: now_in.then_some(start),
         });
         if !now_in {
-            self.threads.set_cpu_halted(cpu, true);
+            self.wait_for_irq(cpu);
         }
+    }
+
+    /// CPU `cpu`, the active one, stops until an interrupt comes, which it
+    /// takes before its next step if its interrupt flag is on.
+    pub(crate) fn wait_for_irq(&mut self, cpu: usize) {
+        self.threads.set_cpu_halted(cpu, true);
+        self.irqs.cpus[cpu].was_waiting = true;
     }
 
     /// Before each basic block: a CPU whose user program computes
@@ -1078,12 +924,12 @@ impl<'tcx> MiriMachine<'tcx> {
 
     /// Whether an interrupt wakes halted CPU `cpu`: one pending
     /// (`irq_pending`), or, while its user program computes
-    /// (`start_user_run`), one it can take now (`irq_deliverable`). One that
+    /// (`start_user_run`), one it can take now (`deliverable_irq`). One that
     /// an `[[irq.inject]]` entry holds back has not come yet, so the program
     /// goes on.
     pub(crate) fn irq_wakes(&self, cpu: usize) -> bool {
         if self.user_run_end(cpu).is_some() {
-            self.irq_deliverable(cpu)
+            self.deliverable_irq(cpu).is_some()
         } else {
             self.irq_pending(cpu)
         }
@@ -1100,15 +946,17 @@ impl<'tcx> MiriMachine<'tcx> {
     /// keeps its period across the halt.
     pub(crate) fn skip_halted_time(&mut self, time: u64) {
         let skipped = time.wrapping_sub(self.time_now());
-        self.periodic_tick_phase = self.periodic_tick_phase.wrapping_add(skipped);
+        self.periodic_tick_phase =
+            self.periodic_tick_phase.wrapping_add(self.clock.basic_blocks_in(skipped));
         self.clock.set(time, self.basic_block_count);
     }
 
     /// For an error in a DMA access (`mirch/dma.rs`): which device made the
-    /// access, and what the code in the report is.
-    pub(crate) fn device_acting_note(&self) -> Option<String> {
-        let (base, on_its_own) = self.device_acting.filter(|_| self.in_dma)?;
-        Some(if on_its_own {
+    /// access, what the code in the report is, and whether the memory was
+    /// handed to devices at all.
+    pub(crate) fn device_acting_notes(&self) -> Vec<String> {
+        let Some(dma) = &self.dma else { return Vec::new() };
+        let device = self.device_acting.map(|(base, on_its_own)| if on_its_own {
             format!(
                 "this access was made by the device at {base:#x} (DMA), acting on its own when its time came; the code shown here is what the active CPU was running then"
             )
@@ -1116,244 +964,14 @@ impl<'tcx> MiriMachine<'tcx> {
             format!(
                 "this access was made by the device at {base:#x} (DMA), acting on the MMIO access shown here"
             )
-        })
-    }
-
-    /// Whether the level interrupt `vector` is unmasked on CPU `cpu`.
-    pub(crate) fn irq_source_enabled(&self, cpu: usize, vector: u8) -> bool {
-        self.irq_cpus[cpu].masked_sources[usize::from(vector / 64)] & (1 << (vector % 64)) == 0
-    }
-
-    pub(crate) fn set_irq_source_enabled(&mut self, cpu: usize, vector: u8, enabled: bool) {
-        let word = &mut self.irq_cpus[cpu].masked_sources[usize::from(vector / 64)];
-        if enabled {
-            *word &= !(1 << (vector % 64));
-        } else {
-            *word |= 1 << (vector % 64);
-        }
-    }
-
-    /// The interrupt lines of the devices: for each, the device's index, the
-    /// line and how many times the device has asserted it so far
-    /// (`Device::irq_lines`).
-    pub(crate) fn device_irq_lines(&self) -> Vec<(usize, u32, u64)> {
-        self.devices
-            .iter()
-            .enumerate()
-            .filter_map(|(index, device)| Some((index, device.as_ref()?)))
-            .flat_map(|(index, device)| {
-                device.irq_lines().into_iter().map(move |(line, asserts)| (index, line, asserts))
-            })
-            .collect()
-    }
-
-    /// Whether a device raises the level interrupt `vector` of CPU `cpu`,
-    /// masked or not.
-    pub(crate) fn irq_level_raised(&self, cpu: usize, vector: u8) -> bool {
-        if vector == mirch::PLIC_EXTERNAL_VECTOR
-            && let Some(plic) = &self.plic
-        {
-            // The PLIC model has one target, CPU 0.
-            return cpu == 0 && plic.interrupts(&self.device_irq_lines());
-        }
-        self.clint
-            .as_ref()
-            .is_some_and(|clint| clint.vector_raised(cpu, vector, self.time_now()))
-    }
-
-    /// The level interrupt to deliver to CPU `cpu`: raised and not masked. The
-    /// software interrupt goes first, then the timer, then the external
-    /// interrupt: the one with the lowest `mcause` code, as QEMU takes them
-    /// without the AIA extension (`riscv_cpu_pending_to_irq`;
-    /// `dev/qemu-reference/riscv-interrupts`). The RISC-V privileged
-    /// specification has the external interrupt first, then software, then
-    /// the timer.
-    fn pending_level(&self, cpu: usize) -> Option<(u8, IrqSource)> {
-        [
-            (mirch::CLINT_SOFTWARE_VECTOR, IrqSource::Clint),
-            (mirch::CLINT_TIMER_VECTOR, IrqSource::Clint),
-            (mirch::PLIC_EXTERNAL_VECTOR, IrqSource::Plic),
-        ]
-        .into_iter()
-        .find(|&(vector, _)| {
-            self.irq_source_enabled(cpu, vector) && self.irq_level_raised(cpu, vector)
-        })
-    }
-
-    /// Whether an interrupt for CPU `cpu` is pending: a queued one, or a level
-    /// that is raised and not masked.
-    pub(crate) fn irq_pending(&self, cpu: usize) -> bool {
-        !self.irq_cpus[cpu].pending.is_empty() || self.pending_level(cpu).is_some()
-    }
-
-    /// Whether an interrupt for CPU `cpu` can be delivered now: one that
-    /// `irq_pending` sees and no `[[irq.inject]]` entry holds back.
-    pub(crate) fn irq_deliverable(&self, cpu: usize) -> bool {
-        self.irq_cpus[cpu].pending.iter().any(|pending| !self.irq_points.holds(pending.vector))
-            || self.deliverable_level(cpu).is_some()
-    }
-
-    /// The level interrupt that `pending_level` gives, or one after it if a
-    /// `[[irq.inject]]` entry holds that one back.
-    fn deliverable_level(&self, cpu: usize) -> Option<(u8, IrqSource)> {
-        if self.irq_points.holds_none() {
-            return self.pending_level(cpu);
-        }
-        [
-            (mirch::PLIC_EXTERNAL_VECTOR, IrqSource::Plic),
-            (mirch::CLINT_SOFTWARE_VECTOR, IrqSource::Clint),
-            (mirch::CLINT_TIMER_VECTOR, IrqSource::Clint),
-        ]
-        .into_iter()
-        .find(|&(vector, _)| {
-            !self.irq_points.holds(vector)
-                && self.irq_source_enabled(cpu, vector)
-                && self.irq_level_raised(cpu, vector)
-        })
-    }
-
-    /// Takes the next interrupt to deliver to CPU `cpu` (`irq_deliverable`): a
-    /// queued one first, then a pending level.
-    pub(crate) fn take_deliverable_irq(&mut self, cpu: usize) -> Option<PendingIrq> {
-        let queue = &self.irq_cpus[cpu].pending;
-        if let Some(i) = queue.iter().position(|pending| !self.irq_points.holds(pending.vector)) {
-            return self.irq_cpus[cpu].pending.remove(i);
-        }
-        let (vector, source) = self.deliverable_level(cpu)?;
-        let event_id = self.next_irq_event_id;
-        self.next_irq_event_id = self.next_irq_event_id.wrapping_add(1);
-        Some(PendingIrq { vector, event_id, source, clock: None })
-    }
-
-    /// The local timer of CPU `cpu`, if it runs and its interrupt is not
-    /// masked: the time at which it next expires (which may have come) and the
-    /// vector of its interrupt. It is the CLINT's timer of the CPU, whose
-    /// `mtimecmp` of all ones is no deadline, or the timer of the CPU's local
-    /// APIC.
-    pub(crate) fn local_timer(&self, cpu: usize) -> Option<(u64, u8)> {
-        if let Some(clint) = &self.clint {
-            let time = clint.mtimecmp(cpu);
-            return (time != u64::MAX
-                && self.irq_source_enabled(cpu, mirch::CLINT_TIMER_VECTOR))
-            .then_some((time, mirch::CLINT_TIMER_VECTOR));
-        }
-        self.devices.iter().flatten().find_map(|device| device.local_timer(cpu))
-    }
-
-    /// What the injection counters of `[irq]` count up to now (`unit`).
-    pub(crate) fn irq_count(&self) -> u64 {
-        match self.irq_config.unit() {
-            mirch::IrqUnit::BasicBlock => self.basic_block_count,
-            mirch::IrqUnit::Statement => self.step_count,
-        }
-    }
-
-    /// Queues the interrupt that the injection counters of `[irq]` give CPU
-    /// `cpu` now, if any, and returns its event, vector, and source: the timer
-    /// vector, or for a random injection one of `random_vectors` if given.
-    ///
-    /// The timer interrupt is the one of the CPU's local timer
-    /// (`local_timer`), which expires early: time moves on to when it expires,
-    /// and the timer's device raises the interrupt as it does when that time
-    /// comes by itself (`advance_due_devices`), so nothing is queued here. A
-    /// timer that does not run, or whose interrupt is masked, gives nothing.
-    /// The counters only shorten the wait between two interrupts of a timer
-    /// that ticks: until the CPU has taken a first interrupt of its timer,
-    /// which came by itself, they do nothing. Before that the kernel does not
-    /// use the timer as its tick yet; it may be measuring the timer's rate
-    /// with it, a long count that is not meant to expire.
-    pub(crate) fn maybe_queue_timer_irq(&mut self, cpu: usize) -> Option<(u64, u8, IrqSource)> {
-        // A tick while a handler runs with interrupts off is dropped, not kept
-        // pending until the handler returns. A handler that turns interrupts
-        // on can take the tick there (a nested interrupt).
-        if !self.irq_config.enabled() || (self.cpu_in_irq(cpu) && !self.irq_cpus[cpu].enabled) {
-            return None;
-        }
-
-        let count = self.irq_count();
-        let periodic = self.irq_config.tick_interval_basic_blocks() != 0
-            && count
-                .wrapping_add(self.periodic_tick_phase)
-                .is_multiple_of(self.irq_config.tick_interval_basic_blocks());
-        let fixed = self.irq_config.inject_at_basic_blocks().contains(&count);
-        let random = self.irq_config.random_injection_rate() > 0.0
-            && self.irq_rng.random_bool(self.irq_config.random_injection_rate());
-        if !(periodic || fixed || random) {
-            return None;
-        }
-
-        self.irq_entry?;
-        let vectors = self.irq_config.random_vectors();
-        let (vector, source) = if !(periodic || fixed) && !vectors.is_empty() {
-            (vectors[self.irq_rng.random_range(0..vectors.len())], IrqSource::Injected)
-        } else {
-            if !self.irq_cpus[cpu].local_timer_ticked {
-                return None;
-            }
-            let (time, vector) = self.local_timer(cpu)?;
-            if time > self.time_now() {
-                self.clock.set(time, self.basic_block_count);
-                if self.irq_config.trace() {
-                    eprintln!(
-                        "KMiri IRQ: cpu={cpu} action=timer-expired vector={vector} time={time} block={}",
-                        self.basic_block_count,
-                    );
-                }
-            }
-            return None;
-        };
-        Some((self.queue_irq(cpu, vector, source), vector, source))
-    }
-
-    /// Queues what the injection counters give the active CPU and the halted
-    /// CPUs (`maybe_queue_timer_irq`), and wakes a halted CPU that has an
-    /// interrupt pending. This runs before every terminator, or with
-    /// `unit = "statement"` after every step.
-    pub(crate) fn tick_irq_timers(&mut self) {
-        let active_cpu = self.threads.active_cpu;
-        if let Some((event_id, vector, source)) = self.maybe_queue_timer_irq(active_cpu) {
-            self.trace_timer_queued(active_cpu, event_id, vector, source);
-        }
-        for cpu in 0..self.threads.num_cpus() {
-            if self.threads.is_cpu_halted(cpu) {
-                // A level that became pending (the CLINT timer passing the CPU's
-                // compare value) wakes the CPU.
-                if self.irq_wakes(cpu) {
-                    self.threads.set_cpu_halted(cpu, false);
-                }
-                if let Some((event_id, vector, source)) = self.maybe_queue_timer_irq(cpu) {
-                    self.trace_timer_queued(cpu, event_id, vector, source);
-                }
-            }
-        }
-    }
-
-    fn trace_timer_queued(&self, cpu: usize, event_id: u64, vector: u8, source: IrqSource) {
-        if self.irq_config.trace() {
-            eprintln!(
-                "KMiri IRQ: event={event_id} cpu={cpu} action={}-queued vector={vector} source={source:?} block={} IF={} pending={}{}",
-                if source == IrqSource::Timer { "timer" } else { "random" },
-                self.basic_block_count,
-                self.irq_cpus[cpu].enabled,
-                self.irq_cpus[cpu].pending.len(),
-                if self.irq_config.unit() == mirch::IrqUnit::Statement {
-                    format!(" step={}", self.step_count)
-                } else {
-                    String::new()
-                },
-            );
-        }
+        });
+        device.into_iter().chain(dma.not_handed_over_note()).collect()
     }
 
     /// Ends the innermost interrupt that `thread`, which has just taken a step
     /// on CPU `cpu`, is handling if its handler has returned (the stack is back
-    /// at the interrupted depth), and returns it.
-    ///
-    /// What the return does to the CPU's interrupt flag depends on the
-    /// architecture. x86 `iret` restores the flags saved on entry. Elsewhere
-    /// (RISC-V `mret`, Arm `eret`) the flag comes from a per-CPU register that
-    /// the kernel's trap return code sets, and that code is the program's own,
-    /// so the flag is left as the program set it.
+    /// at the interrupted depth), and returns it. The return turns the CPU's
+    /// interrupt flag on again.
     pub(crate) fn finish_irq_if_returned(
         &mut self,
         thread: ThreadId,
@@ -1365,13 +983,8 @@ impl<'tcx> MiriMachine<'tcx> {
         // its CPU leaves the handler all the same, and every handler the
         // context was in.
         if thread_ref.is_terminated() {
-            let mut stack = self.irq_active.remove(&thread).unwrap();
-            let innermost = stack.pop();
-            let outermost = stack.first().or(innermost.as_ref()).unwrap();
-            if matches!(self.tcx.sess.target.arch, Arch::X86 | Arch::X86_64) {
-                self.irq_cpus[cpu].enabled = outermost.was_enabled;
-            }
-            return innermost;
+            self.irqs.cpus[cpu].enabled = true;
+            return self.irq_active.remove(&thread).unwrap().pop();
         }
         if thread_ref.stack_len() > stack.last().unwrap().stack_depth {
             return None;
@@ -1380,9 +993,7 @@ impl<'tcx> MiriMachine<'tcx> {
         if stack.is_empty() {
             self.irq_active.remove(&thread);
         }
-        if matches!(self.tcx.sess.target.arch, Arch::X86 | Arch::X86_64) {
-            self.irq_cpus[cpu].enabled = active.was_enabled;
-        }
+        self.irqs.cpus[cpu].enabled = true;
         Some(active)
     }
 
@@ -1413,10 +1024,18 @@ impl<'tcx> MiriMachine<'tcx> {
         let irq_config =
             config.kmiri_toml.as_ref().map(|toml| toml.irq().clone()).unwrap_or_default();
         let irq_rng = StdRng::seed_from_u64(irq_config.random_seed());
-        let irq_enabled_at_start = irq_config.enabled_at_start();
         let smp_config =
             config.kmiri_toml.as_ref().map(|toml| toml.smp().clone()).unwrap_or_default();
         let irq_points = mirch::IrqPoints::new(&irq_config, &smp_config);
+        let devices = config
+            .kmiri_toml
+            .as_ref()
+            .map(|toml| mirch::devices_from_config(toml))
+            .unwrap_or_default();
+        let irqs = mirch::Irqs::new(
+            smp_config.num_cpus(),
+            devices.iter().flatten().map(|device| device.irq_line()),
+        );
         let smp_rng = StdRng::seed_from_u64(smp_config.seed());
         let rng = StdRng::seed_from_u64(config.seed.unwrap_or(0));
         let borrow_tracker = config.borrow_tracker.map(|bt| bt.instantiate_global_state(config));
@@ -1528,40 +1147,23 @@ impl<'tcx> MiriMachine<'tcx> {
                 map
             },
             kmiri_toml: config.kmiri_toml.as_ref().map(|val | Box::new( val.clone())),
-            devices: config
-                .kmiri_toml
-                .as_ref()
-                .map(|toml| mirch::devices_from_config(toml))
-                .unwrap_or_default(),
+            devices,
             // The first basic block brings the devices up to time 0 and finds
             // their first event.
             next_device_event: 0,
-            hpet_legacy: false,
-            clock: {
-                let clint = config.kmiri_toml.as_ref().and_then(|toml| toml.clint());
-                // Without a CLINT (x86) a tick is a nanosecond (`clock.rs`).
-                mirch::Clock::new(
-                    clint.map_or(1, |clint| clint.basic_blocks_per_tick),
-                    clint.map_or(1_000_000_000, |clint| clint.timebase_frequency),
-                )
-            },
+            clock: mirch::Clock::new(
+                config.kmiri_toml.as_ref().map_or(1, |toml| toml.clock().nanos_per_basic_block()),
+            ),
             device_acting: None,
-            in_dma: false,
-            dma_mappings: Default::default(),
-            clint: config
-                .kmiri_toml
-                .as_ref()
-                .and_then(|toml| toml.clint())
-                .map(|clint| mirch::Clint::new(clint, smp_config.num_cpus())),
-            plic: config.kmiri_toml.as_ref().and_then(|toml| toml.plic()).map(mirch::Plic::new),
-            ioapic: config.kmiri_toml.as_ref().and_then(|toml| toml.ioapic()).map(mirch::IoApic::new),
-            acpi_base: std::cell::Cell::new(None),
+            dma: None,
+            dma_mappings: mirch::DmaMappings::new(
+                config.kmiri_toml.as_ref().is_some_and(|toml| toml.dma_translation()),
+            ),
             initrd_base: std::cell::Cell::new(None),
             cmdline_base: std::cell::Cell::new(None),
             boot_blobs: Default::default(),
             user_script: Default::default(),
             user_runs: vec![None; smp_config.num_cpus()],
-            cpu_regs: Default::default(),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,
             user_relevant_crates,
@@ -1582,19 +1184,15 @@ impl<'tcx> MiriMachine<'tcx> {
             basic_block_count: 0,
             step_count: 0,
             irq_config,
-            irq_cpus: (0..smp_config.num_cpus())
-                .map(|_| CpuIrqState::new(irq_enabled_at_start))
-                .collect(),
+            irqs,
             irq_active: FxHashMap::default(),
             irq_rng,
             irq_points,
             smp_config,
             smp_rng,
-            next_irq_event_id: 0,
             irq_entry: None,
             periodic_tick_phase: 0,
             monotonic_clock: MonotonicClock::new(config.isolated_op == IsolatedOp::Allow),
-            semihosting_cmdline: config.args.join(" "),
             #[cfg(all(feature = "native-lib", unix))]
             native_lib: config.native_lib.iter().map(|lib_file_path| {
                 let host_triple = rustc_session::config::host_tuple();
@@ -1648,7 +1246,6 @@ impl<'tcx> MiriMachine<'tcx> {
             debugger: None,
             debugger_output: RefCell::new(Vec::new()),
             exit_called: false,
-            halt_disabled_noted: false,
         }
     }
 
@@ -3037,22 +2634,13 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             ecx.machine.blocking_io.run_gc();
         }
 
-        // Timer IRQs are queued here, but scheduler.rs delivers them only after
-        // the current MIR terminator has completed. With `unit = "statement"`,
-        // scheduler.rs queues them after every step instead.
+        // The injection counters raise interrupts here, but scheduler.rs delivers
+        // them only after the current MIR terminator has completed. With
+        // `unit = "statement"`, scheduler.rs asks them after every step instead.
         if ecx.machine.irq_config.unit() == mirch::IrqUnit::BasicBlock {
-            ecx.machine.tick_irq_timers();
-            // A local timer that expired early raises its interrupt.
-            mirch::advance_due_devices(ecx)?;
-        } else {
-            for cpu in 0..ecx.machine.threads.num_cpus() {
-                // A level that became pending (the CLINT timer passing the CPU's
-                // compare value) wakes the CPU.
-                if ecx.machine.threads.is_cpu_halted(cpu) && ecx.machine.irq_wakes(cpu) {
-                    ecx.machine.threads.set_cpu_halted(cpu, false);
-                }
-            }
+            mirch::tick_irq_knobs(ecx)?;
         }
+        ecx.machine.wake_waiting_cpus();
 
         // These are our preemption points.
         // (This will only take effect after the terminator has been executed.)
@@ -3246,6 +2834,11 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         let mut frame = frame;
         let timing = frame.extra.timing.take();
         let irq_resume = frame.extra.irq_resume;
+        if irq_resume && unwinding {
+            throw_machine_stop!(TerminationInfo::Abort(
+                "a panic unwound out of the interrupt entry of the kernel, into the code that the interrupt stopped".to_string()
+            ));
+        }
         let res = ecx.handle_stack_pop_unwind(frame.extra, unwinding);
         if let Some(profiler) = ecx.machine.profiler.as_ref() {
             profiler.finish_recording_interval_event(timing.unwrap());
@@ -3253,7 +2846,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         // An interrupt entry returns to the step of the interrupted frame that
         // was next, not to the start of a block.
         let action = res?;
-        interp_ok(if irq_resume && !unwinding { ReturnAction::NoJump } else { action })
+        interp_ok(if irq_resume { ReturnAction::NoJump } else { action })
     }
 
     fn after_local_read(ecx: &InterpCx<'tcx, Self>, local: mir::Local) -> InterpResult<'tcx> {

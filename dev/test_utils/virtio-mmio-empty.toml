@@ -3,6 +3,7 @@ total_mem_size = 0x8000000
 
 [[virtio_mmio_empty]]
 base_addr = 0x1001000
+irq = 1
 
 # The memory under the register window, as a kernel's device mapping.
 [[kalloc]]

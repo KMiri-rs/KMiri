@@ -1,9 +1,8 @@
-//! A virtio keyboard (VIRTIO 1.3, section 5.8, the input device), behind
-//! either transport: `[[virtio_keyboard]]` puts one on the virtio MMIO
-//! transport (`virtio_mmio.rs`), `[[virtio_keyboard_pci]]` on virtio-pci
-//! (`virtio_pci.rs`).
+//! A virtio keyboard (VIRTIO 1.3, section 5.8, the input device) on the virtio
+//! MMIO transport (`virtio_mmio.rs`), at the physical address that a
+//! `[[virtio_keyboard]]` entry of the KMiri config gives.
 //!
-//! It is QEMU's `virtio-keyboard-device` and `virtio-keyboard-pci`
+//! It is QEMU's `virtio-keyboard-device`
 //! (`hw/input/virtio-input.c` and `virtio-input-hid.c`, QEMU 10.2.1), as its
 //! drivers see it:
 //!
@@ -30,14 +29,9 @@
 //! - Events: the `[[virtio_keyboard.input]]` entries of the config, in order,
 //!   each what one QMP `input-send-event` command with one key event makes the
 //!   device send: the key's `EV_KEY` event (value 1 when it goes down, 0 when
-//!   it goes up), then `EV_SYN` `SYN_REPORT`. An entry arrives `delay` ticks
-//!   of the machine's time (`clock.rs`) after the console has shown its `after`
-//!   text since the previous entry arrived (`after` empty: from then on),
-//!   however the kernel printed it (`console_output.rs`): as Tock's CI types a
-//!   key once the kernel has printed a line. The text is looked for whenever a
-//!   device is accessed or acts, and before the next basic block when the
-//!   kernel prints through semihosting or `miri_write_to_stdout`. As
-//!   on QEMU, the two events of an entry are lost if the driver has not set
+//!   it goes up), then `EV_SYN` `SYN_REPORT`. When an entry arrives
+//!   follows from its `after` and `delay` (`console_output.rs`, `InputQueue`):
+//!   as Tock's CI types a key once the kernel has printed a line. As on QEMU, the two events of an entry are lost if the driver has not set
 //!   `DRIVER_OK` and the event queue up when it arrives, or if fewer than two
 //!   of the buffers it made available are left: QEMU puts an event into a
 //!   buffer the driver made available before, and does not keep it for later.
@@ -47,15 +41,12 @@
 //!   QEMU ignores any other event.
 //!
 //! The ring features, the queue sizes and the configuration space were
-//! compared with QEMU's (`dev/qemu-reference/riscv-virtio-keyboard` and
-//! `pci-virtio-keyboard`). Not modelled: QEMU's other virtio input devices
+//! compared with QEMU's (`dev/qemu-reference/riscv-virtio-keyboard`). Not modelled: QEMU's other virtio input devices
 //! (mouse, tablet, multi-touch, host passthrough) and the `serial` property.
-
-use std::collections::VecDeque;
 
 use serde::Deserialize;
 
-use super::console_output::{console_take, watch_console};
+use super::console_output::InputQueue;
 use super::guest::{guest_read, guest_write};
 use super::virtio::{F_EVENT_IDX, F_INDIRECT_DESC, F_RING_RESET, F_VERSION_1, Queue, VirtioDevice};
 use crate::*;
@@ -124,17 +115,16 @@ pub fn key_code(name: &str) -> Option<u16> {
 pub struct VirtioKeyboardConfigToml {
     /// The physical address of the register window, outside RAM.
     pub base_addr: u64,
-    /// The interrupt line of the transport (`virtio_mmio.rs`), if connected.
-    #[serde(default)]
-    pub irq: Option<u32>,
+    /// The number of its interrupt line (`irq.rs`).
+    pub irq: u32,
     /// What is typed on the keyboard.
     #[serde(default)]
     pub input: Vec<VirtioKeyboardInputToml>,
 }
 
-/// `[[virtio_keyboard.input]]` (or `[[virtio_keyboard_pci.input]]`) in the
-/// KMiri config: QEMU's key `key` goes down (`down = true`) or up, `delay`
-/// ticks of the machine's time after the console has shown `after`.
+/// `[[virtio_keyboard.input]]` in the KMiri config: QEMU's key `key` goes down
+/// (`down = true`) or up, `delay` nanoseconds after the console has shown
+/// `after` (`InputQueue`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VirtioKeyboardInputToml {
@@ -180,14 +170,6 @@ fn event(kind: u16, code: u16, value: u32) -> [u8; 8] {
     bytes
 }
 
-/// An entry of the config's input, its key as a Linux key code.
-struct Input {
-    after: Vec<u8>,
-    delay: u64,
-    code: u16,
-    down: bool,
-}
-
 pub struct VirtioKeyboard {
     entries: Vec<(u8, u8, Vec<u8>)>,
     /// The length of the configuration space (QEMU's `cfg_size`).
@@ -197,16 +179,9 @@ pub struct VirtioKeyboard {
     subsel: u8,
     /// The device's copy of the space (QEMU's `vdev->config`).
     copy: Vec<u8>,
-    /// The entries of the input that have not arrived.
-    input: VecDeque<Input>,
-    /// The device's watch on the console (`console_output.rs`), if an entry
-    /// waits for a text, and the end of what the console showed since the
-    /// previous entry arrived that can still be the start of the next entry's
-    /// text.
-    watcher: Option<usize>,
-    shown: Vec<u8>,
-    /// When the next entry arrives, once its text was shown.
-    due: Option<u64>,
+    /// The keys of the config that have not arrived, each as a Linux key code
+    /// and whether it goes down.
+    input: InputQueue<(u16, bool)>,
     /// The events of each entry that arrived, for the event queue to take now.
     events: Vec<[[u8; 8]; 2]>,
 }
@@ -217,18 +192,10 @@ impl VirtioKeyboard {
     pub fn new(input: &[VirtioKeyboardInputToml]) -> Self {
         let entries = entries();
         let len = HEADER + entries.iter().map(|(_, _, data)| data.len()).max().unwrap_or(0);
-        let watcher = input.iter().any(|entry| !entry.after.is_empty()).then(watch_console);
-        let input = input
-            .iter()
-            .map(|entry| {
-                Input {
-                    after: entry.after.as_bytes().to_vec(),
-                    delay: entry.delay,
-                    code: key_code(&entry.key).expect("the config check knows the key names"),
-                    down: entry.down,
-                }
-            })
-            .collect();
+        let input = InputQueue::new(input.iter().map(|entry| {
+            let code = key_code(&entry.key).expect("the config check knows the key names");
+            (entry.after.as_bytes().to_vec(), entry.delay, (code, entry.down))
+        }));
         VirtioKeyboard {
             entries,
             len,
@@ -236,9 +203,6 @@ impl VirtioKeyboard {
             subsel: 0,
             copy: vec![0; len],
             input,
-            watcher,
-            shown: Vec::new(),
-            due: None,
             events: Vec::new(),
         }
     }
@@ -260,16 +224,6 @@ impl VirtioKeyboard {
         view
     }
 
-    /// What the console showed since the device last looked, kept while an
-    /// entry waits.
-    fn look_at_console(&mut self) {
-        if let Some(watcher) = self.watcher {
-            let bytes = console_take(watcher);
-            if !self.input.is_empty() {
-                self.shown.extend_from_slice(&bytes);
-            }
-        }
-    }
 }
 
 impl VirtioDevice for VirtioKeyboard {
@@ -339,29 +293,11 @@ impl VirtioDevice for VirtioKeyboard {
     }
 
     fn next_input(&self) -> Option<u64> {
-        self.due
+        self.input.due()
     }
 
     fn arrive(&mut self, now: u64, ready: &dyn Fn(usize) -> bool) -> Option<usize> {
-        self.look_at_console();
-        while let Some(next) = self.input.front() {
-            if self.due.is_none() {
-                let found = next.after.is_empty()
-                    || self.shown.windows(next.after.len()).any(|window| window == &next.after[..]);
-                if !found {
-                    // Only the end can still be the start of the text.
-                    let keep = next.after.len().saturating_sub(1).min(self.shown.len());
-                    self.shown.drain(..self.shown.len() - keep);
-                    break;
-                }
-                self.due = Some(now.saturating_add(next.delay));
-            }
-            if self.due.is_some_and(|due| due > now) {
-                break;
-            }
-            let Input { code, down, .. } = self.input.pop_front().unwrap();
-            self.due = None;
-            self.shown.clear();
+        for (code, down) in self.input.arrived(now) {
             if ready(EVENTQ) {
                 self.events
                     .push([event(EV_KEY, code, u32::from(down)), event(EV_SYN, SYN_REPORT, 0)]);

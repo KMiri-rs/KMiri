@@ -1,4 +1,3 @@
-[kmiri user] step 0: ran for 1000 ns
 error: Undefined Behavior: reference not dereferenceable: ALLOC has been freed, so this pointer is dangling
   --> tests/fail/kmiri/user-view-after-return.rs:LL:CC
    |
@@ -15,8 +14,8 @@ LL |         let buf: &[u8] = std::slice::from_raw_parts(at(U + $HEX), $HEX);
 help: ALLOC was deallocated here:
   --> tests/fail/kmiri/../../../dev/test_utils/user_view.rs:LL:CC
    |
-LL |     unsafe { kern_miri_user_step(0, &mut pc, 0, &mut out) };
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     unsafe { user_step::kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

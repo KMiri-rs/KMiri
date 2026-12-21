@@ -90,12 +90,12 @@ const BPP: u32 = 4;
 
 /// `[[virtio_gpu]]` in the KMiri config.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VirtioGpuConfigToml {
     /// The physical address of the register window, outside RAM.
     pub base_addr: u64,
-    /// The PLIC source that the transport's interrupt line is wired to, if any.
-    #[serde(default)]
-    pub irq: Option<u32>,
+    /// The number of its interrupt line (`irq.rs`).
+    pub irq: u32,
     /// Where to keep the image of the scanout, if anywhere.
     #[serde(default)]
     pub screendump: Option<PathBuf>,

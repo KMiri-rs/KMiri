@@ -146,10 +146,6 @@ impl PageTable {
             }
             current_level -= 1;
 
-            if page_table_entry & Self::HUGE_BIT_MASK > 0 {
-                break;
-            }
-
             if page_table_entry & Self::PRESENT_BIT_MASK == 0 {
                 // The PTE is not valid.
                 // log!(
@@ -158,6 +154,10 @@ impl PageTable {
                 //     CodeSection::paddr(current_level as u64)
                 // );
                 return None;
+            }
+
+            if page_table_entry & Self::HUGE_BIT_MASK > 0 {
+                break;
             }
         }
 

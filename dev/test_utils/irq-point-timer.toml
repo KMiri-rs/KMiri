@@ -1,0 +1,9 @@
+page_table = false
+total_mem_size = 0x8000000
+
+# No source: the timer of the CPU expires at the point, block 1 of `outer`,
+# between its two steps.
+[[irq.inject]]
+function = "outer"
+exact = true
+block = 1

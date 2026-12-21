@@ -4,35 +4,21 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::clint::{CLINT_WINDOW, ClintConfigToml};
+use super::clock::ClockConfigToml;
 use super::config::{PhysConfig, page_size};
-use super::pci::{PCI_MAX_BUSES, PCI_MEM32_PER_DEVICE, PCI_MEM64_PER_DEVICE, PciConfigToml};
-use super::pflash_cfi01::PflashCfi01ConfigToml;
-use super::virtio_console::{VIRTIO_CONSOLE_MAX_INPUT, VirtioConsoleConfigToml};
-use super::virtio_net::{VirtioNetConfigToml, parse_mac};
-use super::virtio_pci::{
-    MAX_VECTORS, VirtioBlkPciConfigToml, VirtioConsolePciConfigToml, VirtioKeyboardPciConfigToml,
-    VirtioNetPciConfigToml, VirtioRngPciConfigToml,
-};
-use super::acpi::{ACPI_BLOCK_SIZE, AcpiConfigToml};
-use super::ioapic::{IOAPIC_NUM_PINS, IOAPIC_WINDOW, IoApicConfigToml};
-use super::plic::{PLIC_MAX_SOURCES, PLIC_WINDOW, PlicConfigToml};
-use super::hpet::{HPET_MAX_TIMERS, HPET_WINDOW, HpetConfigToml};
-use super::i8042::{I8042_NUM_IRQS, I8042ConfigToml};
-use super::pit::PitConfigToml;
-use super::isa_debug_exit::IsaDebugExitConfigToml;
-use super::mc146818::{RTC_MAX_BASE, RtcConfigToml};
 use super::cpuid::CpuidConfigToml;
-use super::lapic::{LAPIC_WINDOW, LapicConfigToml};
-use super::uart16550::Uart16550ConfigToml;
+use super::irq::IrqSource;
 use super::virtio_blk::VirtioBlkConfigToml;
-use super::virtio_mmio::VIRTIO_MMIO_WINDOW;
-use super::virtio_mmio_empty::{VIRTIO_MMIO_EMPTY_WINDOW, VirtioMmioEmptyConfigToml};
+use super::virtio_console::{VIRTIO_CONSOLE_MAX_INPUT, VirtioConsoleConfigToml};
 use super::virtio_gpu::VirtioGpuConfigToml;
-use super::virtio_input::{VirtioKeyboardConfigToml, VirtioKeyboardInputToml, key_code};
+use super::virtio_input::{VirtioKeyboardConfigToml, key_code};
+use super::virtio_mmio::VIRTIO_MMIO_WINDOW;
+use super::virtio_mmio_empty::VirtioMmioEmptyConfigToml;
+use super::virtio_net::{VirtioNetConfigToml, parse_mac};
 use super::virtio_rng::VirtioRngConfigToml;
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KMiriConfigToml {
     #[serde(default = "config_page_table")]
     page_table: bool,
@@ -78,58 +64,29 @@ pub struct KMiriConfigToml {
     /// ```
     #[serde(default)]
     user_preferred_symbol: BTreeMap<String, bool>,
-    /// Configuration for KMiri's optional interrupt model.
+    /// The machine's virtual time (`clock.rs`).
+    #[serde(default)]
+    clock: ClockConfigToml,
+    /// Interrupts that the machine raises or holds back on purpose (`irq.rs`,
+    /// `irq_points.rs`).
     #[serde(default)]
     irq: IrqConfigToml,
     /// Configuration for the simulated CPUs.
     #[serde(default)]
     smp: SmpConfigToml,
-    /// A virtio block device on the MMIO transport (`virtio_blk.rs`).
-    #[serde(default)]
-    virtio_blk: Option<VirtioBlkConfigToml>,
-    /// 16550-compatible UARTs (`uart16550.rs`).
-    #[serde(default)]
-    uart16550: Vec<Uart16550ConfigToml>,
-    /// A core-local interruptor: per-CPU timer and software interrupts
-    /// (`clint.rs`).
-    #[serde(default)]
-    clint: Option<ClintConfigToml>,
-    /// A platform-level interrupt controller: the external interrupt of CPU 0
-    /// (`plic.rs`).
-    #[serde(default)]
-    plic: Option<PlicConfigToml>,
-    /// An I/O APIC: the device lines' pins, routed to vectors of CPUs
-    /// (`ioapic.rs`).
-    #[serde(default)]
-    ioapic: Option<IoApicConfigToml>,
-    /// The local APICs of the CPUs, in xAPIC mode (`lapic.rs`).
-    #[serde(default)]
-    lapic: Option<LapicConfigToml>,
-    /// The high precision event timer (`hpet.rs`).
-    #[serde(default)]
-    hpet: Option<HpetConfigToml>,
-    /// The i8042 keyboard controller (`i8042.rs`).
-    #[serde(default)]
-    i8042: Option<I8042ConfigToml>,
-    /// The programmable interval timer (`pit.rs`).
-    #[serde(default)]
-    pit: Option<PitConfigToml>,
-    /// The real-time clock and CMOS memory (`mc146818.rs`).
-    #[serde(default)]
-    rtc: Option<RtcConfigToml>,
-    /// QEMU's device that ends the run with a status the kernel writes
-    /// (`isa_debug_exit.rs`).
-    #[serde(default)]
-    isa_debug_exit: Option<IsaDebugExitConfigToml>,
     /// What the CPUID of the x86 CPUs reports (`cpuid.rs`).
     #[serde(default)]
     cpuid: CpuidConfigToml,
-    /// The ACPI tables of the machine (`acpi.rs`).
-    #[serde(default)]
-    acpi: Option<AcpiConfigToml>,
     /// A TLB for every CPU (`tlb.rs`).
     #[serde(default)]
     tlb: Option<super::TlbConfigToml>,
+    /// Whether the accesses of the devices to memory go through address
+    /// translation, an IOMMU (`dma.rs`).
+    #[serde(default)]
+    dma_translation: bool,
+    /// Virtio block devices on the MMIO transport (`virtio_blk.rs`).
+    #[serde(default)]
+    virtio_blk: Vec<VirtioBlkConfigToml>,
     /// VirtIO MMIO transports without a device (`virtio_mmio_empty.rs`).
     #[serde(default)]
     virtio_mmio_empty: Vec<VirtioMmioEmptyConfigToml>,
@@ -148,27 +105,6 @@ pub struct KMiriConfigToml {
     /// Virtio keyboards on the MMIO transport (`virtio_input.rs`).
     #[serde(default)]
     virtio_keyboard: Vec<VirtioKeyboardConfigToml>,
-    /// CFI flashes with the Intel command set (`pflash_cfi01.rs`).
-    #[serde(default)]
-    pflash_cfi01: Vec<PflashCfi01ConfigToml>,
-    /// A PCI host bridge and bus 0 (`pci.rs`).
-    #[serde(default)]
-    pci: Option<PciConfigToml>,
-    /// Virtio entropy devices on the PCI transport (`virtio_pci.rs`).
-    #[serde(default)]
-    virtio_rng_pci: Vec<VirtioRngPciConfigToml>,
-    /// Virtio block devices on the PCI transport (`virtio_pci.rs`).
-    #[serde(default)]
-    virtio_blk_pci: Vec<VirtioBlkPciConfigToml>,
-    /// Virtio consoles on the PCI transport (`virtio_pci.rs`).
-    #[serde(default)]
-    virtio_console_pci: Vec<VirtioConsolePciConfigToml>,
-    /// Virtio network devices on the PCI transport (`virtio_pci.rs`).
-    #[serde(default)]
-    virtio_net_pci: Vec<VirtioNetPciConfigToml>,
-    /// Virtio keyboards on the PCI transport (`virtio_pci.rs`).
-    #[serde(default)]
-    virtio_keyboard_pci: Vec<VirtioKeyboardPciConfigToml>,
     /// Optional firmware memory map entries (`[[memory_map]]`).
     /// Ranges omitted below `total_mem_size` are non-RAM holes.
     /// When omitted, KMiri uses a default map with a firmware hole and a reserved
@@ -187,52 +123,6 @@ pub struct KMiriConfigToml {
     /// (`shims/kmiri_user.rs`).
     #[serde(default)]
     user: Option<UserToml>,
-    /// The values the CPU registers have at kernel entry (`mirch/cpu_regs.rs`).
-    #[serde(default)]
-    cpu_reg: Vec<CpuRegToml>,
-}
-
-/// A class of the CPU registers of `mirch/cpu_regs.rs`; its number is the
-/// `kind` argument of `kern_miri_cpu_reg_read`/`kern_miri_cpu_reg_write`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CpuRegKind {
-    /// 0: a model-specific register; the index is its number.
-    Msr,
-    /// 1: control register CR`index` (not CR3).
-    Cr,
-    /// 2: extended control register XCR`index`.
-    Xcr,
-    /// 3: the descriptor table registers: 0/1 the GDTR base/limit, 2/3 the
-    /// IDTR base/limit.
-    Dtr,
-    /// 4: the selectors: 0 ES, 1 CS, 2 SS, 3 DS, 4 FS, 5 GS, 6 TR, 7 LDTR.
-    Sel,
-    /// 5: debug register DR`index`.
-    Dr,
-}
-
-impl CpuRegKind {
-    pub fn from_number(n: u32) -> Option<Self> {
-        Some(match n {
-            0 => Self::Msr,
-            1 => Self::Cr,
-            2 => Self::Xcr,
-            3 => Self::Dtr,
-            4 => Self::Sel,
-            5 => Self::Dr,
-            _ => return None,
-        })
-    }
-}
-
-/// `[[cpu_reg]]`: the value of a CPU register at kernel entry, on every CPU.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CpuRegToml {
-    pub kind: CpuRegKind,
-    pub index: u32,
-    pub value: u64,
 }
 
 /// `[initrd]`: a file that the boot loader puts in memory for the kernel.
@@ -613,12 +503,12 @@ pub enum IrqUnit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IrqInjectMode {
-    /// Raise the vector at the point.
+    /// Raise the interrupt at the point.
     #[default]
     Raise,
-    /// Hold back the interrupts of the vector that the machine raises (an
-    /// IPI, a device interrupt) until the point is reached, then deliver them
-    /// there; after `max_hold_steps` steps of holding, deliver them anyway.
+    /// Hold back the interrupts of the source that the machine raises until
+    /// the point is reached, then deliver them there; after `max_hold_steps`
+    /// steps of holding, deliver them anyway.
     Hold,
 }
 
@@ -627,7 +517,7 @@ pub enum IrqInjectMode {
 /// block `block` of a function whose name contains `function` (with `exact`:
 /// whose name is `function`), the
 /// `occurrence`-th time a CPU reaches that point with interrupts enabled and
-/// outside any handler, and only while a function whose name contains
+/// able to take the interrupt (`irq_points.rs`), and only while a function whose name contains
 /// `within`, if given, is on the stack. Each entry counts the reaches of its
 /// point by itself; when two entries at one point are due at the same reach,
 /// the first in the config is delivered there and the other at the next reach
@@ -635,11 +525,10 @@ pub enum IrqInjectMode {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IrqInjectToml {
-    /// The vector. Without one the entry raises the timer interrupt, as the
-    /// injection counters of `[irq]` do: the CPU's local timer expires at the
-    /// point (`MiriMachine::local_timer`).
-    #[serde(default)]
-    pub vector: Option<u8>,
+    /// The interrupt: `"timer"` (the default), `"ipi"` (only to hold back) or
+    /// the number of a device's line.
+    #[serde(default = "default_source")]
+    pub source: IrqSource,
     pub function: String,
     /// The function's name is `function`, rather than containing it. The
     /// closures of a function have names that start with its name
@@ -659,6 +548,10 @@ pub struct IrqInjectToml {
     pub max_hold_steps: u64,
 }
 
+fn default_source() -> IrqSource {
+    IrqSource::Timer
+}
+
 fn default_occurrence() -> u64 {
     1
 }
@@ -668,28 +561,20 @@ fn default_max_hold_steps() -> u64 {
 }
 
 /// Configuration for deterministic and randomized interrupt injection.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct IrqConfigToml {
-    enabled: bool,
-    /// Whether the boot CPU starts with interrupts enabled. Hardware leaves
-    /// reset with them masked, as CPUs started by `kern_miri_start_cpu`
-    /// already do; `true` keeps the earlier behaviour.
-    enabled_at_start: bool,
     /// What the three injection counters below count. Each gives the CPU a
-    /// timer interrupt: its local timer (of the CLINT or its local APIC)
-    /// expires early, with time moving on to when it expires, if it runs and
-    /// its interrupt is not masked (`MiriMachine::maybe_queue_timer_irq`).
-    /// They start to act on a CPU once it has taken a first interrupt of its
-    /// timer: they shorten the wait between two ticks, and leave alone a
-    /// timer that the kernel does not use as its tick yet.
+    /// timer interrupt: its timer expires early, with time moving on to its
+    /// deadline, if it is on (`MiriMachine::raise_irq`).
     unit: IrqUnit,
     tick_interval_basic_blocks: u64,
     inject_at_basic_blocks: Vec<u64>,
     random_injection_rate: f64,
-    /// The vectors a random injection picks from, uniformly. Empty means the
-    /// CPU's local timer, which expires early as for the other counters.
-    random_vectors: Vec<u8>,
+    /// The interrupts a random injection picks from, uniformly: `"timer"` or
+    /// the number of a device's line, which is raised once if the CPU could
+    /// take it. Empty means the timer.
+    random_sources: Vec<IrqSource>,
     random_seed: u64,
     /// Interrupts delivered at program points.
     inject: Vec<IrqInjectToml>,
@@ -700,33 +585,7 @@ pub struct IrqConfigToml {
     trace: bool,
 }
 
-impl Default for IrqConfigToml {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            enabled_at_start: true,
-            unit: IrqUnit::BasicBlock,
-            tick_interval_basic_blocks: 0,
-            inject_at_basic_blocks: Vec::new(),
-            random_injection_rate: 0.0,
-            random_vectors: Vec::new(),
-            random_seed: 0,
-            inject: Vec::new(),
-            list_points: Vec::new(),
-            trace: false,
-        }
-    }
-}
-
 impl IrqConfigToml {
-    pub fn enabled(&self) -> bool {
-        self.enabled
-    }
-
-    pub fn enabled_at_start(&self) -> bool {
-        self.enabled_at_start
-    }
-
     pub fn tick_interval_basic_blocks(&self) -> u64 {
         self.tick_interval_basic_blocks
     }
@@ -747,8 +606,8 @@ impl IrqConfigToml {
         self.unit
     }
 
-    pub fn random_vectors(&self) -> &[u8] {
-        &self.random_vectors
+    pub fn random_sources(&self) -> &[IrqSource] {
+        &self.random_sources
     }
 
     pub fn inject(&self) -> &[IrqInjectToml] {
@@ -780,13 +639,9 @@ impl KMiriConfigToml {
             let invalid = |section: &str, err: String| {
                 format!("invalid `{section}` in `{}`: {err}", path.display())
             };
-            if let Some(blk) = &mut config.virtio_blk {
+            for blk in &mut config.virtio_blk {
                 super::virtio_blk::load_disk_image(dir, &blk.file, &mut blk.capacity_sectors, &mut blk.image)
-                    .map_err(|err| invalid("[virtio_blk]", err))?;
-            }
-            for blk in &mut config.virtio_blk_pci {
-                super::virtio_blk::load_disk_image(dir, &blk.file, &mut blk.capacity_sectors, &mut blk.image)
-                    .map_err(|err| invalid("[[virtio_blk_pci]]", err))?;
+                    .map_err(|err| invalid("[[virtio_blk]]", err))?;
             }
         }
         if let Some(user) = &mut config.user {
@@ -863,19 +718,28 @@ impl KMiriConfigToml {
             if inject.function.is_empty()
                 || inject.within.as_ref().is_some_and(|w| w.is_empty())
                 || inject.occurrence == 0
-                || (inject.mode == IrqInjectMode::Hold && inject.vector.is_none())
             {
                 return Err(format!(
-                    "invalid `[[irq.inject]]` #{i} in `{}`: `function` and `within` must not be empty, `occurrence` counts from 1, and `mode = \"hold\"` needs a `vector`",
+                    "invalid `[[irq.inject]]` #{i} in `{}`: `function` and `within` must not be empty, and `occurrence` counts from 1",
                     path.display()
                 ));
             }
         }
-        if !config.irq.enabled
-            && (!config.irq.inject.is_empty() || !config.irq.random_vectors.is_empty())
-        {
+        let raised = config
+            .irq
+            .inject
+            .iter()
+            .filter(|inject| inject.mode == IrqInjectMode::Raise)
+            .map(|inject| inject.source);
+        if raised.chain(config.irq.random_sources.iter().copied()).any(|s| s == IrqSource::Ipi) {
             return Err(format!(
-                "invalid `[irq]` in `{}`: `inject` and `random_vectors` need `enabled = true`",
+                "invalid `[irq]` in `{}`: an inter-processor interrupt that no CPU sent cannot arrive, so `source = \"ipi\"` needs `mode = \"hold\"`, and `random_sources` cannot have it",
+                path.display()
+            ));
+        }
+        if config.clock.nanos_per_basic_block() == 0 {
+            return Err(format!(
+                "invalid `[clock].nanos_per_basic_block` in `{}`: expected at least 1",
                 path.display()
             ));
         }
@@ -915,316 +779,77 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
-        if let Some(blk) = &config.virtio_blk
-            && (!config.page_table
-                || blk.mmio_base < config.total_mem_size
-                || !blk.mmio_base.is_multiple_of(VIRTIO_MMIO_WINDOW)
-                || blk.capacity_sectors.checked_mul(512).is_none_or(|size| size > config.total_mem_size))
-        {
-            return Err(format!(
-                "invalid `[virtio_blk]` in `{}`: the device needs `page_table = true`, `mmio_base` must be outside RAM and aligned to {VIRTIO_MMIO_WINDOW:#x}, and the disk no larger than RAM",
-                path.display()
-            ));
-        }
-        if config.uart16550.iter().any(|uart| {
-            uart.reg_shift > 8 || uart.base_addr.checked_add(8 << uart.reg_shift).is_none()
+        if config.virtio_blk.iter().any(|blk| {
+            blk.capacity_sectors.checked_mul(512).is_none_or(|size| size > config.total_mem_size)
         }) {
             return Err(format!(
-                "invalid `[[uart16550]]` in `{}`: `reg_shift` must be at most 8 and the register window must fit in the address space",
+                "invalid `[[virtio_blk]]` in `{}`: the disk must be no larger than RAM",
                 path.display()
             ));
         }
-        if let Some(clint) = &config.clint
-            && (!config.irq.enabled()
-                || clint.basic_blocks_per_tick == 0
-                || clint.base_addr.checked_add(CLINT_WINDOW).is_none())
-        {
+        if config.virtio_console.iter().any(|console| {
+            console.input.iter().map(|input| input.bytes.len()).sum::<usize>()
+                > VIRTIO_CONSOLE_MAX_INPUT
+        }) {
             return Err(format!(
-                "invalid `[clint]` in `{}`: the CLINT needs `[irq] enabled = true`, `basic_blocks_per_tick` must be at least 1, and the register window must fit in the address space",
+                "invalid `[[virtio_console]]` in `{}`: the `bytes` of the input are at most {VIRTIO_CONSOLE_MAX_INPUT} in all",
                 path.display()
             ));
         }
-        if let Some(plic) = &config.plic
-            && (!config.irq.enabled()
-                || plic.num_sources >= PLIC_MAX_SOURCES
-                || plic.base_addr.checked_add(PLIC_WINDOW).is_none())
-        {
+        if config.virtio_net.iter().any(|net| parse_mac(&net.mac).is_none()) {
             return Err(format!(
-                "invalid `[plic]` in `{}`: the PLIC needs `[irq] enabled = true`, `num_sources` must be below {PLIC_MAX_SOURCES}, and the register window must fit in the address space",
-                path.display()
-            ));
-        }
-        if let Some(ioapic) = &config.ioapic {
-            // The I/O APIC delivers one interrupt per assertion of a line
-            // (`Device::irq_asserts`), which the virtio MMIO transport counts
-            // and the 16550 UART does not.
-            let lines = config
-                .virtio_blk
-                .iter()
-                .filter_map(|blk| blk.irq)
-                .chain(config.virtio_rng.iter().filter_map(|rng| rng.irq))
-                .chain(config.virtio_console.iter().filter_map(|console| console.irq))
-                .chain(config.virtio_net.iter().filter_map(|net| net.irq))
-                .chain(config.virtio_gpu.iter().filter_map(|gpu| gpu.irq))
-                .chain(config.virtio_keyboard.iter().filter_map(|keyboard| keyboard.irq));
-            if !config.irq.enabled()
-                || config.plic.is_some()
-                || ioapic.base_addr.checked_add(IOAPIC_WINDOW).is_none()
-                || config.uart16550.iter().any(|uart| uart.irq.is_some())
-                || lines.into_iter().any(|line| line >= IOAPIC_NUM_PINS)
-            {
-                return Err(format!(
-                    "invalid `[ioapic]` in `{}`: the I/O APIC needs `[irq] enabled = true` and no `[plic]`, the register window must fit in the address space, a device line must be below {IOAPIC_NUM_PINS}, and a `[[uart16550]]` cannot have an `irq` (its assertions are not counted)",
-                    path.display()
-                ));
-            }
-        }
-        if let Some(hpet) = &config.hpet
-            && (!(3..=HPET_MAX_TIMERS).contains(&hpet.timers)
-                || hpet.intcap >> IOAPIC_NUM_PINS != 0
-                || hpet.base_addr.checked_add(HPET_WINDOW).is_none())
-        {
-            return Err(format!(
-                "invalid `[hpet]` in `{}`: `timers` must be 3 to {HPET_MAX_TIMERS}, `intcap` can only name I/O APIC pins below {IOAPIC_NUM_PINS}, and the register window must fit in the address space",
-                path.display()
-            ));
-        }
-        if let Some(exit) = &config.isa_debug_exit
-            && (exit.iosize == 0 || u32::from(exit.iobase) + u32::from(exit.iosize) > 0x1_0000)
-        {
-            return Err(format!(
-                "invalid `[isa_debug_exit]` in `{}`: `iosize` ports at `iobase` must be at least one port, below 0x10000",
-                path.display()
-            ));
-        }
-        if let Some(rtc) = &config.rtc
-            && rtc.base.is_some_and(|base| !(0..=RTC_MAX_BASE).contains(&base))
-        {
-            return Err(format!(
-                "invalid `[rtc]` in `{}`: `base` must be 0 to {RTC_MAX_BASE} seconds since the Unix epoch",
-                path.display()
-            ));
-        }
-        if let Some(i8042) = &config.i8042
-            && (i8042.kbd_irq >= I8042_NUM_IRQS || i8042.mouse_irq >= I8042_NUM_IRQS)
-        {
-            return Err(format!(
-                "invalid `[i8042]` in `{}`: `kbd_irq` and `mouse_irq` must be ISA interrupt lines, below {I8042_NUM_IRQS}",
-                path.display()
-            ));
-        }
-        if let Some(acpi) = &config.acpi
-            && (config.ioapic.is_none()
-                || acpi.base_addr.is_some_and(|base| base % ACPI_BLOCK_SIZE as u64 != 0))
-        {
-            return Err(format!(
-                "invalid `[acpi]` in `{}`: the MADT describes the `[ioapic]`, which is missing, or `base_addr` is not page-aligned",
-                path.display()
-            ));
-        }
-        if config
-            .virtio_mmio_empty
-            .iter()
-            .any(|transport| transport.base_addr.checked_add(VIRTIO_MMIO_EMPTY_WINDOW).is_none())
-        {
-            return Err(format!(
-                "invalid `[[virtio_mmio_empty]]` in `{}`: the register window must fit in the address space",
-                path.display()
-            ));
-        }
-        if config
-            .virtio_console
-            .iter()
-            .any(|console| console.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
-            || config
-                .virtio_console
-                .iter()
-                .map(|console| &console.input)
-                .chain(config.virtio_console_pci.iter().map(|console| &console.input))
-                .any(|input| input.len() > VIRTIO_CONSOLE_MAX_INPUT)
-        {
-            return Err(format!(
-                "invalid `[[virtio_console]]` or `[[virtio_console_pci]]` in `{}`: the register window must fit in the address space, and `input` holds at most {VIRTIO_CONSOLE_MAX_INPUT} bytes",
-                path.display()
-            ));
-        }
-        if config.virtio_net.iter().any(|net| net.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
-            || config
-                .virtio_net
-                .iter()
-                .map(|net| &net.mac)
-                .chain(config.virtio_net_pci.iter().map(|net| &net.mac))
-                .any(|mac| parse_mac(mac).is_none())
-        {
-            return Err(format!(
-                "invalid `[[virtio_net]]` or `[[virtio_net_pci]]` in `{}`: the register window must fit in the address space, and `mac` is six bytes as `52:54:00:12:34:56`",
-                path.display()
-            ));
-        }
-        if config
-            .virtio_rng
-            .iter()
-            .any(|rng| rng.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
-        {
-            return Err(format!(
-                "invalid `[[virtio_rng]]` in `{}`: the register window must fit in the address space",
+                "invalid `[[virtio_net]]` in `{}`: `mac` is six bytes as `52:54:00:12:34:56`",
                 path.display()
             ));
         }
         if config
             .virtio_keyboard
             .iter()
-            .any(|keyboard| keyboard.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
-            || config
-                .virtio_keyboard
-                .iter()
-                .flat_map(|keyboard| &keyboard.input)
-                .chain(config.virtio_keyboard_pci.iter().flat_map(|keyboard| &keyboard.input))
-                .any(|input: &VirtioKeyboardInputToml| key_code(&input.key).is_none())
+            .flat_map(|keyboard| &keyboard.input)
+            .any(|input| key_code(&input.key).is_none())
         {
             return Err(format!(
-                "invalid `[[virtio_keyboard]]` or `[[virtio_keyboard_pci]]` in `{}`: the register window must fit in the address space, and a `key` is a name of QEMU's `QKeyCode` other than `unmapped` (as `up` or `ret`)",
-                path.display()
-            ));
-        }
-        if config
-            .virtio_gpu
-            .iter()
-            .any(|gpu| gpu.base_addr.checked_add(VIRTIO_MMIO_WINDOW).is_none())
-        {
-            return Err(format!(
-                "invalid `[[virtio_gpu]]` in `{}`: the register window must fit in the address space",
-                path.display()
-            ));
-        }
-        if let Some(flash) = config.pflash_cfi01.iter().find(|flash| {
-            flash.base_addr.checked_add(flash.size).is_none()
-                || !flash.sector_size.is_power_of_two()
-                || !flash.size.is_multiple_of(flash.sector_size)
-                || !flash.base_addr.is_multiple_of(flash.sector_size)
-                || !matches!(flash.device_width, 1 | 2 | 4)
-                || !config.kalloc.iter().any(|kalloc| {
-                    kalloc.base_addr as u64 == flash.base_addr && kalloc.size as u64 == flash.size
-                })
-        }) {
-            return Err(format!(
-                "invalid `[[pflash_cfi01]]` at {:#x} in `{}`: the window must fit in the address space, `sector_size` must be a power of two that divides `base_addr` and `size`, `device_width` must be 1, 2 or 4, and a `[[kalloc]]` region with the same `base_addr` and `size` must hold the array",
-                flash.base_addr,
-                path.display()
-            ));
-        }
-        let pci_slots: Vec<u8> = config
-            .virtio_rng_pci
-            .iter()
-            .map(|rng| rng.slot)
-            .chain(config.virtio_blk_pci.iter().map(|blk| blk.slot))
-            .chain(config.virtio_console_pci.iter().map(|console| console.slot))
-            .chain(config.virtio_net_pci.iter().map(|net| net.slot))
-            .chain(config.virtio_keyboard_pci.iter().map(|keyboard| keyboard.slot))
-            .collect();
-        let mut distinct = pci_slots.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        if config.pci.is_none() && !pci_slots.is_empty()
-            || pci_slots.iter().any(|slot| !(1..32).contains(slot))
-            || distinct.len() != pci_slots.len()
-            || config.virtio_rng_pci.iter().any(|rng| !(1..=MAX_VECTORS).contains(&rng.vectors))
-            || config.virtio_blk_pci.iter().any(|blk| !(1..=MAX_VECTORS).contains(&blk.vectors))
-            || config.virtio_console_pci.iter().any(|console| !(1..=MAX_VECTORS).contains(&console.vectors))
-            || config.virtio_net_pci.iter().any(|net| !(1..=MAX_VECTORS).contains(&net.vectors))
-            || config
-                .virtio_keyboard_pci
-                .iter()
-                .any(|keyboard| !(1..=MAX_VECTORS).contains(&keyboard.vectors))
-            || config.virtio_blk_pci.iter().any(|blk| {
-                blk.capacity_sectors.checked_mul(512).is_none_or(|size| size > config.total_mem_size)
-            })
-        {
-            return Err(format!(
-                "invalid PCI devices in `{}`: they need `[pci]`, each in its own `slot` from 1 to 31, 1 to {MAX_VECTORS} `vectors`, and a disk no larger than RAM",
-                path.display()
-            ));
-        }
-        if let Some(pci) = &config.pci
-            && (!config.page_table
-                || !(1..=PCI_MAX_BUSES).contains(&pci.buses)
-                || !pci.ecam_base.is_multiple_of(pci.ecam_size().next_power_of_two())
-                || pci.ecam_base < config.total_mem_size
-                || pci.ecam_base.checked_add(pci.ecam_size()).is_none()
-                || pci.mem32_base < config.total_mem_size
-                || pci.mem64_base < config.total_mem_size
-                || !pci.mem32_base.is_multiple_of(PCI_MEM32_PER_DEVICE)
-                || !pci.mem64_base.is_multiple_of(PCI_MEM64_PER_DEVICE)
-                || pci_devices(&config) as u64 * PCI_MEM32_PER_DEVICE > u64::MAX - pci.mem32_base
-                || pci_devices(&config) as u64 * PCI_MEM64_PER_DEVICE > u64::MAX - pci.mem64_base)
-        {
-            return Err(format!(
-                "invalid `[pci]` in `{}`: it needs `page_table = true`, 1 to {PCI_MAX_BUSES} `buses`, `ecam_base` aligned to the window of the buses (1 MiB each, rounded up to a power of two), `mem32_base` to {PCI_MEM32_PER_DEVICE:#x} and `mem64_base` to {PCI_MEM64_PER_DEVICE:#x}, and every address outside RAM and below the end of the address space",
+                "invalid `[[virtio_keyboard]]` in `{}`: a `key` is a name of QEMU's `QKeyCode` other than `unmapped` (as `up` or `ret`)",
                 path.display()
             ));
         }
         // The device bus (`bus.rs`) sends an access to the one device whose
-        // window it overlaps.
-        let mut windows: Vec<(u64, u64, &str)> = Vec::new();
-        if let Some(blk) = &config.virtio_blk {
-            windows.push((blk.mmio_base, VIRTIO_MMIO_WINDOW, "[virtio_blk]"));
+        // window it overlaps, and a line (`irq.rs`) has one device.
+        let mut devices = config.devices();
+        devices.sort_unstable();
+        for (n, &(base, irq, name)) in devices.iter().enumerate() {
+            let invalid = |what: String| {
+                Err(format!("invalid `[[{name}]]` at {base:#x} in `{}`: {what}", path.display()))
+            };
+            if (config.page_table && base < config.total_mem_size)
+                || !base.is_multiple_of(VIRTIO_MMIO_WINDOW)
+                || base.checked_add(VIRTIO_MMIO_WINDOW).is_none()
+            {
+                return invalid(format!(
+                    "`base_addr` must be outside RAM and aligned to {VIRTIO_MMIO_WINDOW:#x}"
+                ));
+            }
+            for &(other_base, other_irq, other) in &devices[..n] {
+                if other_base == base {
+                    return invalid(format!("a `[[{other}]]` has the same registers"));
+                }
+                if other_irq == irq {
+                    return invalid(format!(
+                        "the `[[{other}]]` at {other_base:#x} is on the same interrupt line, {irq}"
+                    ));
+                }
+            }
         }
-        for uart in config.uart16550.iter().filter(|uart| uart.port_base.is_none()) {
-            windows.push((uart.base_addr, 8 << uart.reg_shift, "[[uart16550]]"));
-        }
-        if let Some(clint) = &config.clint {
-            windows.push((clint.base_addr, CLINT_WINDOW, "[clint]"));
-        }
-        if let Some(plic) = &config.plic {
-            windows.push((plic.base_addr, PLIC_WINDOW, "[plic]"));
-        }
-        if let Some(ioapic) = &config.ioapic {
-            windows.push((ioapic.base_addr, IOAPIC_WINDOW, "[ioapic]"));
-        }
-        if let Some(lapic) = &config.lapic {
-            windows.push((lapic.base_addr, LAPIC_WINDOW, "[lapic]"));
-        }
-        if let Some(hpet) = &config.hpet {
-            windows.push((hpet.base_addr, HPET_WINDOW, "[hpet]"));
-        }
-        for transport in &config.virtio_mmio_empty {
-            windows.push((transport.base_addr, VIRTIO_MMIO_EMPTY_WINDOW, "[[virtio_mmio_empty]]"));
-        }
-        for rng in &config.virtio_rng {
-            windows.push((rng.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_rng]]"));
-        }
-        for console in &config.virtio_console {
-            windows.push((console.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_console]]"));
-        }
-        for net in &config.virtio_net {
-            windows.push((net.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_net]]"));
-        }
-        for gpu in &config.virtio_gpu {
-            windows.push((gpu.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_gpu]]"));
-        }
-        for keyboard in &config.virtio_keyboard {
-            windows.push((keyboard.base_addr, VIRTIO_MMIO_WINDOW, "[[virtio_keyboard]]"));
-        }
-        for flash in &config.pflash_cfi01 {
-            windows.push((flash.base_addr, flash.size, "[[pflash_cfi01]]"));
-        }
-        if let Some(pci) = &config.pci {
-            windows.push((pci.ecam_base, pci.ecam_size(), "[pci]"));
-            // The BARs the machine assigns to the devices.
-            let n = pci_devices(&config) as u64;
-            windows.push((pci.mem32_base, n * PCI_MEM32_PER_DEVICE, "[pci] mem32_base"));
-            windows.push((pci.mem64_base, n * PCI_MEM64_PER_DEVICE, "[pci] mem64_base"));
-        }
-        windows.sort_unstable();
-        if let Some(pair) = windows.windows(2).find(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
-            return Err(format!(
-                "invalid devices in `{}`: the register windows of `{}` at {:#x} and `{}` at {:#x} overlap",
-                path.display(),
-                pair[0].2,
-                pair[0].0,
-                pair[1].2,
-                pair[1].0
-            ));
+        let injected = config.irq.inject.iter().map(|inject| inject.source);
+        for source in injected.chain(config.irq.random_sources.iter().copied()) {
+            if let IrqSource::Line(line) = source
+                && !devices.iter().any(|&(_, irq, _)| irq == line)
+            {
+                return Err(format!(
+                    "invalid `[irq]` in `{}`: no device is on interrupt line {line}",
+                    path.display()
+                ));
+            }
         }
         if !config.memory_map.is_empty() {
             let page = page_size() as u64;
@@ -1375,56 +1000,33 @@ impl KMiriConfigToml {
         &self.smp
     }
 
-    pub fn virtio_blk(&self) -> Option<&VirtioBlkConfigToml> {
-        self.virtio_blk.as_ref()
+    pub fn clock(&self) -> &ClockConfigToml {
+        &self.clock
     }
 
-    pub fn uart16550(&self) -> &[Uart16550ConfigToml] {
-        &self.uart16550
+    /// The devices, each with the address of its registers, its interrupt line
+    /// and the name of its section.
+    fn devices(&self) -> Vec<(u64, u32, &'static str)> {
+        let blk = self.virtio_blk.iter().map(|d| (d.base_addr, d.irq, "virtio_blk"));
+        let rng = self.virtio_rng.iter().map(|d| (d.base_addr, d.irq, "virtio_rng"));
+        let console = self.virtio_console.iter().map(|d| (d.base_addr, d.irq, "virtio_console"));
+        let net = self.virtio_net.iter().map(|d| (d.base_addr, d.irq, "virtio_net"));
+        let gpu = self.virtio_gpu.iter().map(|d| (d.base_addr, d.irq, "virtio_gpu"));
+        let keyboard = self.virtio_keyboard.iter().map(|d| (d.base_addr, d.irq, "virtio_keyboard"));
+        let empty = self.virtio_mmio_empty.iter().map(|d| (d.base_addr, d.irq, "virtio_mmio_empty"));
+        blk.chain(rng).chain(console).chain(net).chain(gpu).chain(keyboard).chain(empty).collect()
     }
 
-    pub fn clint(&self) -> Option<&ClintConfigToml> {
-        self.clint.as_ref()
+    pub fn dma_translation(&self) -> bool {
+        self.dma_translation
     }
 
-    pub fn plic(&self) -> Option<&PlicConfigToml> {
-        self.plic.as_ref()
-    }
-
-    pub fn ioapic(&self) -> Option<&IoApicConfigToml> {
-        self.ioapic.as_ref()
-    }
-
-    pub fn lapic(&self) -> Option<&LapicConfigToml> {
-        self.lapic.as_ref()
-    }
-
-    pub fn hpet(&self) -> Option<&HpetConfigToml> {
-        self.hpet.as_ref()
-    }
-
-    pub fn i8042(&self) -> Option<&I8042ConfigToml> {
-        self.i8042.as_ref()
-    }
-
-    pub fn pit(&self) -> Option<&PitConfigToml> {
-        self.pit.as_ref()
-    }
-
-    pub fn rtc(&self) -> Option<&RtcConfigToml> {
-        self.rtc.as_ref()
-    }
-
-    pub fn isa_debug_exit(&self) -> Option<&IsaDebugExitConfigToml> {
-        self.isa_debug_exit.as_ref()
+    pub fn virtio_blk(&self) -> &[VirtioBlkConfigToml] {
+        &self.virtio_blk
     }
 
     pub fn cpuid(&self) -> &CpuidConfigToml {
         &self.cpuid
-    }
-
-    pub fn acpi(&self) -> Option<&AcpiConfigToml> {
-        self.acpi.as_ref()
     }
 
     pub fn initrd(&self) -> Option<&InitrdToml> {
@@ -1437,10 +1039,6 @@ impl KMiriConfigToml {
 
     pub fn user(&self) -> Option<&UserToml> {
         self.user.as_ref()
-    }
-
-    pub fn cpu_regs(&self) -> &[CpuRegToml] {
-        &self.cpu_reg
     }
 
     pub fn tlb_enabled(&self) -> bool {
@@ -1469,34 +1067,6 @@ impl KMiriConfigToml {
 
     pub fn virtio_keyboard(&self) -> &[VirtioKeyboardConfigToml] {
         &self.virtio_keyboard
-    }
-
-    pub fn pci(&self) -> Option<&PciConfigToml> {
-        self.pci.as_ref()
-    }
-
-    pub fn virtio_rng_pci(&self) -> &[VirtioRngPciConfigToml] {
-        &self.virtio_rng_pci
-    }
-
-    pub fn virtio_blk_pci(&self) -> &[VirtioBlkPciConfigToml] {
-        &self.virtio_blk_pci
-    }
-
-    pub fn virtio_console_pci(&self) -> &[VirtioConsolePciConfigToml] {
-        &self.virtio_console_pci
-    }
-
-    pub fn virtio_net_pci(&self) -> &[VirtioNetPciConfigToml] {
-        &self.virtio_net_pci
-    }
-
-    pub fn virtio_keyboard_pci(&self) -> &[VirtioKeyboardPciConfigToml] {
-        &self.virtio_keyboard_pci
-    }
-
-    pub fn pflash_cfi01(&self) -> &[PflashCfi01ConfigToml] {
-        &self.pflash_cfi01
     }
 }
 
@@ -1637,6 +1207,8 @@ fn user_program() {
 fn layout() {
     let config: KMiriConfigToml = basic_toml::from_str(
         "
+total_mem_size = 0x8000000
+
 [layout]
 _stext   = 0x80000000
 _etext   = 0x8001b600
@@ -1658,36 +1230,50 @@ _eappmem = 0x80400000
 
 #[test]
 fn irq_defaults_and_values() {
-    let config: KMiriConfigToml = basic_toml::from_str("total_mem_size = 0x8000000\n").unwrap();
-    assert!(!config.irq().enabled());
+    let parse = |text: &str| {
+        basic_toml::from_str::<KMiriConfigToml>(&format!("total_mem_size = 0x8000000\n{text}"))
+    };
+    let config = parse("").unwrap();
+    assert_eq!(config.irq().tick_interval_basic_blocks(), 0);
+    assert_eq!(config.clock().nanos_per_basic_block(), 1);
 
-    let config: KMiriConfigToml = basic_toml::from_str(
+    let config = parse(
         r#"
-total_mem_size = 0x8000000
+[clock]
+nanos_per_basic_block = 100
 
 [irq]
-enabled = true
 tick_interval_basic_blocks = 8
 inject_at_basic_blocks = [12, 20]
 random_injection_rate = 0.25
 random_seed = 7
+random_sources = ["timer", 5]
 trace = true
+
+[[irq.inject]]
+function = "f"
+block = 0
+
+[[irq.inject]]
+source = "ipi"
+mode = "hold"
+function = "f"
+block = 0
 "#,
     )
     .unwrap();
-    assert!(config.irq().enabled());
+    assert_eq!(config.clock().nanos_per_basic_block(), 100);
     assert_eq!(config.irq().tick_interval_basic_blocks(), 8);
     assert_eq!(config.irq().inject_at_basic_blocks(), [12, 20]);
     assert_eq!(config.irq().random_injection_rate(), 0.25);
     assert_eq!(config.irq().random_seed(), 7);
+    assert_eq!(config.irq().random_sources(), [IrqSource::Timer, IrqSource::Line(5)]);
+    assert_eq!(config.irq().inject()[0].source, IrqSource::Timer);
+    assert_eq!(config.irq().inject()[1].source, IrqSource::Ipi);
     assert!(config.irq().trace());
-}
 
-/// The number of PCI devices the config has.
-fn pci_devices(config: &KMiriConfigToml) -> usize {
-    config.virtio_rng_pci.len()
-        + config.virtio_blk_pci.len()
-        + config.virtio_console_pci.len()
-        + config.virtio_net_pci.len()
-        + config.virtio_keyboard_pci.len()
+    // Keys and sections that are gone.
+    for text in ["[irq]\nenabled = true\n", "[clint]\nbase_addr = 0x2000000\n"] {
+        assert!(parse(text).unwrap_err().to_string().contains("unknown field"));
+    }
 }

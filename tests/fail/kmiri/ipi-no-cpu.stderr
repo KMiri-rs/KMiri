@@ -1,0 +1,16 @@
+error: abnormal termination: `kern_miri_ipi_send`: there is no CPU 2: the machine has 2 CPUs
+  --> tests/fail/kmiri/../../../dev/test_utils/irq.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_ipi_send(cpu) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+   |
+   = note: stack backtrace:
+           0: irq::send_ipi
+               at tests/fail/kmiri/../../../dev/test_utils/irq.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/ipi-no-cpu.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

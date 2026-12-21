@@ -1,9 +1,8 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-keyboard.toml -Zmiri-permissive-provenance
 
 //! A virtio keyboard as QEMU's `virtio-keyboard-device`: the configuration a
-//! driver queries, the keys of the config arriving once the UART has shown
-//! their text, or once the kernel has printed it itself, an entry lost for want
-//! of buffers, and the status queue.
+//! driver queries, the keys of the config arriving once the kernel has
+//! printed their text, an entry lost for want of buffers, and the status queue.
 
 #[path = "../../../dev/test_utils/virtio_console.rs"]
 mod utils;
@@ -13,15 +12,12 @@ use std::hint::spin_loop;
 use utils::*;
 
 unsafe extern "Rust" {
-    /// Where a kernel prints by itself under KMiri (as OSTD's `early_print`
-    /// does), seen by no device.
-    fn miri_write_to_stdout(bytes: &[u8]);
+    fn kern_miri_console_write(ptr: *const u8, len: usize);
 }
 
 const INPUT: u32 = 18;
 const EVENTQ: usize = 0;
 const STATUSQ: usize = 1;
-const UART: usize = 0x1000_0000;
 const NAME: &[u8] = b"QEMU Virtio Keyboard\0";
 
 /// Selects an entry the way drivers do: `select`, then `subsel`.
@@ -39,8 +35,9 @@ unsafe fn entry() -> Vec<u8> {
 }
 
 unsafe fn print(text: &[u8]) {
-    for &byte in text {
-        unsafe { at(LINEAR + UART).write_volatile(byte.into()) };
+    // The text may be split over writes.
+    for part in text.chunks(3) {
+        unsafe { kern_miri_console_write(part.as_ptr(), part.len()) };
     }
 }
 
@@ -108,7 +105,7 @@ fn main() {
         assert_eq!(reg_read(0x060, 4), 0, "no configuration change");
         assert_eq!(entry(), keys);
 
-        // The keys arrive once the UART has shown "press a key\n": down and
+        // The keys arrive once the kernel has printed "press a key\n": down and
         // up, each followed by SYN_REPORT, into four buffers.
         for index in 0..4 {
             offer(EVENTQ, index, BUFFERS + 0x100 + 8 * index, 8, true, EVENTQ);
@@ -137,11 +134,10 @@ fn main() {
         assert_eq!(event(BUFFERS + 0x200), (1, 30, 0), "KEY_A up");
         assert_eq!(event(BUFFERS + 0x208), (0, 0, 0));
 
-        // Text that the kernel prints by itself, while the driver only polls
-        // memory: the key arrives before the next basic block all the same.
+        // While the driver only polls memory, the key arrives before the next basic block all the same.
         offer(EVENTQ, 2, BUFFERS + 0x210, 8, true, EVENTQ);
         offer(EVENTQ, 3, BUFFERS + 0x218, 8, true, EVENTQ);
-        miri_write_to_stdout(b"printed by the kernel\n");
+        print(b"printed by the kernel\n");
         let mut polls = 0;
         while used_idx(EVENTQ) < 8 {
             polls += 1;

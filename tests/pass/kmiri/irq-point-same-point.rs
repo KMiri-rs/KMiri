@@ -9,11 +9,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Which call of `tick` the program is at.
 static CALL: AtomicUsize = AtomicUsize::new(0);
-/// For vectors 41, 42 and 43, the call of `tick` at which each arrived.
+/// For the timer and for lines 5 and 6, the call of `tick` at which each arrived.
 static ARRIVED: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 
-extern "Rust" fn entry(vector: u8) {
-    ARRIVED[usize::from(vector - 41)].store(CALL.load(Ordering::Relaxed), Ordering::Relaxed);
+fn entry(kind: u32, line: u32) {
+    let i = match (kind, line) {
+        (irq::TIMER, 0) => 0,
+        (irq::LINE, 5) => 1,
+        (irq::LINE, 6) => 2,
+        _ => panic!("unexpected interrupt {kind}, {line}"),
+    };
+    if kind == irq::TIMER {
+        irq::next_tick();
+    }
+    ARRIVED[i].store(CALL.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
 #[inline(never)]
@@ -21,6 +30,9 @@ fn tick() {}
 
 fn main() {
     irq::register_entry(entry);
+    irq::unmask_line(5);
+    irq::unmask_line(6);
+    irq::start_timer();
     for call in 1..=4 {
         CALL.store(call, Ordering::Relaxed);
         tick();

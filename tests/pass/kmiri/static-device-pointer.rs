@@ -1,31 +1,27 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/uart16550.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-mmio-empty.toml
 //! A pointer to device memory built by a constant initializer has no provenance, yet device
 //! memory may be accessed through it: the provenance of such a pointer is irrelevant.
 
 use std::ptr::NonNull;
 
-const UART_BASE: usize = 0x100_0000;
-const THR: usize = 0;
-const LSR: usize = 5;
+const BASE: usize = 0x100_1000;
 
-struct Uart {
-    base: NonNull<u8>,
+struct Device {
+    base: NonNull<u32>,
 }
 
-unsafe impl Sync for Uart {}
+unsafe impl Sync for Device {}
 
-static UART: Uart = Uart { base: NonNull::new(UART_BASE as *mut u8).unwrap() };
+static DEVICE: Device = Device { base: NonNull::new(BASE as *mut u32).unwrap() };
 
 /// An integer that equals a device address still reads as an integer.
-static UART_ADDR: usize = UART_BASE;
+static ADDR: usize = BASE;
 
 fn main() {
-    assert_eq!(UART_ADDR + LSR, UART_BASE + 5);
-    let base = UART.base.as_ptr();
-    for byte in b"static ok\n" {
-        unsafe {
-            while base.add(LSR).read_volatile() & 0x20 == 0 {}
-            base.add(THR).write_volatile(*byte);
-        }
+    assert_eq!(ADDR + 5, BASE + 5);
+    let base = DEVICE.base.as_ptr();
+    unsafe {
+        assert_eq!(base.read_volatile(), u32::from_le_bytes(*b"virt"));
+        base.add(0x70 / 4).write_volatile(0);
     }
 }

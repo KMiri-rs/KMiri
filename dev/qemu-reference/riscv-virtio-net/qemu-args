@@ -1,0 +1,1 @@
+-global virtio-mmio.force-legacy=false -netdev dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port=17755,remote.type=inet,remote.host=127.0.0.1,remote.port=17755 -device virtio-net-device,netdev=n0

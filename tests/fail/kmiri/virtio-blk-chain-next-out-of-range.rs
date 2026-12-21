@@ -1,5 +1,5 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-blk.toml -Zmiri-permissive-provenance
-//@error-in-other-file: descriptor chain too short
+//@error-in-other-file: malformed descriptor chain
 
 //! The data descriptor's next index (9) is outside a queue of 4.
 

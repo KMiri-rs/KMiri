@@ -13,13 +13,10 @@ use super::utils::*;
 
 unsafe extern "Rust" {
     pub fn kern_miri_pool_died(ptr: *mut u8, size: usize);
-    pub fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
 }
+
+#[path = "user_step.rs"]
+mod user_step;
 
 /// The user pages.
 pub const U: usize = 0x4000_0000;
@@ -95,10 +92,9 @@ pub unsafe fn switch_to(second: bool) {
 
 /// The kernel returns to user mode: the program takes a step of its script.
 pub unsafe fn return_to_user() {
-    let mut out = [0usize; 7];
     // No place in the steps is kept: the one user context goes on with them.
-    let mut pc = 0;
-    unsafe { kern_miri_user_step(0, &mut pc, 0, &mut out) };
+    let mut regs = user_step::UserRegs::default();
+    unsafe { user_step::kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) };
 }
 
 /// Writes `len` bytes of the pattern `base + i` at `offset` of `frame`.

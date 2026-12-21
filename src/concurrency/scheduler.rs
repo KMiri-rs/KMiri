@@ -147,26 +147,14 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 ecx.machine.threads.apply_cpu_switch();
                 return interp_ok(SchedulingAction::ExecuteStep);
             }
-            // Time moves on to the next CLINT timer interrupt of a halted CPU,
-            // or the next time a device (a local APIC's timer among them)
-            // changes by itself, until one of them wakes a CPU; nothing else
-            // would happen before. A CPU halted in `hlt` on hardware likewise
-            // sleeps until its timer interrupts while the machine's clock (the
-            // TSC on x86) keeps counting.
-            // A CPU halted for good (x86 `cli; hlt`) is not woken by anything.
+            // Time moves on to the next deadline of a halted CPU's timer, or the
+            // next time a device changes by itself, until one of them wakes a
+            // CPU; nothing else would happen before. A CPU that stopped for
+            // good (`kern_miri_cpu_stop`) is not woken by anything.
             let halted: Vec<usize> = (0..ecx.machine.threads.num_cpus())
                 .filter(|&c| {
                     ecx.machine.threads.is_cpu_halted(c)
                         && !ecx.machine.threads.is_cpu_halted_for_good(c)
-                })
-                .collect();
-            // A CPU whose timer interrupt is masked is not woken by it.
-            let timer_cpus: Vec<usize> = halted
-                .iter()
-                .copied()
-                .filter(|&c| {
-                    ecx.machine.clint.is_some()
-                        && ecx.machine.irq_source_enabled(c, crate::mirch::CLINT_TIMER_VECTOR)
                 })
                 .collect();
             // A CPU whose user program computes (`MiriMachine::start_user_run`)
@@ -175,23 +163,23 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 .iter()
                 .filter_map(|&c| ecx.machine.user_run_end(c).map(|end| (c, end)))
                 .collect();
-            let run_over = |ecx: &MiriInterpCx<'tcx>, c: usize| {
-                run_ends.iter().any(|&(cpu, end)| cpu == c && end <= ecx.machine.time_now())
+            let wakes = |ecx: &MiriInterpCx<'tcx>, c: usize| {
+                ecx.machine.irq_wakes(c)
+                    || run_ends
+                        .iter()
+                        .any(|&(cpu, end)| cpu == c && end <= ecx.machine.time_now())
             };
-            let mut woken: Vec<usize> =
-                halted.iter().copied().filter(|&c| run_over(ecx, c)).collect();
-            // A device may change by itself forever without waking a CPU (a
-            // running timer whose interrupt is masked). When device changes
-            // have woken none for this long (an hour, in nanoseconds on x86),
-            // nothing is taken to wake one.
-            const MAX_IDLE_TICKS: u64 = 3_600_000_000_000;
-            let give_up = ecx.machine.time_now().saturating_add(MAX_IDLE_TICKS);
+            let mut woken: Vec<usize> = halted.iter().copied().filter(|&c| wakes(ecx, c)).collect();
+            // Devices may change by themselves without waking a CPU (input for
+            // a device whose line is masked). When events have woken none for
+            // this long (an hour), nothing is taken to wake one.
+            const MAX_IDLE_NANOS: u64 = 3_600_000_000_000;
+            let give_up = ecx.machine.time_now().saturating_add(MAX_IDLE_NANOS);
             while woken.is_empty() && !halted.is_empty() {
                 let now = ecx.machine.time_now();
-                let clint = ecx.machine.clint.as_ref();
-                let Some(next) = timer_cpus
+                let Some(next) = halted
                     .iter()
-                    .filter_map(|&c| clint.map(|clint| clint.mtimecmp(c)))
+                    .map(|&c| ecx.machine.irqs.cpus[c].deadline)
                     .chain([ecx.machine.next_device_event])
                     .chain(run_ends.iter().map(|&(_, end)| end))
                     .filter(|&t| t > now && t != u64::MAX)
@@ -201,12 +189,8 @@ trait EvalContextPrivExt<'tcx>: MiriInterpCxExt<'tcx> {
                 };
                 ecx.machine.skip_halted_time(next);
                 crate::mirch::advance_devices(ecx)?;
-                woken = halted
-                    .iter()
-                    .copied()
-                    .filter(|&c| ecx.machine.irq_wakes(c) || run_over(ecx, c))
-                    .collect();
-                if !woken.is_empty() || next >= give_up {
+                woken = halted.iter().copied().filter(|&c| wakes(ecx, c)).collect();
+                if next >= give_up {
                     break;
                 }
             }
@@ -377,6 +361,13 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let cpu = ecx.machine.threads.active_cpu;
         let thread = ecx.machine.threads.active_thread();
 
+        // A CPU that waited for an interrupt takes it before it goes on.
+        if std::mem::take(&mut ecx.machine.irqs.cpus[cpu].was_waiting)
+            && ecx.deliver_pending_irq(cpu)?
+        {
+            return interp_ok(());
+        }
+
         if !ecx.step()? {
             // The stack is empty. See if this thread can do something else.
             match ecx.run_on_stack_empty()? {
@@ -394,114 +385,110 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             && ecx.machine.irq_config.trace()
         {
             eprintln!(
-                "KMiri IRQ: event={} cpu={cpu} action=returned vector={} source={:?} block_count={} IF={}",
-                active.event_id,
-                active.vector,
-                active.source,
-                ecx.machine.basic_block_count,
-                ecx.machine.irq_cpus[cpu].enabled
+                "KMiri IRQ: event={} cpu={cpu} action=returned source={} block_count={}",
+                active.event_id, active.source, ecx.machine.basic_block_count,
             );
         }
 
-        // With `unit = "basic_block"`, `before_terminator` queues timer events
-        // before the terminator executes, and pending interrupts are delivered
-        // after a step that executed a terminator, at the start of a block. With
-        // `unit = "statement"`, both happen after every step, except that the
-        // step that returns from a handler is not one of the interrupted code
-        // and queues nothing: otherwise an interrupt every step would come back
-        // before the interrupted code takes a step. An interrupt that an
-        // `[[irq.inject]]` entry delivers at a program point is delivered there
-        // whatever the unit. The interrupted frame stays where it is, so the
-        // handler returns to the step that was next.
-        let statement_unit = ecx.machine.irq_config.unit() == crate::mirch::IrqUnit::Statement;
-        if statement_unit && ecx.machine.irq_config.enabled() && returned.is_none() {
-            ecx.machine.tick_irq_timers();
-            // A local timer that expired early raises its interrupt.
-            crate::mirch::advance_due_devices(ecx)?;
+        // With `unit = "basic_block"`, `before_terminator` raises the interrupts
+        // of the injection counters before the terminator executes, and pending
+        // interrupts are delivered after a step that executed a terminator, at
+        // the start of a block. With `unit = "statement"`, both happen after
+        // every step, except that the step that returns from a handler is not
+        // one of the interrupted code and raises nothing: otherwise an interrupt
+        // every step would come back before the interrupted code takes a step. An
+        // interrupt that an `[[irq.inject]]` entry delivers at a program point
+        // is delivered there whatever the unit.
+        let statement_unit = ecx.machine.irq_config.unit() == mirch::IrqUnit::Statement;
+        if statement_unit && returned.is_none() {
+            mirch::tick_irq_knobs(ecx)?;
         }
-        let at_point = crate::mirch::irq_point_reached(ecx, cpu, returned.is_some())?;
-        crate::mirch::smp_switch_point_reached(ecx, cpu, returned.is_some());
-        let top_loc = ecx.active_thread_stack().last().and_then(|frame| frame.current_loc().left());
-        let pending = if at_point.is_some() {
-            at_point
-        } else if (blocks_executed != 0 || statement_unit)
-            && ecx.machine.irq_config.enabled()
-            && ecx.machine.irq_cpus[cpu].enabled
-            && ecx.machine.irq_deliverable(cpu)
-            && top_loc.is_some()
-        {
-            ecx.machine.take_deliverable_irq(cpu)
-        } else {
-            None
+        let at_point = mirch::irq_point_reached(ecx, cpu, returned.is_some())?;
+        mirch::smp_switch_point_reached(ecx, cpu, returned.is_some());
+        if let Some(irq) = at_point {
+            ecx.deliver_irq(cpu, irq)?;
+        } else if blocks_executed != 0 || statement_unit {
+            ecx.deliver_pending_irq(cpu)?;
+        }
+
+        interp_ok(())
+    }
+
+    /// Delivers the first interrupt pending for CPU `cpu`, the active one, if
+    /// it takes interrupts now. Returns whether there was one.
+    fn deliver_pending_irq(&mut self, cpu: usize) -> InterpResult<'tcx, bool> {
+        let ecx = self.eval_context_mut();
+        if !ecx.machine.irqs.cpus[cpu].enabled {
+            return interp_ok(false);
+        }
+        let Some(source) = ecx.machine.deliverable_irq(cpu) else { return interp_ok(false) };
+        // The context may be unwinding or have ended.
+        if ecx.active_thread_stack().last().is_none_or(|frame| frame.current_loc().is_right()) {
+            return interp_ok(false);
+        }
+        let irq = ecx.machine.take_irq(cpu, source);
+        ecx.deliver_irq(cpu, irq)?;
+        interp_ok(true)
+    }
+
+    /// Calls the interrupt entry of the kernel for `irq` on CPU `cpu`, the
+    /// active one, between two steps of the context it runs. The interrupted
+    /// frame stays where it is, so the handler returns to the step that was
+    /// next.
+    fn deliver_irq(&mut self, cpu: usize, irq: mirch::TakenIrq) -> InterpResult<'tcx> {
+        let ecx = self.eval_context_mut();
+        let mirch::TakenIrq { source, event_id, clock } = irq;
+        if let Some(clock) = clock {
+            ecx.acquire_clock(&clock)?;
+        }
+        // What the devices did by DMA before an interrupt happens before what
+        // the CPU does after it takes one. Which device sent this one is not
+        // looked at.
+        ecx.devices_to_thread();
+        let Some(entry) = ecx.machine.irq_entry else {
+            throw_machine_stop!(TerminationInfo::Abort(format!(
+                "an interrupt ({source}) arrived on CPU {cpu} with interrupts on, but the kernel registered no interrupt entry (`kern_miri_register_irq_entry`)"
+            )));
         };
-        if let Some(pending) = pending
-            && let Some(loc) = top_loc
-        {
-            if let Some(clock) = pending.clock {
-                ecx.acquire_clock(&clock)?;
-            }
-            // What the devices did by DMA before an interrupt happens before
-            // what the CPU does after it takes one. Which device sent this
-            // one is not looked at.
-            ecx.devices_to_thread();
-            let interrupted_depth = ecx.active_thread_stack().len();
-            let event_id = pending.event_id;
-            let vector = pending.vector;
-            let source = pending.source;
-            let Some(entry) = ecx.machine.irq_entry else {
-                throw_unsup_format!(
-                    "interrupt vector {vector} arrived on CPU {cpu} with interrupts on, but the kernel registered no interrupt entry (`kern_miri_register_irq_entry`)"
-                );
-            };
-            let return_block = loc.block;
-            // In a handler that turned interrupts on, the interrupt nests.
-            let depth = ecx.machine.cpu_irq_depth(cpu);
-            ecx.machine.irq_active.entry(ecx.machine.threads.active_thread()).or_default().push(
-                crate::machine::ActiveIrq {
-                    event_id,
-                    vector,
-                    source,
-                    stack_depth: interrupted_depth,
-                    was_enabled: true,
+        let stack_depth = ecx.active_thread_stack().len();
+        let loc = ecx.active_thread_stack().last().unwrap().current_loc().left().unwrap();
+        // In a handler that turned interrupts on, the interrupt nests.
+        let depth = ecx.machine.cpu_irq_depth(cpu);
+        let thread = ecx.machine.threads.active_thread();
+        ecx.machine.irq_active.entry(thread).or_default().push(crate::machine::ActiveIrq {
+            event_id,
+            source,
+            stack_depth,
+        });
+        ecx.machine.irqs.cpus[cpu].enabled = false;
+        if ecx.machine.irq_config.trace() {
+            eprintln!(
+                "KMiri IRQ: event={event_id} cpu={cpu} thread={thread:?} action=delivered source={source} global_block_count={} return_block={}{}{}",
+                ecx.machine.basic_block_count,
+                loc.block.index(),
+                if loc.statement_index != 0 {
+                    format!(" statement={}", loc.statement_index)
+                } else {
+                    String::new()
                 },
+                if depth != 0 { format!(" nested={depth}") } else { String::new() },
             );
-            ecx.machine.irq_cpus[cpu].enabled = false;
-            if source == crate::machine::IrqSource::Timer
-                || (source == crate::machine::IrqSource::Clint
-                    && vector == crate::mirch::CLINT_TIMER_VECTOR)
-            {
-                ecx.machine.irq_cpus[cpu].local_timer_ticked = true;
-            }
-            if ecx.machine.irq_config.trace() {
-                eprintln!(
-                    "KMiri IRQ: event={event_id} cpu={cpu} thread={:?} action=delivered vector={vector} source={source:?} global_block_count={} return_block={}{} pending={} IF=0{}",
-                    ecx.machine.threads.active_thread(),
-                    ecx.machine.basic_block_count,
-                    return_block.index(),
-                    if loc.statement_index != 0 {
-                        format!(" statement={}", loc.statement_index)
-                    } else {
-                        String::new()
-                    },
-                    ecx.machine.irq_cpus[cpu].pending.len(),
-                    if depth != 0 { format!(" nested={depth}") } else { String::new() },
-                );
-            }
-            ecx.call_function(
-                entry,
-                ExternAbi::Rust,
-                &[ImmTy::from_uint(vector, ecx.machine.layouts.u8)],
-                None,
-                // Unused: `irq_resume` makes the return resume the interrupted
-                // frame where it stopped (`after_stack_pop`).
-                ReturnContinuation::Goto {
-                    ret: Some(return_block),
-                    unwind: mir::UnwindAction::Continue,
-                },
-            )?;
-            ecx.frame_mut().extra.irq_resume = true;
         }
-
+        let (kind, line) = source.entry_args();
+        let u32_layout = ecx.machine.layouts.u32;
+        ecx.call_function(
+            entry,
+            ExternAbi::Rust,
+            &[ImmTy::from_uint(kind, u32_layout), ImmTy::from_uint(line, u32_layout)],
+            None,
+            // Unused: `irq_resume` makes the return resume the interrupted
+            // frame where it stopped (`after_stack_pop`).
+            ReturnContinuation::Goto {
+                ret: Some(loc.block),
+                unwind: mir::UnwindAction::Continue,
+            },
+        )?;
+        ecx.frame_mut().extra.irq_resume = true;
         interp_ok(())
     }
 

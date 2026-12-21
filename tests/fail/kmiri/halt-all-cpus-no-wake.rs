@@ -1,5 +1,5 @@
 //@error-in-other-file: all started CPUs are halted and no interrupt can wake them
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! All started CPUs halted with no interrupt source that can wake them.
 
 #[path = "../../../dev/test_utils/irq.rs"]

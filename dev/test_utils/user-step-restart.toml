@@ -1,0 +1,11 @@
+total_mem_size = 0x08000000
+
+[[user.step]]   # poll(1, 2)
+nr = 7
+args = ["1", "2"]
+name = "r"
+expect = "5"
+
+[[user.step]]
+nr = 60
+args = ["$r"]

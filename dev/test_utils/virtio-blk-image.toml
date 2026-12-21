@@ -1,0 +1,7 @@
+total_mem_size = 0x08000000
+
+[[virtio_blk]]
+base_addr = 0xfeb0_0000
+irq = 16
+# The disk starts as this image and has its size: one sector.
+file = "kalloc-file.bin"

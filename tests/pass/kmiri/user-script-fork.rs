@@ -19,21 +19,10 @@
 
 use std::collections::VecDeque;
 
-unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
-}
+#[path = "../../../dev/test_utils/user_step.rs"]
+mod user_step;
 
-/// The registers the kernel keeps for a user context.
-#[derive(Clone, Copy)]
-struct Regs {
-    pc: usize,
-    ret: usize,
-}
+use user_step::*;
 
 /// Where the kernel loads a program: no program counter of KMiri's.
 const ENTRY: usize = 0x40_1000;
@@ -43,17 +32,15 @@ const CALLBACK: usize = 0x40_2000;
 fn main() {
     // The contexts that are ready to run, by pid. The second program starts
     // with 7 in its first register.
-    let mut ready = VecDeque::from([(1, Regs { pc: ENTRY, ret: 0 })]);
+    let mut ready = VecDeque::from([(1, start_regs(ENTRY, 0))]);
     let second = 50;
-    ready.push_back((second, Regs { pc: ENTRY, ret: 7 }));
+    ready.push_back((second, start_regs(ENTRY, 7)));
     let mut next_pid = 2;
     let mut calls = Vec::new();
     while let Some((pid, mut regs)) = ready.pop_front() {
-        let mut out = [0usize; 7];
-        assert_eq!(unsafe { kern_miri_user_step(pid, &mut regs.pc, regs.ret, &mut out) }, 0);
-        // The address after the system call instruction, as on x86.
-        regs.pc += 2;
-        let [nr, a0, a1, a2, ..] = out;
+        next_syscall(pid, &mut regs);
+        let nr = regs.nr;
+        let [a0, a1, a2, ..] = regs.args;
         calls.push((pid, nr, a0, a1, a2));
         match nr {
             // exit
@@ -63,17 +50,17 @@ fn main() {
             57 => {
                 let child = next_pid;
                 next_pid += 1;
-                ready.push_front((child, Regs { ret: 0, ..regs }));
-                regs.ret = child;
+                ready.push_front((child, UserRegs { ret: [0; 4], ..regs }));
+                regs.ret[0] = child;
             }
-            100 => regs.ret = 40 + calls.len(),
+            100 => regs.ret[0] = 40 + calls.len(),
             // The kernel calls back into the program: it resumes at an
             // address of the kernel's choosing.
             200 => {
-                regs.ret = 9;
+                regs.ret[0] = 9;
                 regs.pc = CALLBACK;
             }
-            _ => regs.ret = 0,
+            _ => regs.ret[0] = 0,
         }
         ready.push_back((pid, regs));
     }

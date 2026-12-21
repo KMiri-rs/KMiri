@@ -1,19 +1,27 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-resume.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-resume.toml
 // Interrupts at program points in the middle of a basic block: the interrupted
 // function goes on with the statement that was next, so each statement runs
-// exactly once. An `[[irq.inject]]` entry can raise any vector.
+// exactly once. An `[[irq.inject]]` entry can also raise the
+// interrupt line of a device.
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
 
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
-static VECTORS: [AtomicU8; 3] = [AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0)];
+/// The kind and the line of each interrupt.
+static SEEN: [[AtomicU32; 2]; 3] = [const { [const { AtomicU32::new(0) }; 2] }; 3];
 
-extern "Rust" fn entry(vector: u8) {
+fn entry(kind: u32, line: u32) {
+    if kind == irq::TIMER {
+        irq::next_tick();
+    } else {
+        irq::ack_line(line);
+    }
     let i = COUNT.fetch_add(1, Ordering::Relaxed);
-    VECTORS[i].store(vector, Ordering::Relaxed);
+    SEEN[i][0].store(kind, Ordering::Relaxed);
+    SEEN[i][1].store(line, Ordering::Relaxed);
 }
 
 // Each `^=` is one statement of bb0; running one twice or skipping one
@@ -31,11 +39,10 @@ fn resume_probe(seed: u32) -> u32 {
 
 fn main() {
     irq::register_entry(entry);
-    irq::start_timer(40);
-    // The interrupt that `start_timer` waits for went to `entry` as well.
-    COUNT.store(0, Ordering::Relaxed);
+    irq::start_timer();
+    irq::unmask_line(5);
     assert_eq!(resume_probe(0), 31);
     assert_eq!(COUNT.load(Ordering::Relaxed), 3);
-    let vectors: Vec<u8> = VECTORS.iter().map(|v| v.load(Ordering::Relaxed)).collect();
-    assert_eq!(vectors, [40, 77, 40]);
+    let seen = SEEN.each_ref().map(|s| s.each_ref().map(|x| x.load(Ordering::Relaxed)));
+    assert_eq!(seen, [[irq::TIMER, 0], [irq::LINE, 5], [irq::TIMER, 0]]);
 }

@@ -1,0 +1,5 @@
+[kmiri user] step 0: asks to write 2 bytes at $HEX
+[kmiri user] step 0: wrote 2 bytes at $HEX
+[kmiri user] step 1: syscall ID(0x4d)
+[kmiri user] step 1: returned 0
+[kmiri user] step 2: syscall ID()

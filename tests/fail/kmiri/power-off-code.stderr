@@ -1,0 +1,10 @@
+error: abnormal termination: `kern_miri_power_off`: the exit code 256 is not in 0..=255
+  --> tests/fail/kmiri/power-off-code.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_power_off(256) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

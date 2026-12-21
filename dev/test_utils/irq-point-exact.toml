@@ -1,9 +1,6 @@
 page_table = false
 total_mem_size = 0x8000000
 
-[irq]
-enabled = true
-
 # Block 1 of `outer` itself. Its closure, `outer::{closure#0}`, gets to its
 # own block 1 before that; without `exact` the interrupt would arrive there,
 # as "outer" is part of the closure's name.
@@ -11,6 +8,3 @@ enabled = true
 function = "outer"
 exact = true
 block = 1
-
-# The timer is the local APIC's (`irq::start_timer`).
-[lapic]

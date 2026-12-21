@@ -4,7 +4,7 @@
  * with no device, and an entropy device in the last slot, up to the start of
  * the virtio handshake.
  */
-#include "guest-riscv.h"
+#include "guest.h"
 
 void main(void) {
     /* A slot with no device behind it. */

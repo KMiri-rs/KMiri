@@ -1,0 +1,19 @@
+error: device access blocked by address translation: a device tried to write 16 bytes at device address $HEX, but the kernel has not handed the byte at $HEX to devices to write (`kern_miri_dma_map`)
+  --> tests/fail/kmiri/../../../dev/test_utils/virtio_rng.rs:LL:CC
+   |
+LL |     unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().write_volatile(value.into()) }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ device access blocked by address translation occurred here
+   |
+   = note: this access was made by the device at $HEX (DMA), acting on the MMIO access shown here
+   = note: stack backtrace:
+           0: utils::reg_write
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_rng.rs:LL:CC
+           1: utils::request
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_rng.rs:LL:CC
+           2: main
+               at tests/fail/kmiri/dma-translation-not-handed-over.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

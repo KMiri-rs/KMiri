@@ -1,0 +1,7 @@
+total_mem_size = 0x08000000
+# The device reaches memory through address translation (an IOMMU).
+dma_translation = true
+
+[[virtio_rng]]
+base_addr = 0x10008000
+irq = 8

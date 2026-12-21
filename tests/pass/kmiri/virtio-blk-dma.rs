@@ -1,6 +1,6 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/virtio-blk.toml -Zmiri-permissive-provenance
 
-//! The virtio block device that `[virtio_blk]` in the KMiri config adds: a
+//! The virtio block device that `[[virtio_blk]]` in the KMiri config adds: a
 //! driver negotiates, sets up a queue, and reads and writes sectors. The
 //! device reads the rings and writes the data and the status byte by DMA.
 //!
@@ -12,7 +12,6 @@
 //!   before still reads it.
 //! - A request past the end of the disk fails with an I/O error and writes
 //!   no data.
-//! - Away from the device's registers nothing is there: a load reads 0.
 //! - After a reset, a driver that does not accept `VIRTIO_F_VERSION_1` is
 //!   taken, as QEMU takes it; one that accepts a feature the device does not
 //!   offer is refused: `FEATURES_OK` does not stick.
@@ -46,17 +45,15 @@ fn main() {
         assert_eq!(request(T_OUT, 3, data), 0);
         let before = (&raw const BUF).cast::<u8>();
         let buf = (&raw mut BUF).addr() - KERNEL;
-        kern_miri_dma_map(before, 512, 1);
+        kern_miri_dma_map(buf, before.cast_mut(), 512, 1);
         assert_eq!(request(T_IN, 3, buf), 0);
-        kern_miri_dma_unmap(before, 512);
+        kern_miri_dma_unmap(buf, 512);
         for i in 0..512 {
             assert_eq!(before.add(i).read(), i as u8 ^ 0x5a);
         }
 
         assert_eq!(request(T_IN, 8, data), 1, "VIRTIO_BLK_S_IOERR");
         assert_eq!(phys::<u8>(data).read_volatile(), 0x5a, "no data written");
-
-        assert_eq!(at(LINEAR + DEVICE + 0x200).cast::<u32>().read_volatile(), 0);
 
         reg_write(0x070, 0);
         reg_write(0x070, 1 | 2);

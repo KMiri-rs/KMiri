@@ -1,15 +1,5 @@
 total_mem_size = 0x08000000
 
-[irq]
-enabled = true
-# The test enables interrupts itself, after setting up the device.
-enabled_at_start = false
-
-# The transport's interrupt line is PLIC source 8, as for QEMU's last
-# virtio-mmio slot on `virt`.
-[plic]
-base_addr = 0xc000000
-
 # Where QEMU's `virt` puts the first virtio-net-device (its last slot). What
 # the device transmits, it receives (`peer = "loopback"`, the default).
 [[virtio_net]]

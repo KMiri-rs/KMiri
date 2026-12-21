@@ -1,20 +1,5 @@
 total_mem_size = 0x08000000
 
-[irq]
-enabled = true
-# The test does not take interrupts; it polls the used rings.
-enabled_at_start = false
-
-# The UART's interrupt line is PLIC source 10, the transport's 8, as on
-# QEMU's `virt`.
-[plic]
-base_addr = 0xc000000
-
-# QEMU `virt`'s UART, whose output the keyboard waits for.
-[[uart16550]]
-base_addr = 0x10000000
-irq = 10
-
 # Where QEMU's `virt` puts the first virtio-keyboard-device (its last slot).
 [[virtio_keyboard]]
 base_addr = 0x10008000
@@ -41,7 +26,6 @@ after = "two buffers\n"
 key = "a"
 down = false
 
-# Printed by the kernel itself (`miri_write_to_stdout`), which no device sees.
 [[virtio_keyboard.input]]
 after = "printed by the kernel\n"
 key = "b"

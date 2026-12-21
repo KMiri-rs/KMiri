@@ -1,8 +1,8 @@
 error: unsupported operation: a volatile store of `Padded` at $HEX with uninitialized bytes (padding): the device would see arbitrary values, which KMiri cannot give it
   --> tests/fail/kmiri/volatile-small-aggregate-padding.rs:LL:CC
    |
-LL |         at(LINEAR + bar + COMMON).cast::<Padded>().write_volatile(Padded { low: 1, high: 0 });
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |         at(LINEAR + $HEX_8014).cast::<Padded>().write_volatile(Padded { low: 1, high: 0 });
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

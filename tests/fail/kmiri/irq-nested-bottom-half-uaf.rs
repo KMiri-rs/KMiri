@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml
 // A bottom half that runs with interrupts on, as Asterinas's does, holds a
 // pointer across the window in which they are on. A timer interrupt nests
 // there and frees what the pointer points to.
@@ -8,16 +8,17 @@ mod irq;
 
 static mut SLOT: *mut u64 = std::ptr::null_mut();
 
-extern "Rust" fn handler(vector: u8) {
-    match vector {
+fn handler(kind: u32, _line: u32) {
+    match kind {
         // The timer replaces the slot.
-        40 => unsafe {
+        irq::TIMER => unsafe {
+            irq::next_tick();
             let old = SLOT;
             SLOT = Box::into_raw(Box::new(2));
             drop(Box::from_raw(old));
         },
-        // A device interrupt: its bottom half reads the slot with interrupts on.
-        50 => unsafe {
+        // Another interrupt: its bottom half reads the slot with interrupts on.
+        irq::IPI => unsafe {
             let p = SLOT;
             irq::enable();
             let value = *p; //~ ERROR: has been freed
@@ -31,7 +32,7 @@ extern "Rust" fn handler(vector: u8) {
 fn main() {
     unsafe { SLOT = Box::into_raw(Box::new(1)) };
     irq::register_entry(handler);
-    irq::start_timer(40);
-    irq::raise(50);
+    irq::start_timer();
+    irq::raise();
     std::hint::black_box(());
 }

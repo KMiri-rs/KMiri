@@ -1,0 +1,4 @@
+total_mem_size = 0x08000000
+
+[[user.step]]
+ret = "0x1234"

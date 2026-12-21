@@ -1,16 +1,12 @@
-total_mem_size = 0x08000000
+page_table = false
+total_mem_size = 0x8000000
 
-[irq]
-enabled = true
-
-[lapic]
-
-# The local APIC timer's interrupt waits for the entry of `hold_point`.
+# The timer's interrupt waits for the entry of `hold_point`.
 [[irq.inject]]
 function = "hold_point"
 block = 0
 mode = "hold"
-vector = 0x40
+source = "timer"
 
 # The user program computes for 2 ms and exits.
 [[user.step]]

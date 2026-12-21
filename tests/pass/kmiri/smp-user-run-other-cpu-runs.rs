@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-user-run.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-user-run.toml
 
 //! While a user program computes on CPU 1 (`run = "100000"`: 100 µs), CPU 0
 //! keeps running, as the CPUs of a machine run at the same time: the
@@ -15,32 +15,26 @@ mod smp;
 use std::hint::spin_loop;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
-}
+#[path = "../../../dev/test_utils/user_step.rs"]
+mod user_step;
 
-/// The program counter of the user context, where KMiri keeps the program's place in its steps.
-static mut PC: usize = 0;
+use user_step::*;
+
 /// The program has exited.
 static DONE: AtomicBool = AtomicBool::new(false);
 
 /// CPU 1: runs the user program to its exit.
 fn user_cpu(_: usize) {
     irq::disable();
+    let mut regs = UserRegs::default();
     loop {
-        let mut out = [0usize; 7];
-        match unsafe { kern_miri_user_step(0, &raw mut PC, 0, &mut out) } {
-            0 => {
-                assert_eq!(out[0], 60, "the program's exit");
+        match user_step(0, &mut regs, &mut [0; 3]) {
+            SYSCALL => {
+                assert_eq!(regs.nr, 60, "the program's exit");
                 break;
             }
             // The program ran: back in user mode, where interrupts are on.
-            2 => {
+            RAN => {
                 irq::enable();
                 irq::disable();
             }

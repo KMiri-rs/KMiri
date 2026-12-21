@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/no-paging.toml
 //! A handler that turns interrupts on can be interrupted, as a kernel's bottom
 //! half that runs with interrupts on is: the second interrupt nests, its
 //! handler runs to the end, and then the first handler goes on. A handler that
@@ -10,45 +10,40 @@ mod irq;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-unsafe extern "Rust" {
-    fn kern_miri_irq_is_enabled() -> bool;
-}
-
 static STEP: AtomicUsize = AtomicUsize::new(0);
 
 fn step(from: usize) {
     assert_eq!(STEP.compare_exchange(from, from + 1, Ordering::SeqCst, Ordering::SeqCst), Ok(from));
 }
 
-fn enabled() -> bool {
-    unsafe { kern_miri_irq_is_enabled() }
-}
-
-extern "Rust" fn handler(vector: u8) {
-    match vector {
-        40 => {
+fn handler(kind: u32, _line: u32) {
+    assert!(!irq::is_enabled());
+    match (kind, STEP.load(Ordering::SeqCst)) {
+        (irq::IPI, 1) => {
             step(1);
             irq::enable();
-            irq::raise(41);
+            irq::set_timer(0);
             std::hint::black_box(());
             step(3);
-            // x86 `iret` restores the flag the nested interrupt found;
-            // elsewhere it stays as the nested handler left it.
-            assert_eq!(enabled(), cfg!(any(target_arch = "x86", target_arch = "x86_64")));
+            // The return from the nested handler turned interrupts on.
+            assert!(irq::is_enabled());
             irq::disable();
         }
-        41 => {
-            assert!(!enabled());
+        (irq::TIMER, 2) => {
+            irq::stop_timer();
             step(2);
         }
-        42 => {
+        (irq::IPI, 5) => {
             step(5);
-            irq::raise(43);
+            irq::set_timer(0);
             std::hint::black_box(());
             step(6);
         }
-        43 => step(7),
-        _ => unreachable!(),
+        (irq::TIMER, 7) => {
+            irq::stop_timer();
+            step(7);
+        }
+        other => panic!("unexpected interrupt {other:?}"),
     }
 }
 
@@ -56,11 +51,11 @@ fn main() {
     irq::register_entry(handler);
     irq::enable();
     step(0);
-    irq::raise(40);
+    irq::raise();
     std::hint::black_box(());
     step(4);
-    irq::enable();
-    irq::raise(42);
+    assert!(irq::is_enabled());
+    irq::raise();
     std::hint::black_box(());
     step(8);
 }

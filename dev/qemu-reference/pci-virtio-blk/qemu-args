@@ -1,1 +1,0 @@
--drive if=none,id=d0,driver=null-co,size=4096,read-zeroes=on -device virtio-blk-pci,addr=09,disable-legacy=on,drive=d0

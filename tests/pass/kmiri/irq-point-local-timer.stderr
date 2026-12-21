@@ -1,1 +1,0 @@
-KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise vector=64 source=Timer fn=outer block=1 statement=0 occurrence=1 global_block_count=719

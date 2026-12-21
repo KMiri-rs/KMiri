@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-exact.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-point-exact.toml
 // An `[[irq.inject]]` entry with `exact` names one function: a closure of
 // that function, whose name starts with the function's, is not it.
 
@@ -11,7 +11,8 @@ static IN_CLOSURE: AtomicBool = AtomicBool::new(false);
 /// 1: the interrupt arrived outside the closure; 2: inside it.
 static FIRED: AtomicUsize = AtomicUsize::new(0);
 
-extern "Rust" fn entry(_vector: u8) {
+fn entry(_kind: u32, _line: u32) {
+    irq::next_tick();
     FIRED.store(if IN_CLOSURE.load(Ordering::Relaxed) { 2 } else { 1 }, Ordering::Relaxed);
 }
 
@@ -32,7 +33,7 @@ fn outer() {
 
 fn main() {
     irq::register_entry(entry);
-    irq::start_timer(40);
+    irq::start_timer();
     outer();
     assert_eq!(FIRED.load(Ordering::Relaxed), 1);
 }

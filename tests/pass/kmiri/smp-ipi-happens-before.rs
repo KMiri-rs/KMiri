@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-irq.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/smp2-no-switch.toml
 //! Writes before an IPI is sent happen-before the IPI handler on the target CPU.
 
 #[path = "../../../dev/test_utils/irq.rs"]
@@ -9,15 +9,14 @@ mod smp;
 use std::hint::spin_loop;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-const VECTOR: u8 = 43;
 static mut PAYLOAD: usize = 0;
 static CPU1_READY: AtomicBool = AtomicBool::new(false);
 static OBSERVED: AtomicUsize = AtomicUsize::new(0);
 static HANDLED: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 
-extern "Rust" fn handler(vector: u8) {
-    assert_eq!(vector, VECTOR);
+fn handler(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::IPI);
     let val = unsafe { PAYLOAD };
     OBSERVED.store(val, Ordering::Relaxed);
     HANDLED.store(true, Ordering::Release);
@@ -40,7 +39,7 @@ fn main() {
     unsafe {
         PAYLOAD = 0x1234_5678;
     }
-    irq::send_ipi(1, VECTOR);
+    irq::send_ipi(1);
     while !HANDLED.load(Ordering::Acquire) {
         spin_loop();
     }

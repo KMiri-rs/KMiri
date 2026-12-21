@@ -1,9 +1,7 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq.toml
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-trace.toml
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
-
-const TIMER_VECTOR: u8 = 40;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -39,24 +37,25 @@ fn write_lock() {
     }
 }
 
-extern "Rust" fn timer_irq_handler() {
+fn timer_irq_handler() {
     write_lock();
     HANDLER_RUNS.fetch_add(1, Ordering::SeqCst);
     LOCK.store(0, Ordering::Release);
 }
 
-extern "Rust" fn entry(vector: u8) {
-    assert_eq!(vector, TIMER_VECTOR);
+fn entry(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::IPI);
     timer_irq_handler();
 }
 
 fn main() {
     irq::register_entry(entry);
+    irq::enable();
     let outer_irq = irq::IrqGuard::new();
     let inner_irq = irq::IrqGuard::new();
     let reader = ReadGuard::acquire();
 
-    irq::raise(TIMER_VECTOR);
+    irq::raise();
     assert_eq!(HANDLER_RUNS.load(Ordering::SeqCst), 0);
 
     drop(reader);

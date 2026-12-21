@@ -1,30 +1,24 @@
 //! The port layer of the user-script-race tests, and their other CPUs: a machine without a page
 //! table, whose protection unit lets the program access everything.
 
-unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
-}
+#[path = "user_step.rs"]
+mod user_step;
+
+pub use user_step::*;
 
 /// Runs the program of the user context `ctx` up to its next system call and
-/// returns the number of that. `start` is the register the program starts with.
+/// returns the number of that, which the kernel takes with the result 0.
 #[allow(dead_code)]
-pub fn user(ctx: usize, pc: &mut usize, start: usize) -> usize {
-    let mut ret = start;
+pub fn user(ctx: usize, regs: &mut UserRegs) -> usize {
+    let mut out = [0; 3];
     loop {
-        let mut out = [0usize; 7];
-        match unsafe { kern_miri_user_step(ctx, pc, ret, &mut out) } {
-            0 => {
-                // Past the system call instruction.
-                *pc += 4;
-                return out[0];
+        match user_step(ctx, regs, &mut out) {
+            SYSCALL => {
+                regs.ret = [0; 4];
+                return regs.nr;
             }
             // The protection unit allows the access.
-            3 => ret = 1,
+            ACCESS => out[0] = 1,
             event => panic!("event {event}"),
         }
     }

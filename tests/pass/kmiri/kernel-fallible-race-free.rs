@@ -35,8 +35,7 @@ fn main() {
     let loads_after = cpu(1, || WORDS[0].load(Acquire));
     let copies = cpu(2, move || copy(ptr::with_exposed_provenance_mut(words), [0x22; 8].as_ptr(), 8));
     let program = cpu(3, move || {
-        let mut pc = 0;
-        user(0, &mut pc, words)
+        user(0, &mut start_regs(0, words))
     });
     let words = ptr::with_exposed_provenance_mut::<u8>(words);
 

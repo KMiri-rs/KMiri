@@ -1,4 +1,4 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml -Zmiri-permissive-provenance
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-every-step.toml
 //! A timer tick while a handler runs with interrupts off is dropped; once the
 //! handler turns interrupts on, ticks arrive in it as nested interrupts.
 
@@ -16,19 +16,18 @@ fn spin() {
     }
 }
 
-extern "Rust" fn handler(vector: u8) {
-    match vector {
-        40 => {
+fn handler(kind: u32, _line: u32) {
+    match kind {
+        irq::TIMER => {
+            irq::next_tick();
             TICKS.fetch_add(1, Ordering::SeqCst);
         }
-        50 => {
+        irq::IPI => {
             let before = TICKS.load(Ordering::SeqCst);
             spin();
             assert_eq!(TICKS.load(Ordering::SeqCst), before);
-            // A return from a nested handler leaves interrupts off except on
-            // x86, so turn them on again each time.
+            irq::enable();
             for _ in 0..8 {
-                irq::enable();
                 spin();
             }
             irq::disable();
@@ -40,7 +39,7 @@ extern "Rust" fn handler(vector: u8) {
 
 fn main() {
     irq::register_entry(handler);
-    irq::start_timer(40);
-    irq::raise(50);
+    irq::start_timer();
+    irq::raise();
     std::hint::black_box(());
 }

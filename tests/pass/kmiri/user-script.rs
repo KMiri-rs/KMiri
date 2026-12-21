@@ -26,24 +26,18 @@
 
 #[path = "../../../dev/test_utils/physical_copy.rs"]
 mod utils;
+#[path = "../../../dev/test_utils/user_step.rs"]
+mod user_step;
 
 use std::ptr;
 
+use user_step::*;
 use utils::*;
 
 unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
     fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
     fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
 }
-
-/// The program counter of the user context, where KMiri keeps the program's place in its steps.
-static mut PC: usize = 0;
 
 /// The user buffer, and the frame behind it.
 const U: usize = 0x4000_0000;
@@ -85,16 +79,13 @@ fn main() {
 
     let mut faults = Vec::new();
     let mut written = Vec::new();
-    let mut ret = 0;
+    let mut regs = UserRegs::default();
     loop {
-        let mut out = [0usize; 7];
-        match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
-            // A system call.
-            0 => {
-                // Past the `syscall` instruction, as on x86.
-                unsafe { PC += 2 };
-                let [nr, a0, a1, a2, ..] = out;
-                ret = match nr {
+        let mut out = [0; 3];
+        match user_step(0, &mut regs, &mut out) {
+            SYSCALL => {
+                let [a0, a1, a2, ..] = regs.args;
+                regs.ret[0] = match regs.nr {
                     // mmap: the buffer, not mapped yet.
                     9 => U,
                     // write(fd, buf, len)
@@ -112,12 +103,12 @@ fn main() {
                     }
                     // exit
                     60 => break,
-                    _ => panic!("system call {nr}"),
+                    nr => panic!("system call {nr}"),
                 };
             }
             // A page fault of the user program.
-            1 => {
-                let [addr, write, present, ..] = out;
+            PAGE_FAULT => {
+                let [addr, write, present] = out;
                 faults.push((addr, write, present));
                 let writable = if present == 1 { WRITABLE } else { 0 };
                 unsafe { pte(PD, (U >> 21) & 511, A | PRESENT | writable | USER | HUGE) };

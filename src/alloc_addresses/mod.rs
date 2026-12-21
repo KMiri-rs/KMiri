@@ -126,7 +126,7 @@ pub struct GlobalStateInner {
     /// address: size and allocation (`kernel_object.rs`).
     pub objects: std::collections::BTreeMap<u64, (u64, AllocId)>,
     /// kmiri: objects being reallocated, left out of address lookups.
-    pub suspended_objects: FxHashMap<u64, (u64, AllocId)>,
+    pub suspended_objects: Vec<kernel_object::SuspendedObject>,
     /// kmiri: the address each live object was handed out at, to free it by
     /// when its page is freed under it (`mirch::dealloc_pages`).
     pub object_addrs: FxHashMap<AllocId, u64>,
@@ -147,7 +147,7 @@ pub struct GlobalStateInner {
 }
 
 impl VisitProvenance for GlobalStateInner {
-    fn visit_provenance(&self, _visit: &mut VisitWith<'_>) {
+    fn visit_provenance(&self, visit: &mut VisitWith<'_>) {
         let GlobalStateInner {
             int_to_ptr_map: _,
             base_paddr: _,
@@ -167,7 +167,7 @@ impl VisitProvenance for GlobalStateInner {
             dyn_pools: _,
             split_pools: _,
             objects: _,
-            suspended_objects: _,
+            suspended_objects,
             object_addrs: _,
             device_allocs: _,
             vmaps: _,
@@ -181,6 +181,9 @@ impl VisitProvenance for GlobalStateInner {
         // base_addr is only relevant if we have a pointer to an AllocId and need to look up its
         // base address; so if an AllocId is not reachable from somewhere else we can remove it
         // here.
+        for object in suspended_objects {
+            object.visit_provenance(visit);
+        }
     }
 }
 
@@ -211,7 +214,7 @@ impl GlobalStateInner {
             dyn_pools: Default::default(),
             split_pools: Default::default(),
             objects: Default::default(),
-            suspended_objects: FxHashMap::default(),
+            suspended_objects: Vec::new(),
             object_addrs: FxHashMap::default(),
             device_allocs: FxHashSet::default(),
             vmaps: Default::default(),
@@ -607,11 +610,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// The allocation of the register window of the device whose window holds
     /// `paddr`, made on first use. Device memory exists: a kernel can make a
     /// reference to a block of registers (`&Registers`), as Tock's `StaticRef`
-    /// and DragonOS's HPET driver do. The bytes of the allocation are not
-    /// physical memory and are never used: a volatile access goes to the device
-    /// (`mirch::volatile_on_device`), and another access is reported
-    /// (`MiriMachine::before_memory_read`). A window that a `[[kalloc]]` region
-    /// covers has that region as its memory instead.
+    /// does. The bytes of the allocation are not physical memory and are never
+    /// used: a volatile access goes to the device (`mirch::volatile_on_device`),
+    /// and another access is reported (`MiriMachine::before_memory_read`). A
+    /// window that a `[[kalloc]]` region covers has that region as its memory
+    /// instead.
     fn device_window_allocation(&self, paddr: usize) -> Option<AllocId> {
         let ecx = self.eval_context_ref();
         if ecx.machine.kmiri_toml.as_ref().is_some_and(|toml| toml.kalloc_containing(paddr).is_some()) {
@@ -1359,19 +1362,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     }
 }
 
-/// Exposes the allocation `alloc_id` at `paddr`, if it is not exposed yet, so
-/// that an access through an address with no provenance finds it: a device
-/// reaches memory by physical address (`mirch::dma`).
-pub(crate) fn expose_allocation<'tcx>(
-    paddr: usize,
-    alloc_id: AllocId,
-    ecx: &InterpCx<'tcx, MiriMachine<'tcx>>,
-) {
-    if !ecx.machine.alloc_addresses.borrow().exposed.contains(&alloc_id) {
-        expose_tag(paddr, alloc_id, ecx);
-    }
-}
-
 pub(super) fn expose_tag<'tcx>(
     paddr: usize,
     alloc_id: AllocId,
@@ -1414,8 +1404,7 @@ impl<'tcx> MiriMachine<'tcx> {
         // is a vmap object (`vmap.rs`), nor an object whose reallocation the
         // program began and did not end (`suspended_objects`).
         let vmap = global_state.vmap_objects.remove(&dead_id).is_some();
-        let suspended =
-            global_state.suspended_objects.get(&paddr).is_some_and(|&(_, id)| id == dead_id);
+        let suspended = global_state.suspended_objects.iter().any(|o| o.alloc_id == dead_id);
         if kind != MemoryKind::Machine(MiriMemoryKind::Pool) && !vmap && !suspended {
             let Some(pos) = global_state.int_to_ptr_pos(paddr, dead_id) else {
                 panic!("paddr={paddr:#x} {dead_id:?} is not in int_to_ptr_map");

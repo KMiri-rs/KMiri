@@ -1,0 +1,9 @@
+[kmiri user] step 0: syscall ID(0x1, 0x2)
+[kmiri user] step 0: the kernel restarts the system call
+[kmiri user] step 0: syscall ID(0x1, 0x2)
+[kmiri user] step 0: the kernel restarts the system call
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: the kernel restarts the system call
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: returned 5
+[kmiri user] step 1: syscall ID(0x5)

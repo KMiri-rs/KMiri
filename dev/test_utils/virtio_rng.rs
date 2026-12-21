@@ -12,8 +12,8 @@ pub use physical_copy::*;
 
 /// The physical address of the device's registers, as in `virtio-rng.toml`.
 pub const DEVICE: usize = 0x1000_8000;
-pub const PLIC: usize = 0xc00_0000;
-pub const SOURCE: usize = 8;
+/// Its interrupt line.
+pub const LINE: u32 = 8;
 pub const RINGS: usize = SRC;
 pub const DESC: usize = RINGS;
 pub const AVAIL: usize = RINGS + 0x100;
@@ -28,14 +28,6 @@ pub unsafe fn reg_write(offset: usize, value: u32) {
     unsafe { at(LINEAR + DEVICE + offset).cast::<u32>().write_volatile(value.into()) }
 }
 
-pub unsafe fn plic_read(offset: usize) -> u32 {
-    unsafe { at(LINEAR + PLIC + offset).cast::<u32>().read_volatile() }
-}
-
-pub unsafe fn plic_write(offset: usize, value: u32) {
-    unsafe { at(LINEAR + PLIC + offset).cast::<u32>().write_volatile(value.into()) }
-}
-
 /// Physical memory at `paddr` as a pointer to `T`, through `LINEAR`.
 pub fn phys<T>(paddr: usize) -> *mut T {
     at(LINEAR + paddr).cast()
@@ -45,11 +37,22 @@ pub fn phys<T>(paddr: usize) -> *mut T {
 /// following the driver initialization of VIRTIO 1.3, 3.1.1, accepting only
 /// `VIRTIO_F_VERSION_1`.
 pub unsafe fn init_device() {
+    unsafe { init_device_accepting(1 << 32) }
+}
+
+/// `init_device`, with the driver accepting the features `accepted`.
+pub unsafe fn init_device_accepting(accepted: u64) {
+    unsafe { init_device_with(accepted, RINGS) }
+}
+
+/// `init_device_accepting`, with the rings handed to the device at device
+/// address `rings`.
+pub unsafe fn init_device_with(accepted: u64, rings: usize) {
     unsafe {
         prepare_paging();
         kern_miri_alloc_pages(RINGS, 1);
         zero_frames(RINGS, 1);
-        hand_over(RINGS, 0x1000);
+        kern_miri_dma_map(rings, phys(RINGS), 0x1000, 2);
 
         assert_eq!(reg_read(0x000), 0x7472_6976);
         assert_eq!(reg_read(0x004), 2);
@@ -57,25 +60,24 @@ pub unsafe fn init_device() {
         reg_write(0x070, 0);
         reg_write(0x070, 1 | 2);
         reg_write(0x024, 1);
-        reg_write(0x020, 1);
+        reg_write(0x020, (accepted >> 32) as u32);
         reg_write(0x024, 0);
-        reg_write(0x020, 0);
+        reg_write(0x020, accepted as u32);
         reg_write(0x070, 1 | 2 | 8);
         assert_eq!(reg_read(0x070), 1 | 2 | 8, "FEATURES_OK");
         reg_write(0x030, 0);
         reg_write(0x038, QUEUE_SIZE as u32);
-        reg_write(0x080, DESC as u32);
-        reg_write(0x084, 0);
-        reg_write(0x090, AVAIL as u32);
-        reg_write(0x094, 0);
-        reg_write(0x0a0, USED as u32);
-        reg_write(0x0a4, 0);
+        for (register, ring) in [(0x080, DESC), (0x090, AVAIL), (0x0a0, USED)] {
+            let ring = rings + (ring - RINGS);
+            reg_write(register, ring as u32);
+            reg_write(register + 4, (ring >> 32) as u32);
+        }
         reg_write(0x044, 1);
         reg_write(0x070, 1 | 2 | 8 | 4);
     }
 }
 
-/// Makes the device-writable buffer of `len` bytes at physical address
+/// Makes the device-writable buffer of `len` bytes at device address
 /// `addr` available as descriptor `index`, and notifies queue 0.
 pub unsafe fn request(index: usize, addr: usize, len: u32) {
     unsafe {

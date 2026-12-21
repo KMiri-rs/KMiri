@@ -1,1 +1,0 @@
--netdev user,id=n0,restrict=on -device virtio-net-pci,addr=09,disable-legacy=on,netdev=n0

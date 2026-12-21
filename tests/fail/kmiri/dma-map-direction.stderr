@@ -1,0 +1,10 @@
+error: abnormal termination: `kern_miri_dma_map`: direction 3 is not 0 (the device reads), 1 (the device writes) or 2 (both)
+  --> tests/fail/kmiri/dma-map-direction.rs:LL:CC
+   |
+LL |         kern_miri_dma_map(DST, phys(DST), 0, BOTH + 1);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

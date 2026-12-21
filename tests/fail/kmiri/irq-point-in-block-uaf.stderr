@@ -1,4 +1,4 @@
-KMiri IRQ: event=1 cpu=0 action=injected inject=0 mode=raise vector=40 source=Timer fn=read_slot block=0 statement=5 occurrence=1 global_block_count=1140
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer fn=read_slot block=0 statement=5 occurrence=1 global_block_count=668
 error: Undefined Behavior: memory access failed: ALLOC has been freed, so this pointer is dangling
   --> tests/fail/kmiri/irq-point-in-block-uaf.rs:LL:CC
    |
@@ -10,8 +10,8 @@ LL |         *p
 help: ALLOC was allocated here:
   --> tests/fail/kmiri/irq-point-in-block-uaf.rs:LL:CC
    |
-LL |         SLOT = Box::into_raw(Box::new(2));
-   |                              ^^^^^^^^^^^
+LL |     unsafe { SLOT = Box::into_raw(Box::new(1)) };
+   |                                   ^^^^^^^^^^^
 help: ALLOC was deallocated here:
   --> tests/fail/kmiri/irq-point-in-block-uaf.rs:LL:CC
    |

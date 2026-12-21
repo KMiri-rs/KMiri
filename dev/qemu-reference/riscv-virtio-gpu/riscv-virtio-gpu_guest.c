@@ -3,7 +3,7 @@
  * A virtio GPU on the MMIO transport of QEMU's RISC-V `virt` machine, as a
  * driver finds it: its features, queues and configuration.
  */
-#include "guest-riscv.h"
+#include "guest.h"
 
 void main(void) {
     /* Who it is; a reset; its features by word. */

@@ -1,0 +1,18 @@
+page_table = false
+total_mem_size = 0x08000000
+
+[[pool]]
+name = "AppMem"
+base_addr = 0x2000000
+size = 0x10000
+
+[[user.step]]
+write = "$start.1"
+data = "hi"
+
+[[user.step]]
+nr = 4
+args = ["$start.2"]
+
+[[user.step]]
+nr = 60

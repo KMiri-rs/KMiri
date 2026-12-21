@@ -1,5 +1,5 @@
-//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml -Zmiri-permissive-provenance
-//! A single halted CPU wakes when the periodic timer fires.
+//@compile-flags: -Zkmiri-toml=dev/test_utils/irq-timer.toml
+//! A single halted CPU wakes when its timer expires.
 
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
@@ -8,15 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static TIMER_RAN: AtomicBool = AtomicBool::new(false);
 
-extern "Rust" fn handler(vector: u8) {
-    if vector == 32 {
-        TIMER_RAN.store(true, Ordering::Release);
-    }
+fn handler(kind: u32, _line: u32) {
+    assert_eq!(kind, irq::TIMER);
+    irq::next_tick();
+    TIMER_RAN.store(true, Ordering::Release);
 }
 
 fn main() {
     irq::register_entry(handler);
-    irq::start_timer(32);
+    irq::start_timer();
     irq::halt();
     assert!(TIMER_RAN.load(Ordering::Acquire));
 }

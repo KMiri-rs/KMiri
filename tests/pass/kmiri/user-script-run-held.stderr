@@ -1,4 +1,4 @@
-KMiri IRQ: action=hold-started inject=0 vector=64 global_block_count=689
-KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=hold vector=64 source=Timer fn=hold_point block=0 statement=0 occurrence=1 global_block_count=709
+KMiri IRQ: action=hold-started inject=0 source=timer global_block_count=597
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=hold source=timer fn=hold_point block=0 statement=0 occurrence=1 global_block_count=618
 [kmiri user] step 0: ran for 2000000 ns
 [kmiri user] step 1: syscall ID()

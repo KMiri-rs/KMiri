@@ -28,12 +28,12 @@ const DEVICE_ID_ENTROPY: u32 = 4;
 
 /// `[[virtio_rng]]` in the KMiri config.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VirtioRngConfigToml {
     /// The physical address of the register window, outside RAM.
     pub base_addr: u64,
-    /// The PLIC source that the transport's interrupt line is wired to, if any.
-    #[serde(default)]
-    pub irq: Option<u32>,
+    /// The number of its interrupt line (`irq.rs`).
+    pub irq: u32,
 }
 
 pub struct VirtioRng;

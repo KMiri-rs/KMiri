@@ -5,7 +5,7 @@
  * device's copy of the space, and the configuration change a write makes once
  * the driver has set DRIVER_OK.
  */
-#include "guest-riscv.h"
+#include "guest.h"
 
 void main(void) {
     /* Who it is; a reset; its features by word; its queues. */

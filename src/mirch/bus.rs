@@ -6,16 +6,14 @@
 //! translated by the current page table if there is one; without one (a
 //! kernel without an MMU) it is the physical address.
 //!
-//! A port access (`kern_miri_port_read` / `kern_miri_port_write`) goes to the
-//! device that decodes its port (`Device::port_ranges`), the first port of an
-//! access of more than one byte, as QEMU hands an I/O access whole to the
-//! region at its address; a port that none decodes floats, as on a PC where
-//! nothing answers.
-//!
 //! An access that overlaps a device's window goes to that device, which
 //! reports one that is not exactly one of its registers. An access outside
-//! every window is not a device access: the caller handles it as memory, or,
-//! outside RAM, as an address where the machine has nothing.
+//! every window is not a device access: the caller handles it as memory, and
+//! reports it outside RAM, where the machine has nothing.
+//!
+//! Every device is virtio on the MMIO transport (`virtio_mmio.rs`), or such a
+//! transport without a device (`virtio_mmio_empty.rs`). A kernel finds them
+//! with `kern_miri_device_entry`, in the order of their addresses.
 //!
 //! A device is taken out of the machine while it acts, so that it can use the
 //! interpreter: access memory (DMA, `dma.rs`), read the time, wake a CPU.
@@ -27,8 +25,8 @@ use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
 use super::{
-    AcpiGed, AcpiPm, Hpet, I8042, IsaDebugExit, LocalApics, Mc146818Rtc, Pit, PCI_CLASS_COMMUNICATION_OTHER, PCI_CLASS_INPUT_KEYBOARD, PCI_CLASS_NETWORK_ETHERNET, PCI_CLASS_OTHERS, PCI_CLASS_SCSI, PciFunction, PciHost, PflashCfi01, Uart16550, VirtioBlk, VirtioConsole, VirtioNet,
-    VirtioGpu, VirtioKeyboard, VirtioMmio, VirtioMmioEmpty, VirtioPci, VirtioRng, physical_mem,
+    KMiriConfigToml, VirtioBlk, VirtioConsole, VirtioGpu, VirtioKeyboard, VirtioMmio,
+    VirtioMmioEmpty, VirtioNet, VirtioRng, physical_mem,
 };
 use crate::*;
 
@@ -53,40 +51,6 @@ pub trait Device {
     /// The register window: `size` bytes at physical address `base`.
     fn window(&self) -> (u64, u64);
 
-    /// Whether the device decodes some of the bytes `paddr..end`. By default,
-    /// whether they overlap the window; a device whose registers move
-    /// (the BARs of a PCI function, `pci.rs`) says so itself.
-    fn claims(&self, paddr: u64, end: u64) -> bool {
-        let (base, size) = self.window();
-        end > base && paddr < base + size
-    }
-
-    /// The register window (base, size) that holds `paddr`, if the device has
-    /// one there. By default, the window; a device whose registers move gives
-    /// the one they are in now.
-    fn window_at(&self, paddr: u64) -> Option<(u64, u64)> {
-        let (base, size) = self.window();
-        (base..base + size).contains(&paddr).then_some((base, size))
-    }
-
-    /// The I/O port ranges the device decodes, as (first port, number of
-    /// ports). An access to a port outside all of them finds a floating bus.
-    fn port_ranges(&self) -> Vec<(u16, u16)> {
-        Vec::new()
-    }
-
-    /// Performs a load (if `value` is `None`) or a store of `size` bytes at
-    /// `port`, a port in one of `port_ranges`.
-    fn port_access<'tcx>(
-        &mut self,
-        _this: &mut MiriInterpCx<'tcx>,
-        port: u16,
-        _size: u64,
-        _value: Option<u32>,
-    ) -> InterpResult<'tcx, u32> {
-        throw_unsup_format!("the device decoding port {port:#x} does not model port accesses")
-    }
-
     /// Performs `access`, which overlaps the window: a load if `value` is
     /// `None`, returning the value read, or a store of `value`. A store of a
     /// type that is not an integer passes 0 as `value`.
@@ -97,55 +61,16 @@ pub trait Device {
         value: Option<u64>,
     ) -> InterpResult<'tcx, u64>;
 
-    /// Whether a load in the window reads the memory there instead of the
-    /// device, as a load from a ROM device in ROMD mode does on QEMU: the
-    /// array of a flash in read-array mode (`pflash_cfi01.rs`). Stores still
-    /// go to the device.
-    fn reads_as_memory(&self) -> bool {
-        false
-    }
+    /// The number of the device's interrupt line (`irq.rs`).
+    fn irq_line(&self) -> u32;
 
-    /// The interrupt line of the device, if it is connected, high or not: a
-    /// source of the PLIC (`plic.rs`) or a pin of the I/O APIC (`ioapic.rs`).
-    fn irq_line(&self) -> Option<u32> {
-        None
-    }
-
-    /// How many times the device has asserted its line so far: driven it high,
-    /// whether or not it already was, as QEMU's `qemu_set_irq(line, 1)` does.
-    /// An edge-triggered pin of the I/O APIC delivers one interrupt for each,
-    /// and each makes the source of the PLIC pending.
-    fn irq_asserts(&self) -> u64 {
-        0
-    }
-
-    /// The connected interrupt lines of the device, each with how many times
-    /// the device has asserted it so far (as `irq_asserts`). By default, the
-    /// line of `irq_line`; a device with several lines (the keyboard and mouse
-    /// lines of the i8042, `i8042.rs`) gives them all.
-    fn irq_lines(&self) -> Vec<(u32, u64)> {
-        self.irq_line().map(|line| (line, self.irq_asserts())).into_iter().collect()
-    }
-
-    /// The messages the device has sent to the local APICs (MSI, MSI-X) since
-    /// the last call: for each, the device's PCI slot, the destination APIC
-    /// ID and the vector.
-    fn take_msis(&mut self) -> Vec<(u8, u8, u8)> {
-        Vec::new()
-    }
+    /// Whether the device wants an interrupt: its line is active.
+    fn irq_active(&self) -> bool;
 
     /// The time (`clock.rs`) at which the device next changes by itself,
     /// without an access (input that arrives at a set time, a request it
     /// completes), if it will.
     fn next_event(&self) -> Option<u64> {
-        None
-    }
-
-    /// The timer of the device that is local to CPU `cpu`, if it runs and its
-    /// interrupt is not masked: the time (`clock.rs`) at which it next
-    /// expires, and the vector it then sends the CPU. The local APICs
-    /// (`lapic.rs`) have one.
-    fn local_timer(&self, _cpu: usize) -> Option<(u64, u8)> {
         None
     }
 
@@ -190,180 +115,71 @@ pub fn advance_devices<'tcx>(this: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx
         this.machine.device_acting = None;
     }
     this.machine.next_device_event = next;
-    route_device_lines(&mut this.machine);
+    this.machine.update_irq_lines();
     interp_ok(())
 }
 
-/// Sends the messages that devices wrote to the local APICs (MSI, MSI-X) since
-/// the last call, then the I/O APIC's messages for the assertions of device
-/// lines since the last call, to the CPUs they name.
-pub fn route_device_lines(machine: &mut MiriMachine<'_>) {
-    let msis: Vec<(u8, u8, u8)> =
-        machine.devices.iter_mut().flatten().flat_map(|device| device.take_msis()).collect();
-    for (slot, dest, vector) in msis {
-        machine.queue_msi(dest, vector, slot);
-    }
-    if machine.ioapic.is_none() {
-        return;
-    }
-    let lines: Vec<(usize, u32, u64)> = machine
-        .devices
-        .iter()
-        .enumerate()
-        .filter_map(|(index, device)| Some((index, device.as_ref()?)))
-        .flat_map(|(index, device)| {
-            device.irq_lines().into_iter().map(move |(line, asserts)| (index, line, asserts))
-        })
-        .collect();
-    let messages = machine.ioapic.as_mut().unwrap().take_assertions(&lines);
-    for (dest, vector, pin) in messages {
-        machine.queue_ioapic_irq(dest, vector, pin);
-    }
-}
-
-/// The devices of the KMiri config other than the CLINT and the PLIC, which
-/// the machine keeps by name for its interrupt logic.
+/// The devices of the KMiri config, by the address of their registers.
 pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>>> {
-    let mut devices: Vec<Option<Box<dyn Device>>> = Vec::new();
-    if let Some(blk) = toml.virtio_blk() {
-        devices.push(Some(Box::new(VirtioMmio::new(
-            blk.mmio_base,
-            blk.irq,
-            blk.delay,
-            Box::new(VirtioBlk::new(blk)),
-        ))));
-    }
-    for uart in toml.uart16550() {
-        devices.push(Some(Box::new(Uart16550::new(uart))));
-    }
-    if let Some(lapic) = toml.lapic() {
-        devices.push(Some(Box::new(LocalApics::new(lapic))));
-    }
-    if let Some(hpet) = toml.hpet() {
-        devices.push(Some(Box::new(Hpet::new(hpet))));
-    }
-    if let Some(i8042) = toml.i8042() {
-        devices.push(Some(Box::new(I8042::new(i8042))));
-    }
-    if let Some(pit) = toml.pit() {
-        devices.push(Some(Box::new(Pit::new(pit))));
-    }
-    if let Some(exit) = toml.isa_debug_exit() {
-        devices.push(Some(Box::new(IsaDebugExit::new(exit))));
-    }
-    if let Some(rtc) = toml.rtc() {
-        let q35 = toml.acpi().is_some_and(|acpi| !acpi.hardware_reduced);
-        let rtc = Mc146818Rtc::new(rtc, toml.total_mem_size(), toml.smp().num_cpus(), q35);
-        devices.push(Some(Box::new(rtc)));
-    }
-    if let Some(acpi) = toml.acpi() {
-        if acpi.hardware_reduced {
-            devices.push(Some(Box::new(AcpiGed)));
-        } else {
-            devices.push(Some(Box::new(AcpiPm::new())));
-        }
-    }
-    for transport in toml.virtio_mmio_empty() {
-        devices.push(Some(Box::new(VirtioMmioEmpty::new(transport))));
+    let mmio = |base_addr, irq, delay, device| -> Box<dyn Device> {
+        Box::new(VirtioMmio::new(base_addr, irq, delay, device, toml.dma_translation()))
+    };
+    let mut devices: Vec<Box<dyn Device>> = Vec::new();
+    for blk in toml.virtio_blk() {
+        let device = Box::new(VirtioBlk::new(blk));
+        devices.push(mmio(blk.base_addr, blk.irq, blk.delay, device));
     }
     for rng in toml.virtio_rng() {
-        devices.push(Some(Box::new(VirtioMmio::new(rng.base_addr, rng.irq, 0, Box::new(VirtioRng)))));
+        devices.push(mmio(rng.base_addr, rng.irq, 0, Box::new(VirtioRng)));
     }
     for console in toml.virtio_console() {
-        let device = Box::new(VirtioConsole::new(&console.input, &console.input_after));
-        devices.push(Some(Box::new(VirtioMmio::new(console.base_addr, console.irq, 0, device))));
+        let device = Box::new(VirtioConsole::new(&console.input));
+        devices.push(mmio(console.base_addr, console.irq, 0, device));
     }
     for net in toml.virtio_net() {
         let device = Box::new(VirtioNet::new(&net.mac, net.peer));
-        devices.push(Some(Box::new(VirtioMmio::new(net.base_addr, net.irq, 0, device))));
+        devices.push(mmio(net.base_addr, net.irq, 0, device));
     }
     for gpu in toml.virtio_gpu() {
         let device = Box::new(VirtioGpu::new(gpu));
-        devices.push(Some(Box::new(VirtioMmio::new(gpu.base_addr, gpu.irq, 0, device))));
+        devices.push(mmio(gpu.base_addr, gpu.irq, 0, device));
     }
     for keyboard in toml.virtio_keyboard() {
         let device = Box::new(VirtioKeyboard::new(&keyboard.input));
-        devices.push(Some(Box::new(VirtioMmio::new(keyboard.base_addr, keyboard.irq, 0, device))));
+        devices.push(mmio(keyboard.base_addr, keyboard.irq, 0, device));
     }
-    for flash in toml.pflash_cfi01() {
-        devices.push(Some(Box::new(PflashCfi01::new(flash))));
+    for transport in toml.virtio_mmio_empty() {
+        devices.push(Box::new(VirtioMmioEmpty::new(transport)));
     }
-    if let Some(pci) = toml.pci() {
-        let mut functions: Vec<(u8, Box<dyn PciFunction>)> = Vec::new();
-        for rng in toml.virtio_rng_pci() {
-            functions.push((rng.slot, Box::new(VirtioPci::new(PCI_CLASS_OTHERS, 0, rng.vectors, Box::new(VirtioRng)))));
-        }
-        for blk in toml.virtio_blk_pci() {
-            let device = Box::new(VirtioBlk::with_disk(blk.capacity_sectors, blk.image.as_deref()));
-            functions.push((blk.slot, Box::new(VirtioPci::new(PCI_CLASS_SCSI, blk.delay, blk.vectors, device))));
-        }
-        for console in toml.virtio_console_pci() {
-            let device = Box::new(VirtioConsole::new(&console.input, &console.input_after));
-            functions.push((console.slot, Box::new(VirtioPci::new(PCI_CLASS_COMMUNICATION_OTHER, 0, console.vectors, device))));
-        }
-        for net in toml.virtio_net_pci() {
-            let device = Box::new(VirtioNet::new(&net.mac, net.peer));
-            functions.push((net.slot, Box::new(VirtioPci::new(PCI_CLASS_NETWORK_ETHERNET, 0, net.vectors, device))));
-        }
-        for keyboard in toml.virtio_keyboard_pci() {
-            let device = Box::new(VirtioKeyboard::new(&keyboard.input));
-            functions.push((
-                keyboard.slot,
-                Box::new(VirtioPci::new(PCI_CLASS_INPUT_KEYBOARD, 0, keyboard.vectors, device)),
-            ));
-        }
-        devices.push(Some(Box::new(PciHost::new(pci, functions))));
-    }
-    devices
+    devices.sort_by_key(|device| device.window().0);
+    devices.into_iter().map(Some).collect()
 }
 
-enum Slot {
-    Clint,
-    Plic,
-    IoApic,
-    Device(usize),
-}
-
-/// The device whose window `access` overlaps.
-fn slot_of(machine: &MiriMachine<'_>, access: &DeviceAccess<'_>) -> Option<Slot> {
-    let overlaps = |(base, size): (u64, u64)| access.end() > base && access.paddr < base + size;
-    if machine.clint.as_ref().is_some_and(|clint| overlaps(clint.window())) {
-        return Some(Slot::Clint);
-    }
-    if machine.plic.as_ref().is_some_and(|plic| overlaps(plic.window())) {
-        return Some(Slot::Plic);
-    }
-    if machine.ioapic.as_ref().is_some_and(|ioapic| overlaps(ioapic.window())) {
-        return Some(Slot::IoApic);
-    }
-    machine
-        .devices
-        .iter()
-        .position(|device| {
-            device.as_ref().is_some_and(|device| device.claims(access.paddr, access.end()))
+/// The index of the device whose window `access` overlaps.
+fn device_of(machine: &MiriMachine<'_>, access: &DeviceAccess<'_>) -> Option<usize> {
+    machine.devices.iter().position(|device| {
+        device.as_ref().is_some_and(|device| {
+            let (base, size) = device.window();
+            access.end() > base && access.paddr < base + size
         })
-        .map(Slot::Device)
-}
-
-/// The register window (base, size) of the device whose window holds physical
-/// address `paddr`.
-pub fn device_window_at(machine: &MiriMachine<'_>, paddr: u64) -> Option<(u64, u64)> {
-    let fixed = [
-        machine.clint.as_ref().map(|clint| clint.window()),
-        machine.plic.as_ref().map(|plic| plic.window()),
-        machine.ioapic.as_ref().map(|ioapic| ioapic.window()),
-    ];
-    fixed
-        .into_iter()
-        .flatten()
-        .find(|&(base, size)| (base..base + size).contains(&paddr))
-        .or_else(|| machine.devices.iter().flatten().find_map(|device| device.window_at(paddr)))
+    })
 }
 
 /// Whether the `size` bytes at physical address `paddr` overlap the register
 /// window of a device.
 pub fn overlaps_device(machine: &MiriMachine<'_>, paddr: u64, size: u64) -> bool {
-    slot_of(machine, &DeviceAccess { paddr, size, ty: None }).is_some()
+    device_of(machine, &DeviceAccess { paddr, size, ty: None }).is_some()
+}
+
+/// The register window (base, size) of the device whose window holds physical
+/// address `paddr`.
+pub fn device_window_at(machine: &MiriMachine<'_>, paddr: u64) -> Option<(u64, u64)> {
+    machine
+        .devices
+        .iter()
+        .flatten()
+        .map(|device| device.window())
+        .find(|&(base, size)| (base..base + size).contains(&paddr))
 }
 
 /// Performs `access` (a load if `value` is `None`, else a store of `value`) on
@@ -374,34 +190,9 @@ pub fn device_access<'tcx>(
     access: &DeviceAccess<'tcx>,
     value: Option<u64>,
 ) -> InterpResult<'tcx, Option<u64>> {
-    let Some(slot) = slot_of(&this.machine, access) else { return interp_ok(None) };
-    let result = match slot {
-        Slot::Clint => {
-            let mut clint = this.machine.clint.take().unwrap();
-            let result = clint.access(this, access, value);
-            this.machine.clint = Some(clint);
-            result
-        }
-        Slot::Plic => {
-            let mut plic = this.machine.plic.take().unwrap();
-            let result = plic.access(this, access, value);
-            this.machine.plic = Some(plic);
-            result
-        }
-        Slot::IoApic => {
-            let mut ioapic = this.machine.ioapic.take().unwrap();
-            let result = ioapic.access(this, access, value);
-            this.machine.ioapic = Some(ioapic);
-            result
-        }
-        Slot::Device(index) => {
-            return on_device(this, index, value.is_some(), |device, this| {
-                device.access(this, access, value)
-            })
-                .map(Some);
-        }
-    };
-    interp_ok(Some(result?))
+    let Some(index) = device_of(&this.machine, access) else { return interp_ok(None) };
+    on_device(this, index, value.is_some(), |device, this| device.access(this, access, value))
+        .map(Some)
 }
 
 /// Lets device `index` act: takes it out of the machine, brings it up to the
@@ -439,36 +230,6 @@ fn on_device<'tcx, T>(
     interp_ok(result)
 }
 
-/// Performs a load (if `value` is `None`) or a store of `size` bytes at
-/// `port` on the device that decodes `port`, and returns the value read (0
-/// for a store); `None` if no device decodes the port. The device decodes the
-/// access by its first port alone, as QEMU hands an I/O access whole to the
-/// region at its address (`address_space_translate_internal` does not clamp
-/// it, and says why with these ports): q35's 4-byte PCI configuration
-/// address at 0xcf8 goes to the PCI host bridge, not to the reset control
-/// register at 0xcf9 that it overlaps.
-pub fn device_port_access<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    port: u16,
-    size: u64,
-    value: Option<u32>,
-) -> InterpResult<'tcx, Option<u32>> {
-    let decodes = |device: &Option<Box<dyn Device>>| {
-        device.as_ref().is_some_and(|device| {
-            device.port_ranges().iter().any(|&(base, len)| {
-                (u32::from(base)..u32::from(base) + u32::from(len)).contains(&u32::from(port))
-            })
-        })
-    };
-    let Some(index) = this.machine.devices.iter().position(decodes) else {
-        return interp_ok(None);
-    };
-    on_device(this, index, value.is_some(), |device, this| {
-        device.port_access(this, port, size, value)
-    })
-    .map(Some)
-}
-
 /// The physical address that a volatile access at `addr` goes to: through the
 /// current page table if there is one, else `addr` itself.
 fn device_paddr(addr: u64) -> Option<u64> {
@@ -486,11 +247,7 @@ pub fn volatile_on_device<'tcx>(
     args: &[OpTy<'tcx>],
     dest: &PlaceTy<'tcx>,
 ) -> InterpResult<'tcx, bool> {
-    if this.machine.clint.is_none()
-        && this.machine.plic.is_none()
-        && this.machine.ioapic.is_none()
-        && this.machine.devices.is_empty()
-    {
+    if this.machine.devices.is_empty() {
         return interp_ok(false);
     }
     let name = this.tcx.item_name(instance.def_id());
@@ -513,14 +270,8 @@ pub fn volatile_on_device<'tcx>(
             if matches!(scalar.primitive(), rustc_abi::Primitive::Int(..))
                 && scalar.is_always_valid(this));
     let access = DeviceAccess { paddr, size: layout.size.bytes(), ty: (!integral).then_some(layout.ty) };
-    match slot_of(&this.machine, &access) {
-        None => return interp_ok(false),
-        // The load reads memory, as any other load there would.
-        Some(Slot::Device(index))
-            if value.is_none()
-                && this.machine.devices[index].as_ref().unwrap().reads_as_memory() =>
-            return interp_ok(false),
-        Some(_) => {}
+    if device_of(&this.machine, &access).is_none() {
+        return interp_ok(false);
     }
     if !integral && this.tcx.sess.target.arch == Arch::X86_64 && access.size <= 8 {
         split_on_device(this, paddr, layout, value, dest)?;
@@ -528,8 +279,7 @@ pub fn volatile_on_device<'tcx>(
     }
     let value = match value {
         None => None,
-        // Devices take at most 8 bytes, except a UART with wide registers,
-        // which uses the low byte.
+        // Devices take at most 8 bytes.
         Some(val) if integral => Some(this.read_scalar(val)?.to_uint(layout.size)? as u64),
         // The device reports the type before it uses the value.
         Some(_) => Some(0),
@@ -538,41 +288,6 @@ pub fn volatile_on_device<'tcx>(
     if value.is_none() {
         assert!(integral, "a device returned a value for a load of type `{}`", layout.ty);
         this.write_scalar(Scalar::from_uint(read, layout.size), dest)?;
-    }
-    interp_ok(true)
-}
-
-/// Performs the volatile load or store `instance` if its address maps outside
-/// RAM, on x86-64, and returns whether it did. `volatile_on_device` comes
-/// first, so no device is there, and nothing else is modelled outside RAM: a
-/// load reads 0 and a store is dropped, as on QEMU's PC at an address that is
-/// neither RAM nor a device's (`dev/qemu-reference/unassigned`; a port that
-/// nothing decodes reads all ones), and drivers take their own "device
-/// absent" paths. On other architectures such an access is an access fault;
-/// it is left to be reported.
-pub fn volatile_outside_ram<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    instance: ty::Instance<'tcx>,
-    args: &[OpTy<'tcx>],
-    dest: &PlaceTy<'tcx>,
-) -> InterpResult<'tcx, bool> {
-    if this.tcx.sess.target.arch != Arch::X86_64 {
-        return interp_ok(false);
-    }
-    let name = this.tcx.item_name(instance.def_id());
-    let (ptr, load) = match (name.as_str(), args) {
-        ("volatile_load" | "unaligned_volatile_load", [ptr]) => (ptr, true),
-        ("volatile_store" | "unaligned_volatile_store", [ptr, _]) => (ptr, false),
-        _ => return interp_ok(false),
-    };
-    let ptr = this.read_pointer(ptr)?;
-    if super::outside_ram_paddr(ptr.addr().bytes() as usize).is_none() {
-        return interp_ok(false);
-    }
-    if load {
-        let dest = this.force_allocation(dest)?;
-        let size = dest.layout.size.bytes_usize();
-        this.write_bytes_ptr(dest.ptr(), std::iter::repeat_n(0, size))?;
     }
     interp_ok(true)
 }
