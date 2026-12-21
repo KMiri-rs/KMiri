@@ -204,9 +204,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// frame was compiled. If a handler exists further up, Miri reports that UB when phase 2
     /// reaches the frame.
     ///
-    /// Not modelled: frames KMiri pushes to deliver an interrupt are walked through like
-    /// ordinary calls, so a `begin_panic` in an interrupt handler could find a `catch_unwind`
-    /// in the interrupted code; natively the unwinder would have to cross the trap frame.
+    /// The search ends at the interrupt entry: natively an assembly stub without unwind
+    /// tables called it, so a panic in a handler never finds a `catch_unwind` in the
+    /// interrupted code.
     fn kmiri_raise_exception(
         &mut self,
         abi: &FnAbi<'tcx, Ty<'tcx>>,
@@ -240,6 +240,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 || frame.extra.catch_unwind.is_some()
             {
                 handler_found = true;
+                break;
+            }
+            if frame.extra.irq_resume {
                 break;
             }
             match frame.return_cont() {

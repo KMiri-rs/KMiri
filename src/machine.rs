@@ -2834,6 +2834,11 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         let mut frame = frame;
         let timing = frame.extra.timing.take();
         let irq_resume = frame.extra.irq_resume;
+        if irq_resume && unwinding {
+            throw_machine_stop!(TerminationInfo::Abort(
+                "a panic unwound out of the interrupt entry of the kernel, into the code that the interrupt stopped".to_string()
+            ));
+        }
         let res = ecx.handle_stack_pop_unwind(frame.extra, unwinding);
         if let Some(profiler) = ecx.machine.profiler.as_ref() {
             profiler.finish_recording_interval_event(timing.unwrap());
@@ -2841,7 +2846,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         // An interrupt entry returns to the step of the interrupted frame that
         // was next, not to the start of a block.
         let action = res?;
-        interp_ok(if irq_resume && !unwinding { ReturnAction::NoJump } else { action })
+        interp_ok(if irq_resume { ReturnAction::NoJump } else { action })
     }
 
     fn after_local_read(ecx: &InterpCx<'tcx, Self>, local: mir::Local) -> InterpResult<'tcx> {
