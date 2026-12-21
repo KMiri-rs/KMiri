@@ -1,0 +1,14 @@
+# A virtio console in the last virtio MMIO slot of QEMU's RISC-V `virt`
+# machine, for `qemu-ref-riscv-virtio-console`. No page tables: the test
+# accesses the device at its physical address, above the RAM.
+page_table = false
+total_mem_size = 0x02000000
+
+[[virtio_console]]
+base_addr = 0x10008000
+irq = 8
+
+# What the guest gets on QEMU's standard input
+# (dev/qemu-reference/riscv-virtio-console/input).
+[[virtio_console.input]]
+bytes = "hello, world\n"
