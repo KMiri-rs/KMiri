@@ -6,14 +6,10 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
 
-unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
-}
+#[path = "../../../dev/test_utils/user_step.rs"]
+mod user_step;
+
+use user_step::*;
 
 static mut WORD: u32 = 0;
 static DONE: AtomicBool = AtomicBool::new(false);
@@ -28,10 +24,11 @@ fn main() {
     while !DONE.load(Relaxed) {
         thread::yield_now();
     }
-    let mut pc = 0;
-    let mut out = [0usize; 7];
-    // The program asks to write, the protection unit allows it, and it writes.
-    assert_eq!(unsafe { kern_miri_user_step(0, &raw mut pc, word, &mut out) }, 3);
-    unsafe { kern_miri_user_step(0, &raw mut pc, 1, &mut out) }; //~ ERROR: Data race detected between (1) non-atomic read on thread `unnamed-1` and (2) write by a user program on thread `main`
+    // The program asks to write, the protection unit allows it, and it does.
+    let mut regs = start_regs(0, word);
+    let mut out = [0; 3];
+    assert_eq!(user_step(0, &mut regs, &mut out), ACCESS);
+    out[0] = 1;
+    unsafe { kern_miri_user_step(0, &mut regs, out.as_mut_ptr()) }; //~ ERROR: Data race detected between (1) non-atomic read on thread `unnamed-1` and (2) write by a user program on thread `main`
     cpu.join().unwrap();
 }

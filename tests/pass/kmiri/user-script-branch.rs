@@ -5,27 +5,19 @@
 //! another step after one. Here the program calls the kernel until it counts
 //! 3, with a nap (another call) between the tries, and then exits.
 
-unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
-}
+#[path = "../../../dev/test_utils/user_step.rs"]
+mod user_step;
+
+use user_step::*;
 
 fn main() {
-    let (mut pc, mut ret) = (0x40_1000, 0);
+    let mut regs = start_regs(0x40_1000, 0);
     let mut count = 0;
     let mut calls = Vec::new();
     loop {
-        let mut out = [0usize; 7];
-        assert_eq!(unsafe { kern_miri_user_step(1, &mut pc, ret, &mut out) }, 0);
-        // The address after the system call instruction, as on x86.
-        pc += 2;
-        let [nr, a0, ..] = out;
-        calls.push((nr, a0));
-        ret = match nr {
+        next_syscall(1, &mut regs);
+        calls.push((regs.nr, regs.args[0]));
+        regs.ret[0] = match regs.nr {
             60 => break,
             101 => {
                 count += 1;

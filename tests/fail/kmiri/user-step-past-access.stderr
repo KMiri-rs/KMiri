@@ -1,0 +1,13 @@
+[kmiri user] step 0: asks to write 2 bytes at $HEX
+error: unsupported operation: the kernel resumes the user program at $HEX, after step 0, which is no system call and has not been taken yet
+  --> tests/fail/kmiri/user-step-past-access.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(1, &mut regs, out.as_mut_ptr()) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

@@ -1254,42 +1254,12 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             // What the user program does next (`shims/kmiri_user.rs`).
             "kern_miri_user_step" => {
-                let [ctx, pc, prev_ret, out] =
+                let [ctx, regs, out] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let ctx = ecx.read_target_usize(ctx)?;
-                let pc = ecx.read_pointer(pc)?;
-                let pc = ecx.ptr_to_mplace(pc, ecx.machine.layouts.usize);
-                let prev_ret = ecx.read_target_usize(prev_ret)?;
+                let regs = ecx.read_pointer(regs)?;
                 let out = ecx.read_pointer(out)?;
-                let word = ecx.pointer_size().bytes();
-                // On the way in, `out[0..3]` hold the further return registers,
-                // and `out[3..6]` those of the arguments of a call into the
-                // program (a signal handler).
-                let mut regs = [0u64; 6];
-                for (i, value) in regs.iter_mut().enumerate() {
-                    let ptr = out.wrapping_offset(Size::from_bytes(word * i as u64), ecx);
-                    let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
-                    *value = ecx.read_target_usize(&place)?;
-                }
-                let [m0, m1, m2, a0, a1, a2] = regs;
-                let at = ecx.read_target_usize(&pc)?;
-                let (event, at) =
-                    ecx.kmiri_user_step(ctx, at, prev_ret, [m0, m1, m2], [a0, a1, a2])?;
-                let (kind, values) = match event {
-                    crate::shims::kmiri_user::UserEvent::Syscall(regs) => (0, regs),
-                    crate::shims::kmiri_user::UserEvent::PageFault { addr, write, present } =>
-                        (1, [addr, write as u64, present as u64, 0, 0, 0, 0]),
-                    crate::shims::kmiri_user::UserEvent::Ran => (2, [0; 7]),
-                    crate::shims::kmiri_user::UserEvent::Access { addr, len, write } =>
-                        (3, [addr, len, write as u64, 0, 0, 0, 0]),
-                    crate::shims::kmiri_user::UserEvent::Return(_) => (4, [0; 7]),
-                };
-                for (i, value) in values.into_iter().enumerate() {
-                    let ptr = out.wrapping_offset(Size::from_bytes(word * i as u64), ecx);
-                    let place = ecx.ptr_to_mplace(ptr, ecx.machine.layouts.usize);
-                    ecx.write_scalar(Scalar::from_target_usize(value, ecx), &place)?;
-                }
-                ecx.write_scalar(Scalar::from_target_usize(at, ecx), &pc)?;
+                let kind = ecx.kmiri_user_step(ctx, regs, out)?;
                 ecx.write_scalar(Scalar::from_target_usize(kind, ecx), dest)?;
             }
             "kern_miri_current_cpu" => {

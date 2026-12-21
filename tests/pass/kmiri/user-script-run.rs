@@ -14,17 +14,10 @@ mod irq;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
-}
+#[path = "../../../dev/test_utils/user_step.rs"]
+mod user_step;
 
-/// The program counter of the user context, where KMiri keeps the program's place in its steps.
-static mut PC: usize = 0;
+use user_step::*;
 
 /// The CPU is in user mode.
 static IN_USER: AtomicBool = AtomicBool::new(false);
@@ -44,18 +37,14 @@ fn main() {
     let start = irq::now();
     irq::set_timer(start + 1_000_000);
 
-    let (mut ret, mut ran) = (0, 0);
+    let mut regs = UserRegs::default();
+    let mut ran = 0;
     loop {
-        let mut out = [0usize; 7];
-        match unsafe { kern_miri_user_step(0, &raw mut PC, ret, &mut out) } {
-            0 if out[0] == 39 => {
-                // Past the `syscall` instruction, as on x86.
-                unsafe { PC += 2 };
-                ret = 7;
-            }
-            0 => break,
+        match user_step(0, &mut regs, &mut [0; 3]) {
+            SYSCALL if regs.nr == 39 => regs.ret[0] = 7,
+            SYSCALL => break,
             // The program ran: back in user mode, where interrupts are on.
-            2 => {
+            RAN => {
                 ran += 1;
                 IN_USER.store(true, Ordering::SeqCst);
                 irq::enable();

@@ -12,17 +12,10 @@ mod irq;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-unsafe extern "Rust" {
-    fn kern_miri_user_step(
-        ctx: usize,
-        pc: *mut usize,
-        prev_ret: usize,
-        out: *mut [usize; 7],
-    ) -> usize;
-}
+#[path = "../../../dev/test_utils/user_step.rs"]
+mod user_step;
 
-/// The program counter of the user context, where KMiri keeps the program's place in its steps.
-static mut PC: usize = 0;
+use user_step::*;
 
 /// When the timer expires.
 static DEADLINE: AtomicU64 = AtomicU64::new(0);
@@ -45,16 +38,16 @@ fn main() {
     DEADLINE.store(start, Ordering::SeqCst);
     irq::set_timer(start);
 
+    let mut regs = UserRegs::default();
     let mut ran = 0;
     loop {
-        let mut out = [0usize; 7];
-        match unsafe { kern_miri_user_step(0, &raw mut PC, 0, &mut out) } {
-            0 => {
-                assert_eq!(out[0], 60);
+        match user_step(0, &mut regs, &mut [0; 3]) {
+            SYSCALL => {
+                assert_eq!(regs.nr, 60);
                 break;
             }
             // The program ran: back in user mode, where interrupts are on.
-            2 => {
+            RAN => {
                 ran += 1;
                 IN_USER.store(true, Ordering::SeqCst);
                 irq::enable();

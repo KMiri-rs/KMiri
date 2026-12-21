@@ -1,0 +1,13 @@
+[kmiri user] step 0: returns to $HEX
+error: unsupported operation: user script returns to $HEX, the address of no `[[handler]]` table
+  --> tests/fail/kmiri/user-step-return-nowhere.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(1, &mut regs, [0; 3].as_mut_ptr()) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
