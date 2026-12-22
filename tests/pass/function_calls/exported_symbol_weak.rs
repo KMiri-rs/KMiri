@@ -6,13 +6,13 @@
 mod first {
     #[no_mangle]
     #[linkage = "weak"]
-    extern "C" fn foo() -> i32 {
+    pub extern "C" fn foo() -> i32 {
         1
     }
 
     #[no_mangle]
     #[linkage = "weak"]
-    extern "C" fn bar() -> i32 {
+    pub extern "C" fn bar() -> i32 {
         2
     }
 }
@@ -36,4 +36,9 @@ fn main() {
         // Non-weak definition takes presedence.
         assert_eq!(bar(), 3);
     }
+    // The same without an `extern` declaration, for a direct call and for a function pointer.
+    assert_eq!(first::foo(), 1);
+    assert_eq!(first::bar(), 3);
+    let (foo, bar): (extern "C" fn() -> i32, extern "C" fn() -> i32) = (first::foo, first::bar);
+    assert_eq!((foo(), bar()), (1, 3));
 }

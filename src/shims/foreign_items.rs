@@ -297,6 +297,24 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(instance)
     }
 
+    /// The function that a call of `instance` runs. The linker uses one definition of a symbol
+    /// for the whole program: a strong one replaces a weak one (`#[linkage = "weak"]`) also where
+    /// the crate of the weak definition calls it or takes its address.
+    fn resolve_weak_fn(
+        &self,
+        instance: ty::Instance<'tcx>,
+    ) -> InterpResult<'tcx, ty::Instance<'tcx>> {
+        let ecx = self.eval_context_ref();
+        let ty::InstanceKind::Item(def_id) = instance.def else { return interp_ok(instance) };
+        let attrs = ecx.tcx.codegen_fn_attrs(def_id);
+        if attrs.linkage != Some(Linkage::WeakAny) || attrs.symbol_name.is_none() {
+            return interp_ok(instance);
+        }
+        let link_name = Symbol::intern(ecx.tcx.symbol_name(instance).name);
+        let resolved = ecx.lookup_exported_symbol(link_name)?;
+        interp_ok(resolved.unwrap_or(instance))
+    }
+
     /// Lookup the body of a function that has `link_name` as the symbol name.
     fn lookup_exported_fn(
         &self,

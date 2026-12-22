@@ -1746,6 +1746,8 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             return ecx.emulate_foreign_item(link_name, abi, &args, dest, ret, unwind);
         }
 
+        let instance = ecx.resolve_weak_fn(instance)?;
+
         // KMiri: the `unwinding` crate's `_Unwind_RaiseException` is a Rust function, but its
         // body is a DWARF unwinder (reads `.eh_frame`, restores registers with inline asm) that
         // cannot run here. Model it instead; see `kmiri_raise_exception`.

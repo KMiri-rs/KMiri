@@ -431,6 +431,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let ecx = self.eval_context_mut();
 
         // Get MIR.
+        let f = ecx.resolve_weak_fn(f)?;
         let mir = ecx.load_mir(f.def, None)?;
         let dest = match dest {
             Some(dest) => dest.clone(),
