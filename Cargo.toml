@@ -112,6 +112,11 @@ kmiri = ["dep:serde_json", "dep:serde"]
 level = "warn"
 check-cfg = ['cfg(bootstrap)', 'cfg(target_has_reliable_f16_math)']
 
+# An overflow in the interpreter must stop it, not give a wrong result.
+# (KMiri is not built inside the rustc workspace, so it can have a profile; see below.)
+[profile.release]
+overflow-checks = true
+
 # Be aware that this file is inside a workspace when used via the
 # submodule in the rustc repo. That means there are many cargo features
 # we cannot use, such as profiles.

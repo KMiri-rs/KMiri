@@ -262,7 +262,11 @@ else \
 fi
 endef
 
-DEBUG := --debug
+# `make install` installs the build that tests and measurements use: optimized, without the
+# internal assertions of the interpreter, but with overflow checks (`[profile.release]` in
+# Cargo.toml). `make install DEBUG=--debug` installs the one with the assertions, which
+# `./miri test` always uses; it is about 20% slower.
+DEBUG :=
 
 .PHONY: install
 install:
