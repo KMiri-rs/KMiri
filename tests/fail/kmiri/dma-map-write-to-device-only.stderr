@@ -1,12 +1,10 @@
-error: Undefined Behavior: a device wrote 512 bytes at physical address $HEX, but the kernel has not handed the byte at $HEX to devices to write (`kern_miri_dma_map`)
+error: DMA rule violation: a device wrote 512 bytes at physical address $HEX, but the kernel has not handed the byte at $HEX to devices to write (`kern_miri_dma_map`)
   --> tests/fail/kmiri/dma-map-write-to-device-only.rs:LL:CC
    |
 LL |         at(LINEAR + DEVICE + $HEX).cast::<u32>().write_volatile(0);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ DMA rule violation occurred here
    |
    = note: this access was made by the device at $HEX (DMA), acting on the MMIO access shown here
-   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
-   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

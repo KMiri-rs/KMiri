@@ -20,15 +20,21 @@
 //! - Without address translation (the default) it is a physical address, so
 //!   `daddr` is that of `ptr`, and a device reaches all of RAM. Its access is
 //!   checked as any access to that memory first; if it passes, an access to
-//!   memory that the kernel did not hand over, or against the direction, is
-//!   undefined behavior. (So a write to an immutable static is reported as
-//!   that, handed over or not.)
+//!   memory that the kernel did not hand over, or against the direction, is a
+//!   violation of the DMA rules. (So a write to an immutable static is
+//!   reported as that, handed over or not.)
 //! - With address translation (an IOMMU) the kernel chooses `daddr`, and a
 //!   device reaches only what it was given, in the direction it was given. The
 //!   machine blocks any other access before it reaches memory. That is no
 //!   undefined behavior, but the run stops there: the kernel let a device use
 //!   an address that it did not give it. What is not blocked is checked as any
 //!   access to the memory it is translated to.
+//!
+//! The two checks rest on different rules. What an access to the memory breaks
+//! are the rules of Rust, and it is reported as undefined behavior. Handing
+//! memory over is a rule between the kernel and its devices: breaking it is an
+//! error of the kernel, but Rust does not define it, so it is reported as
+//! `DmaRuleViolation`.
 //!
 //! # Data races
 //!
@@ -149,10 +155,10 @@ fn check_handed_over<'tcx>(
     // The error says it, so its report needs no note about it.
     if let Some(byte) = access.not_handed_over.take() {
         let did = if access.write { "wrote" } else { "read" };
-        throw_ub_format!(
+        throw_machine_stop!(TerminationInfo::DmaRuleViolation(format!(
             "a device {did} {len} bytes at physical address {daddr:#x}, but the kernel has not handed the byte at {byte:#x} to devices to {} (`kern_miri_dma_map`)",
             access.direction()
-        );
+        )));
     }
     interp_ok(())
 }
@@ -347,7 +353,9 @@ pub fn dma_map<'tcx>(
     }
     let vaddr = ptr.addr().bytes();
     let Some(end) = vaddr.checked_add(len) else {
-        throw_ub_format!("`kern_miri_dma_map`: {len} bytes at {vaddr:#x} wrap around");
+        throw_machine_stop!(TerminationInfo::DmaRuleViolation(format!(
+            "`kern_miri_dma_map`: {len} bytes at {vaddr:#x} wrap around"
+        )));
     };
     if daddr.checked_add(len).is_none() {
         throw_machine_stop!(TerminationInfo::Abort(format!(
@@ -370,7 +378,9 @@ pub fn dma_map<'tcx>(
             None => Some(linear().unwrap_or(v)),
         };
         let Some(paddr) = paddr else {
-            throw_ub_format!("`kern_miri_dma_map`: no physical memory is mapped at {at:#x}");
+            throw_machine_stop!(TerminationInfo::DmaRuleViolation(format!(
+                "`kern_miri_dma_map`: no physical memory is mapped at {at:#x}"
+            )));
         };
         let paddr = paddr as u64;
         match segments.last_mut() {
@@ -419,9 +429,9 @@ pub fn dma_unmap<'tcx>(this: &mut MiriInterpCx<'tcx>, daddr: u64, len: u64) -> I
     }
     let live = &mut this.machine.dma_mappings.live;
     let Some(index) = live.iter().rposition(|m| m.daddr == daddr && m.len == len) else {
-        throw_ub_format!(
+        throw_machine_stop!(TerminationInfo::DmaRuleViolation(format!(
             "`kern_miri_dma_unmap`: the {len} bytes at device address {daddr:#x} are not handed to devices (`kern_miri_dma_map`)"
-        );
+        )));
     };
     live.remove(index);
     this.devices_to_thread();
