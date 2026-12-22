@@ -527,6 +527,41 @@ else \
 fi
 endef
 
+# The device tests again on a machine that translates the addresses that devices
+# use (`dma_translation`, an IOMMU): each test's `translation.toml`. The device
+# reaches only what the kernel maps for it, at device addresses that the kernel
+# chooses, so its driver has to accept VIRTIO_F_ACCESS_PLATFORM. They build into
+# directories of their own, to run next to the tests they repeat.
+
+# Asterinas' virtio drivers work as without translation. $(1) is the test, $(2)
+# a line of its output that says so.
+define RUN_VIRTIO_TRANSLATION_TEST
+log=$$(mktemp); rc=0; \
+(cd $(PROJ)/tests/$(1) && CARGO_TARGET_DIR=$(PROJ)/tests/$(1)/target-translation OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/$(1)/translation.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1 || rc=$$?; \
+cat "$$log"; \
+if grep -qF "$(2)" "$$log" && [ "$$rc" = 0 ]; then \
+	echo "Observed $(1) with address translation for devices."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "$(1) failed with address translation for devices"; exit 1; \
+fi
+endef
+
+# The device is given an address that the kernel did not map for it. The control
+# request must succeed first; then the machine blocks the access, which is no
+# undefined behavior, and KMiri says so. $(1) is the test.
+define RUN_DMA_BLOCKED_TRANSLATION_TEST
+log=$$(mktemp); \
+if (cd $(PROJ)/tests/$(1) && CARGO_TARGET_DIR=$(PROJ)/tests/$(1)/target-translation OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/$(1)/translation.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test) >"$$log" 2>&1; then \
+	cat "$$log"; rm -f "$$log"; echo "$(1) unexpectedly completed with address translation for devices"; exit 1; \
+fi; \
+cat "$$log"; \
+if sed -n '/$(1): control ok/,$$p' "$$log" | grep -q "^error: device access blocked by address translation: a device tried to write" && ! grep -qF "Undefined Behavior" "$$log"; then \
+	echo "Observed address translation blocking the device's write in $(1)."; rm -f "$$log"; \
+else \
+	rm -f "$$log"; echo "$(1) failed without address translation blocking the device's write"; exit 1; \
+fi
+endef
+
 ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-map-hole-unbacked page-table-realloc segment-zeroed \
                    task-switch-back task-exit-last task-exit-with-runnable \
                    task-moved-current task-moved-current-control \
@@ -550,6 +585,14 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    virtio-console-q35 \
                    virtio-net-q35 \
                    virtio-keyboard-q35 \
+                   dma-immutable-static-translation \
+                   dma-immutable-static-irq-translation \
+                   dma-stale-buffer-translation \
+                   virtio-blk-microvm-translation \
+                   virtio-rng-q35-translation \
+                   virtio-console-q35-translation \
+                   virtio-net-q35-translation \
+                   virtio-keyboard-q35-translation \
                    iomem-podonce-size \
                    task-stack-reuse \
                    task-stack-parked task-stack-freed-uaf power-off \
@@ -608,6 +651,22 @@ asterinas-test-all: install install-osdk
 			$(RUN_VIRTIO_NET_Q35_TEST); \
 		elif [ "$${test}" = virtio-keyboard-q35 ]; then \
 			$(RUN_VIRTIO_KEYBOARD_Q35_TEST); \
+		elif [ "$${test}" = virtio-blk-microvm-translation ]; then \
+			$(call RUN_VIRTIO_TRANSLATION_TEST,virtio-blk-microvm,virtio-blk-microvm: read ok); \
+		elif [ "$${test}" = virtio-rng-q35-translation ]; then \
+			$(call RUN_VIRTIO_TRANSLATION_TEST,virtio-rng-q35,virtio-rng-q35: read ok); \
+		elif [ "$${test}" = virtio-console-q35-translation ]; then \
+			$(call RUN_VIRTIO_TRANSLATION_TEST,virtio-console-q35,virtio-console-q35: received ok); \
+		elif [ "$${test}" = virtio-net-q35-translation ]; then \
+			$(call RUN_VIRTIO_TRANSLATION_TEST,virtio-net-q35,virtio-net-q35: received ok); \
+		elif [ "$${test}" = virtio-keyboard-q35-translation ]; then \
+			$(call RUN_VIRTIO_TRANSLATION_TEST,virtio-keyboard-q35,virtio-keyboard-q35: received ok); \
+		elif [ "$${test}" = dma-immutable-static-translation ]; then \
+			$(call RUN_DMA_BLOCKED_TRANSLATION_TEST,dma-immutable-static); \
+		elif [ "$${test}" = dma-immutable-static-irq-translation ]; then \
+			$(call RUN_DMA_BLOCKED_TRANSLATION_TEST,dma-immutable-static-irq); \
+		elif [ "$${test}" = dma-stale-buffer-translation ]; then \
+			$(call RUN_DMA_BLOCKED_TRANSLATION_TEST,dma-stale-buffer); \
 		elif [ "$${test}" = asterinas-user ]; then \
 			$(RUN_ASTERINAS_USER_TEST); \
 		elif [ "$${test}" = asterinas-user-fork ]; then \
