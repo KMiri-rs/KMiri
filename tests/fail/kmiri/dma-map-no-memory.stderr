@@ -1,11 +1,8 @@
-error: Undefined Behavior: `kern_miri_dma_map`: no physical memory is mapped at $HEX
+error: DMA rule violation: `kern_miri_dma_map`: no physical memory is mapped at $HEX
   --> tests/fail/kmiri/dma-map-no-memory.rs:LL:CC
    |
 LL |         kern_miri_dma_map(DST, at($HEX_0000), $HEX, BOTH);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
-   |
-   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
-   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ DMA rule violation occurred here
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

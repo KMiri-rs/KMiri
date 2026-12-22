@@ -347,7 +347,7 @@ if (cd $(PROJ)/tests/dma-stale-buffer && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-tom
 	cat "$$log"; rm -f "$$log"; echo "dma-stale-buffer unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
-if grep -qF "dma-stale-buffer: control ok" "$$log" && grep -q "Undefined Behavior: a device wrote .* but the kernel has not handed the byte at .* to devices to write" "$$log" && grep -qF "dma_stale_buffer::Blk::read_sector" "$$log"; then \
+if grep -qF "dma-stale-buffer: control ok" "$$log" && grep -q "DMA rule violation: a device wrote .* but the kernel has not handed the byte at .* to devices to write" "$$log" && grep -qF "dma_stale_buffer::Blk::read_sector" "$$log"; then \
 	echo "Observed expected DMA write to a buffer the kernel has taken back."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "dma-stale-buffer failed without the expected DMA write to memory not handed to devices"; exit 1; \

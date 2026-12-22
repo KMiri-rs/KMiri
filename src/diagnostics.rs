@@ -66,6 +66,9 @@ pub enum TerminationInfo {
     /// A device accessed memory that the kernel did not hand to it, on a
     /// machine that translates device addresses (`mirch/dma.rs`).
     DeviceAccessBlocked(String),
+    /// The kernel broke a rule of handing memory to devices (`mirch/dma.rs`).
+    /// Rust does not define these rules, so this is not Undefined Behavior.
+    DmaRuleViolation(String),
 }
 
 pub struct RacingOp {
@@ -80,7 +83,7 @@ impl fmt::Display for TerminationInfo {
         match self {
             Exit { exit_code, .. } =>
                 write!(f, "the evaluated program completed with exit code {exit_code}"),
-            Abort(msg) | DeviceAccessBlocked(msg) => write!(f, "{msg}"),
+            Abort(msg) | DeviceAccessBlocked(msg) | DmaRuleViolation(msg) => write!(f, "{msg}"),
             Interrupted => write!(f, "interpretation was interrupted"),
             UnsupportedInIsolation(msg) => write!(f, "{msg}"),
             Int2PtrWithStrictProvenance =>
@@ -285,6 +288,7 @@ pub fn report_result<'tcx>(
             &Exit { exit_code, leak_check } => return Some((exit_code, leak_check)),
             Abort(_) => Some("abnormal termination"),
             DeviceAccessBlocked(_) => Some("device access blocked by address translation"),
+            DmaRuleViolation(_) => Some("DMA rule violation"),
             Interrupted => None,
             UnsupportedInIsolation(_) | Int2PtrWithStrictProvenance | UnsupportedForeignItem(_) =>
                 Some("unsupported operation"),
