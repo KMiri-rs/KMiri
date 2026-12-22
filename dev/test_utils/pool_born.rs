@@ -7,10 +7,13 @@
 pub use super::utils::kern_miri_pool_born;
 use super::utils::*;
 
+/// For both size and alignment, when who frees is not told the layout.
+pub const LAYOUT_UNKNOWN: usize = usize::MAX;
+
 unsafe extern "Rust" {
     pub fn kern_miri_pool_died(ptr: *mut u8, size: usize);
     pub fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    pub fn kern_miri_object_died(ptr: *mut u8) -> *mut u8;
+    pub fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     pub fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
 

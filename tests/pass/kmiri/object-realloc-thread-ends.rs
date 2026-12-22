@@ -3,9 +3,12 @@
 //! `kern_miri_object_realloc_begin` and `kern_miri_object_realloc_end`: the
 //! object ends with it, and the allocator may hand the block out again.
 
+/// For both size and alignment, when who frees is not told the layout.
+const LAYOUT_UNKNOWN: usize = usize::MAX;
+
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died(ptr: *mut u8) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     fn kern_miri_object_realloc_begin(ptr: *mut u8) -> *mut u8;
     fn kern_miri_context_create(
         func: fn(usize),
@@ -39,14 +42,16 @@ fn dying(_: usize) {
 
 fn reaper(_: usize) {
     unsafe {
-        kern_miri_object_died(std::ptr::with_exposed_provenance_mut(
-            STACK_PTR.load(Ordering::SeqCst),
-        ));
+        kern_miri_object_died(
+            std::ptr::with_exposed_provenance_mut(STACK_PTR.load(Ordering::SeqCst)),
+            LAYOUT_UNKNOWN,
+            LAYOUT_UNKNOWN,
+        );
         for value in 0..3 {
             let object = kern_miri_object_born(block(STACK), 32, 8);
             object.cast::<u64>().write(value);
             assert_eq!(object.cast::<u64>().read(), value);
-            kern_miri_object_died(object);
+            kern_miri_object_died(object, LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
         }
     }
     println!("reaped");

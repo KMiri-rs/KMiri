@@ -1,8 +1,8 @@
 error: Undefined Behavior: freeing $HEX, which is inside the object at physical address $HEX..$HEX but not at its start
   --> tests/fail/kmiri/object-free-not-start.rs:LL:CC
    |
-LL |         kern_miri_object_died(object.add(8));
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+LL |         kern_miri_object_died(object.add(8), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
    |
    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information

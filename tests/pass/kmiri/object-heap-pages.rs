@@ -18,7 +18,7 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died_layout(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
 
@@ -45,18 +45,18 @@ fn main() {
         let obj = kern_miri_object_born(slot, 24, 8).cast::<u64>();
         obj.add(2).write(7);
         assert_eq!(obj.add(2).read(), 7);
-        let freed = kern_miri_object_died_layout(obj.cast(), 24, 8);
+        let freed = kern_miri_object_died(obj.cast(), 24, 8);
         freed.cast::<usize>().write(0);
         let again = kern_miri_object_born(slot, 32, 8).cast::<u64>();
         again.add(3).write(9);
         assert_eq!(again.add(3).read(), 9);
-        kern_miri_object_died_layout(again.cast(), 32, 8);
+        kern_miri_object_died(again.cast(), 32, 8);
 
         kern_miri_alloc_pages(DST2, 2);
         let large = kern_miri_object_born(at(LINEAR + DST2), 5000, 8);
         large.add(4999).write(1);
         assert_eq!(at(LINEAR + DST2 + 4999).read(), 1);
-        kern_miri_object_died_layout(large, 5000, 8);
+        kern_miri_object_died(large, 5000, 8);
         kern_miri_dealloc_pages(DST2, 2);
     }
 }

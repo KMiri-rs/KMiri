@@ -6,7 +6,6 @@
 //! Expected: the configured 64 MiB, not the 128 MiB default.
 
 extern "Rust" {
-    fn kern_miri_memory_map_len() -> usize;
     fn kern_miri_memory_map_entry(
         index: usize,
         base: *mut usize,
@@ -17,11 +16,20 @@ extern "Rust" {
 
 fn main() {
     // The entries are RAM that the kernel may use and RAM that firmware keeps.
-    let mut ram_end = 0;
-    for index in 0..unsafe { kern_miri_memory_map_len() } {
+    let entry = |index| {
         let (mut base, mut len, mut kind) = (0, 0, 0);
-        assert!(unsafe { kern_miri_memory_map_entry(index, &mut base, &mut len, &mut kind) });
+        unsafe { kern_miri_memory_map_entry(index, &mut base, &mut len, &mut kind) }
+            .then_some((base, len))
+    };
+    let (mut ram_end, mut index) = (0, 0);
+    while let Some((base, len)) = entry(index) {
         ram_end = ram_end.max(base + len);
+        index += 1;
     }
     assert_eq!(ram_end, 0x0400_0000);
+    // The end of the map, and past it.
+    assert!(index > 0);
+    for past in [index, index + 1, usize::MAX] {
+        assert_eq!(entry(past), None);
+    }
 }

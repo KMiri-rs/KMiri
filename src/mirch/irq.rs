@@ -4,8 +4,8 @@
 //!
 //! No interrupt controller or timer device of an architecture is modelled: a
 //! kernel's port sets a CPU's timer (`kern_miri_timer_set`), interrupts another
-//! CPU (`kern_miri_ipi_send`) and routes, masks and acknowledges the device
-//! lines (`kern_miri_irq_line_*`) through primitives, and every interrupt
+//! CPU (`kern_miri_ipi_send`) and masks and acknowledges the device lines
+//! (`kern_miri_irq_line_*`) through primitives, and every interrupt
 //! reaches the one entry it registered (`kern_miri_register_irq_entry`), called
 //! with what it is (`IrqSource::entry_args`).
 //!
@@ -15,9 +15,10 @@
 //!   changes nothing but that what the second sender did before also happens
 //!   before the handler. Taking it clears it.
 //! - The line of a device is active while the device's interrupt status is not
-//!   0. It is delivered to its target CPU if it is active, not masked and not
-//!   in service; taking it puts it in service, until the kernel acknowledges
-//!   it. Every line starts masked, with CPU 0 as its target.
+//!   0. It is delivered to CPU 0 (`LINE_CPU`), and the kernel cannot route it
+//!   to another, if it is active, not masked and not in service; taking it
+//!   puts it in service, until the kernel acknowledges it. Every line starts
+//!   masked.
 //!
 //! A CPU takes an interrupt that is pending for it when its interrupt flag is
 //! on, which taking it turns off and returning from the handler turns on
@@ -116,9 +117,11 @@ pub struct CpuIrqs {
     pub was_waiting: bool,
 }
 
+/// The CPU that takes the interrupts of the devices.
+const LINE_CPU: usize = 0;
+
 /// The state of a device's interrupt line.
 struct Line {
-    target: usize,
     masked: bool,
     in_service: bool,
     /// The device's interrupt status is not 0, when it last acted.
@@ -152,14 +155,13 @@ impl Irqs {
                 CpuIrqs { enabled: false, deadline: u64::MAX, ipi: None, was_waiting: false }
             })
             .collect();
-        let line =
-            Line { target: 0, masked: true, in_service: false, active: false, injected: false };
+        let line = Line { masked: true, in_service: false, active: false, injected: false };
         let lines = lines.map(|number| (number, Line { ..line })).collect();
         Irqs { cpus, lines, next_event_id: 0 }
     }
 
     fn line_pending(&self, cpu: usize, line: &Line) -> bool {
-        line.target == cpu && !line.masked && !line.in_service && (line.active || line.injected)
+        cpu == LINE_CPU && !line.masked && !line.in_service && (line.active || line.injected)
     }
 }
 
@@ -235,10 +237,6 @@ impl<'tcx> MiriMachine<'tcx> {
         exists
     }
 
-    pub(crate) fn set_irq_line_target(&mut self, line: u32, cpu: usize) {
-        self.irqs.lines.get_mut(&line).unwrap().target = cpu;
-    }
-
     pub(crate) fn set_irq_line_masked(&mut self, line: u32, masked: bool) {
         self.irqs.lines.get_mut(&line).unwrap().masked = masked;
     }
@@ -276,7 +274,7 @@ impl<'tcx> MiriMachine<'tcx> {
             IrqSource::Ipi => false,
             IrqSource::Line(number) =>
                 self.irqs.lines.get(&number).is_some_and(|line| {
-                    line.target == cpu && !line.masked && !line.in_service
+                    cpu == LINE_CPU && !line.masked && !line.in_service
                 }),
         }
     }

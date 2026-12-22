@@ -1,9 +1,12 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/pool.toml -Zmiri-permissive-provenance
 //! A thread whose stack was freed has ended; switching back to it is reported.
 
+/// For both size and alignment, when who frees is not told the layout.
+const LAYOUT_UNKNOWN: usize = usize::MAX;
+
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died(ptr: *mut u8) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
 }
 
 const POOL: usize = 0x2000000;
@@ -35,9 +38,11 @@ fn victim(_: usize) {
 
 fn other(_: usize) {
     unsafe {
-        kern_miri_object_died(std::ptr::with_exposed_provenance_mut(
-            STACK_PTR.load(Ordering::SeqCst),
-        ));
+        kern_miri_object_died(
+            std::ptr::with_exposed_provenance_mut(STACK_PTR.load(Ordering::SeqCst)),
+            LAYOUT_UNKNOWN,
+            LAYOUT_UNKNOWN,
+        );
         kern_miri_context_switch(VICTIM.load(Ordering::SeqCst)); //~ ERROR: stack was freed
     }
 }

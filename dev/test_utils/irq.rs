@@ -18,7 +18,6 @@ unsafe extern "Rust" {
     fn kern_miri_ipi_send(cpu: usize);
     fn kern_miri_time_now() -> u64;
     fn kern_miri_timer_set(deadline: u64);
-    fn kern_miri_irq_line_set_target(line: u32, cpu: usize);
     fn kern_miri_irq_line_set_masked(line: u32, masked: bool);
     fn kern_miri_irq_line_ack(line: u32);
 }
@@ -111,10 +110,6 @@ pub fn wait() {
 /// Turns interrupts on and stops this CPU until one comes, in one step.
 pub fn halt() {
     unsafe { kern_miri_wait_for_interrupt(true) }
-}
-
-pub fn set_line_target(line: u32, cpu: usize) {
-    unsafe { kern_miri_irq_line_set_target(line, cpu) };
 }
 
 pub fn mask_line(line: u32) {

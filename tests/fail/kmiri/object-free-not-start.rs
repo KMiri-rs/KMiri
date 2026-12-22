@@ -1,9 +1,12 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/pool.toml -Zmiri-permissive-provenance
 //! Freeing through a pointer into the middle of an object is reported.
 
+/// For both size and alignment, when who frees is not told the layout.
+const LAYOUT_UNKNOWN: usize = usize::MAX;
+
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died(ptr: *mut u8) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
 }
 
 const POOL: usize = 0x2000000;
@@ -16,6 +19,6 @@ fn block(offset: usize) -> *mut u8 {
 fn main() {
     unsafe {
         let object = kern_miri_object_born(block(0x100), 16, 8);
-        kern_miri_object_died(object.add(8)); //~ ERROR: not at its start
+        kern_miri_object_died(object.add(8), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN); //~ ERROR: not at its start
     }
 }
