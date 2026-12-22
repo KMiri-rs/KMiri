@@ -4,16 +4,15 @@
 //! boot-cmdline-initrd), the boot loader passed neither: the address and the
 //! length are 0.
 
-unsafe extern "Rust" {
-    fn kern_miri_cmdline(len: *mut usize) -> usize;
-    fn kern_miri_initrd(len: *mut usize) -> usize;
-}
+#![no_main]
 
-fn main() {
-    let mut len = 1;
-    assert_eq!(unsafe { kern_miri_cmdline(&mut len) }, 0);
-    assert_eq!(len, 0);
-    len = 1;
-    assert_eq!(unsafe { kern_miri_initrd(&mut len) }, 0);
-    assert_eq!(len, 0);
+#[path = "../../../dev/test_utils/boot_info.rs"]
+mod boot_info;
+
+#[unsafe(no_mangle)]
+fn miri_start(argc: isize, argv: *const *const u8) -> isize {
+    let boot = boot_info::BootInfo::get(argc, argv);
+    assert_eq!((boot.cmdline(), boot.cmdline_len), (None, 0));
+    assert_eq!((boot.initrd, boot.initrd_len), (0, 0));
+    0
 }

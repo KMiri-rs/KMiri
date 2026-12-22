@@ -13,7 +13,7 @@
 //!
 //! Every device is virtio on the MMIO transport (`virtio_mmio.rs`), or such a
 //! transport without a device (`virtio_mmio_empty.rs`). A kernel finds them
-//! with `kern_miri_device_entry`, in the order of their addresses.
+//! in the boot information (`boot_info.rs`), in the order of their addresses.
 //!
 //! A device is taken out of the machine while it acts, so that it can use the
 //! interpreter: access memory (DMA, `dma.rs`), read the time, wake a CPU.

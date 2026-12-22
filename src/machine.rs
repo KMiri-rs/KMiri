@@ -831,12 +831,7 @@ pub struct MiriMachine<'tcx> {
     pub(crate) dma: Option<mirch::DmaAccess>,
     /// What the kernel handed to devices (`kern_miri_dma_map`).
     pub(crate) dma_mappings: mirch::DmaMappings,
-    /// Where the `[initrd]` lies, once the kernel asked for it.
-    pub(crate) initrd_base: std::cell::Cell<Option<u64>>,
-    /// Where the `cmdline` lies, once the kernel asked for it.
-    pub(crate) cmdline_base: std::cell::Cell<Option<u64>>,
-    /// The ranges of reserved memory that `kern_miri_initrd` and
-    /// `kern_miri_cmdline` filled, as `(base, size)`.
+    /// The ranges of reserved memory that the boot loader filled, as `(base, size)`.
     pub(crate) boot_blobs: RefCell<Vec<(u64, u64)>>,
     /// The positions of the user programs in their steps (`shims/kmiri_user.rs`).
     pub(crate) user_script: RefCell<crate::shims::kmiri_user::UserScript>,
@@ -1159,8 +1154,6 @@ impl<'tcx> MiriMachine<'tcx> {
             dma_mappings: mirch::DmaMappings::new(
                 config.kmiri_toml.as_ref().is_some_and(|toml| toml.dma_translation()),
             ),
-            initrd_base: std::cell::Cell::new(None),
-            cmdline_base: std::cell::Cell::new(None),
             boot_blobs: Default::default(),
             user_script: Default::default(),
             user_runs: vec![None; smp_config.num_cpus()],

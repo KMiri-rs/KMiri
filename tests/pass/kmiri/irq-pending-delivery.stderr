@@ -1,7 +1,7 @@
-KMiri IRQ: cpu=0 action=entry-registered block_count=547
-KMiri IRQ: cpu=0 thread=ThreadId(0) action=enable block_count=550
-KMiri IRQ: cpu=0 thread=ThreadId(0) action=disable block_count=557
-KMiri IRQ: cpu=0 thread=ThreadId(0) action=disable block_count=565
-KMiri IRQ: cpu=0 thread=ThreadId(0) action=enable block_count=648
-KMiri IRQ: event=0 cpu=0 thread=ThreadId(0) action=delivered source=ipi global_block_count=648 return_block=1
-KMiri IRQ: event=0 cpu=0 action=returned source=ipi block_count=702
+KMiri IRQ: cpu=0 action=entry-registered block_count=466
+KMiri IRQ: cpu=0 thread=ThreadId(0) action=enable block_count=469
+KMiri IRQ: cpu=0 thread=ThreadId(0) action=disable block_count=476
+KMiri IRQ: cpu=0 thread=ThreadId(0) action=disable block_count=484
+KMiri IRQ: cpu=0 thread=ThreadId(0) action=enable block_count=567
+KMiri IRQ: event=0 cpu=0 thread=ThreadId(0) action=delivered source=ipi global_block_count=567 return_block=1
+KMiri IRQ: event=0 cpu=0 action=returned source=ipi block_count=621

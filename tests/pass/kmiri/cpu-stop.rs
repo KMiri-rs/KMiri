@@ -3,6 +3,10 @@
 //! kernel stops the other CPUs before it powers off. Neither its timer nor an
 //! IPI wakes it, and the other CPU goes on.
 
+#![no_main]
+
+#[path = "../../../dev/test_utils/boot_info.rs"]
+mod boot_info;
 #[path = "../../../dev/test_utils/irq.rs"]
 mod irq;
 #[path = "../../../dev/test_utils/smp.rs"]
@@ -12,7 +16,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 unsafe extern "Rust" {
     fn kern_miri_cpu_stop() -> !;
-    fn kern_miri_cpu_count() -> usize;
 }
 
 static STATE: AtomicUsize = AtomicUsize::new(0);
@@ -32,8 +35,10 @@ fn cpu1(_: usize) {
     }
 }
 
-fn main() {
-    assert_eq!(unsafe { kern_miri_cpu_count() }, 2);
+#[unsafe(no_mangle)]
+fn miri_start(argc: isize, argv: *const *const u8) -> isize {
+    let boot = boot_info::BootInfo::get(argc, argv);
+    assert_eq!(boot.cpus, 2);
     irq::register_entry(handler);
     smp::start(1, cpu1, 0);
     while STATE.load(Ordering::SeqCst) == 0 {
@@ -48,4 +53,5 @@ fn main() {
         std::hint::spin_loop();
     }
     assert_eq!(STATE.load(Ordering::SeqCst), 2);
+    0
 }

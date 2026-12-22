@@ -163,10 +163,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         Some(alloc_id)
     }
 
-    /// `kern_miri_initrd`: the physical address and length of the `[initrd]`,
-    /// or `(0, 0)` without one. The first call puts the file in
-    /// firmware-reserved memory, as a boot loader does before the kernel
-    /// starts (`boot_blob`).
+    /// The physical address and length of the `[initrd]`, or `(0, 0)` without one. Puts
+    /// the file in firmware-reserved memory, as a boot loader does before the
+    /// kernel starts (`boot_blob`); called once (`mirch/boot_info.rs`).
     fn initrd(&mut self) -> InterpResult<'tcx, (u64, u64)> {
         let this = self.eval_context_mut();
         let Some(initrd) = this.machine.kmiri_toml.as_ref().and_then(|toml| toml.initrd()).cloned()
@@ -174,36 +173,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return interp_ok((0, 0));
         };
         let len = initrd.contents.len() as u64;
-        if let Some(base) = this.machine.initrd_base.get() {
-            return interp_ok((base, len));
-        }
         let base = this.boot_blob(&initrd.contents, initrd.base_addr, "`[initrd]`")?;
-        this.machine.initrd_base.set(Some(base));
-        interp_ok((base, len))
-    }
-
-    /// `kern_miri_cmdline`: the physical address and length of the kernel
-    /// command line (`cmdline`), a string that a NUL byte ends, or `(0, 0)`
-    /// without one. The first call puts it in firmware-reserved memory, as a
-    /// boot loader does (`boot_blob`).
-    fn cmdline(&mut self) -> InterpResult<'tcx, (u64, u64)> {
-        let this = self.eval_context_mut();
-        let Some(cmdline) =
-            this.machine.kmiri_toml.as_ref().and_then(|toml| toml.cmdline()).map(str::to_owned)
-        else {
-            return interp_ok((0, 0));
-        };
-        let len = cmdline.len() as u64;
-        if let Some(base) = this.machine.cmdline_base.get() {
-            return interp_ok((base, len));
-        }
-        if cmdline.contains('\0') {
-            throw_unsup_format!("the `cmdline` of the KMiri config contains a NUL byte");
-        }
-        let mut contents = cmdline.into_bytes();
-        contents.push(0);
-        let base = this.boot_blob(&contents, None, "`cmdline`")?;
-        this.machine.cmdline_base.set(Some(base));
         interp_ok((base, len))
     }
 

@@ -1096,34 +1096,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     leak_check: false
                 });
             }
-            // The `index`-th device, by the address of its registers: writes that
-            // address, the size of the register window, the number of its interrupt
-            // line and its flags (bit 0: its accesses to memory go through address
-            // translation, `mirch/dma.rs`), and returns whether there is one.
-            "kern_miri_device_entry" => {
-                let [index, base, len, line, flags] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let index = ecx.read_target_usize(index)?;
-                let outs = [(base, false), (len, false), (line, true), (flags, true)];
-                let device = usize::try_from(index)
-                    .ok()
-                    .and_then(|index| ecx.machine.devices.get(index))
-                    .map(|device| device.as_ref().unwrap());
-                let Some(device) = device else {
-                    ecx.write_scalar(Scalar::from_bool(false), dest)?;
-                    return interp_ok(EmulateItemResult::NeedsReturn);
-                };
-                let (base, len) = device.window();
-                let flags = u64::from(ecx.machine.dma_mappings.translation);
-                let values = [base, len, u64::from(device.irq_line()), flags];
-                for ((out, is_u32), value) in outs.into_iter().zip(values) {
-                    let layouts = &ecx.machine.layouts;
-                    let layout = if is_u32 { layouts.u32 } else { layouts.usize };
-                    let place = ecx.ptr_to_mplace(ecx.read_pointer(out)?, layout);
-                    ecx.write_scalar(Scalar::from_uint(value, layout.size), &place)?;
-                }
-                ecx.write_scalar(Scalar::from_bool(true), dest)?;
-            }
             // The interrupt flag of the current CPU.
             "kern_miri_irq_is_enabled" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
@@ -1213,50 +1185,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
             }
-            // The firmware memory map: the machine's RAM and reserved entries, numbered from 0;
-            // `false` past the last one. Omitted ranges below `total_mem_size` are non-RAM holes.
-            "kern_miri_memory_map_entry" => {
-                let [index, base_ptr, len_ptr, kind_ptr] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let index = ecx.read_target_usize(index)? as usize;
-                let base_ptr = ecx.read_pointer(base_ptr)?;
-                let len_ptr = ecx.read_pointer(len_ptr)?;
-                let kind_ptr = ecx.read_pointer(kind_ptr)?;
-                if let Some(entry) = mirch::memory_map().get(index) {
-                    let usize_layout = ecx.machine.layouts.usize;
-                    let u32_layout = ecx.machine.layouts.u32;
-                    let base_place = ecx.ptr_to_mplace(base_ptr, usize_layout);
-                    let len_place = ecx.ptr_to_mplace(len_ptr, usize_layout);
-                    let kind_place = ecx.ptr_to_mplace(kind_ptr, u32_layout);
-                    ecx.write_scalar(Scalar::from_target_usize(entry.base, ecx), &base_place)?;
-                    ecx.write_scalar(Scalar::from_target_usize(entry.len, ecx), &len_place)?;
-                    ecx.write_scalar(Scalar::from_u32(entry.kind.as_u32()), &kind_place)?;
-                    ecx.write_scalar(Scalar::from_bool(true), dest)?;
-                } else {
-                    ecx.write_scalar(Scalar::from_bool(false), dest)?;
-                }
-            }
-            // The initial RAM disk of `[initrd]`: its physical address, or 0
-            // without one; its length goes to `len`.
-            "kern_miri_initrd" => {
-                let [len] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let len = ecx.read_pointer(len)?;
-                let (base, size) = ecx.initrd()?;
-                let place = ecx.ptr_to_mplace(len, ecx.machine.layouts.usize);
-                ecx.write_scalar(Scalar::from_target_usize(size, ecx), &place)?;
-                ecx.write_scalar(Scalar::from_target_usize(base, ecx), dest)?;
-            }
-            // The kernel command line of `cmdline`, a string that a NUL byte
-            // ends: its physical address, or 0 without one; its length (without
-            // the NUL) goes to `len`.
-            "kern_miri_cmdline" => {
-                let [len] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let len = ecx.read_pointer(len)?;
-                let (base, size) = ecx.cmdline()?;
-                let place = ecx.ptr_to_mplace(len, ecx.machine.layouts.usize);
-                ecx.write_scalar(Scalar::from_target_usize(size, ecx), &place)?;
-                ecx.write_scalar(Scalar::from_target_usize(base, ecx), dest)?;
-            }
             // What the user program does next (`shims/kmiri_user.rs`).
             "kern_miri_user_step" => {
                 let [ctx, regs, out] =
@@ -1271,11 +1199,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let cpu = ecx.machine.threads.active_cpu;
                 ecx.write_scalar(Scalar::from_target_usize(cpu.try_into().unwrap(), ecx), dest)?;
-            }
-            "kern_miri_cpu_count" => {
-                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let count = ecx.machine.threads.num_cpus();
-                ecx.write_scalar(Scalar::from_target_usize(count.try_into().unwrap(), ecx), dest)?;
             }
             "kern_miri_start_cpu" => {
                 // Starts CPU `cpu`, which is off, at `func(arg)` on the given stack, like a

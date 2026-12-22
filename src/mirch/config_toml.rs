@@ -112,11 +112,11 @@ pub struct KMiriConfigToml {
     #[serde(default)]
     memory_map: Vec<MemoryMapEntry>,
     /// An initial RAM disk, as a boot loader hands it to the kernel
-    /// (`kern_miri_initrd`).
+    /// (`boot_info.rs`).
     #[serde(default)]
     initrd: Option<InitrdToml>,
     /// The kernel command line, as a boot loader hands it to the kernel
-    /// (QEMU's `-append`; `kern_miri_cmdline`).
+    /// (QEMU's `-append`; `boot_info.rs`).
     #[serde(default)]
     cmdline: Option<String>,
     /// The user program, as a script of system calls
@@ -402,7 +402,7 @@ pub enum MemoryMapKind {
 }
 
 impl MemoryMapKind {
-    /// ABI code returned by `kern_miri_memory_map_entry`.
+    /// The kind in the memory map of the boot information (`boot_info.rs`).
     pub const fn as_u32(self) -> u32 {
         match self {
             Self::Usable => 1,
