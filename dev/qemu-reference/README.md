@@ -126,7 +126,9 @@ not make them:
   the RISC-V PLIC specification 1.0.0 ("Interrupt Gateways") demands and as
   QEMU's x86 IOAPIC does (`ioapic_eoi_broadcast`). QEMU's RISC-V PLIC
   (`hw/intc/sifive_plic.c`) notes an interrupt only when the device signals
-  one, and does not look at the line on completion. A driver that leaves the
+  one, and does not look at the line on completion; reported as a deviation
+  from the specification (https://gitlab.com/qemu-project/qemu/-/issues/5058,
+  open in December 2026). A driver that leaves the
   status as it is works on QEMU's RISC-V machine, and takes the interrupt over
   and over in KMiri (`tests/pass/kmiri/irq-line-status-not-cleared.rs`). QEMU's
   IOAPIC holds the line back for 10 ms after 10000 interrupts in a row, KMiri
