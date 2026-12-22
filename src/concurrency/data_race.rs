@@ -2334,9 +2334,8 @@ impl GlobalState {
     }
 
     /// KMiri: whether the accesses to memory that follow are those of an
-    /// access of the kernel that may fault (`kern_miri_copy` and
-    /// `kern_miri_fill` with a fault record). Natively that is an assembly
-    /// routine with an exception table entry, not a `memcpy` of Rust: it
+    /// access of the kernel that may fault (`kern_miri_copy` with a
+    /// fault record). Natively that is an assembly routine with an exception table entry, not a `memcpy` of Rust: it
     /// reads what a user program may write at the same time, or what another
     /// such routine does. To the detector its accesses are of the kind of a
     /// user program's, on both sides of a copy: they race with the

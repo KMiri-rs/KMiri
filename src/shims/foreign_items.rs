@@ -1439,10 +1439,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let ptr = ecx.kernel_object_realloc_end(old, new, size, align)?;
                 ecx.write_pointer(ptr, dest)?;
             }
-            "kern_miri_get_root_page_table" => {
-                let root_paddr = mirch::physical_mem().page_table().unwrap().root_paddr();
-                ecx.write_scalar(Scalar::from_target_usize(root_paddr as u64, ecx), dest)?;
-            }
             "kern_miri_set_root_page_table" => {
                 let [paddr] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let paddr = ecx.read_target_usize(paddr)? as usize;
@@ -1479,11 +1475,12 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 }
                 ecx.copy_cpu_local_section(dst)?;
             }
-            // `kern_miri_copy(dst, src, len, fault) -> usize`, `kern_miri_fill(dst,
-            // value, len, fault) -> usize`, `kern_miri_atomic_load_u32(ptr, fault) ->
-            // u32` and `kern_miri_atomic_cmpxchg_u32(ptr, expected, new, fault) ->
-            // u32`: a copy, a byte fill and two atomics at kernel addresses, which
-            // may name raw physical memory (e.g. a futex word in a frame).
+            // `kern_miri_copy(dst, src, len, fault) -> usize`,
+            // `kern_miri_atomic_load_u32(ptr, fault) -> u32` and
+            // `kern_miri_atomic_cmpxchg_u32(ptr, expected, new, fault) -> u32`: a copy
+            // and two atomics at kernel addresses, which may name raw physical memory
+            // (e.g. a futex word in a frame). To fill memory, a kernel copies from a
+            // page of such bytes.
             //
             // With `fault` they may fault, as a CPU instruction may (the kernel's
             // fallible accesses to memory it may not have mapped yet, such as user
@@ -1498,7 +1495,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // kernel's own `memcpy` and `memset`, an atomic on memory it mapped):
             // an address that is not mapped is reported.
             //
-            // To the data race detector a copy or a fill with `fault` is no access
+            // To the data race detector a copy with `fault` is no access
             // of Rust code, as natively it is an assembly routine: it races with
             // the non-atomic accesses of the kernel only, not with atomic ones, a
             // user program or another such routine (`GlobalState::set_fallible_act`).
@@ -1519,26 +1516,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     let copied = mirch::kernel_copy_fallible(ecx, dst, src, len);
                     ecx.set_fallible_act(false);
                     let (done, page_fault) = copied?;
-                    mirch::write_page_fault(ecx, fault, page_fault)?;
-                    done
-                };
-                ecx.write_scalar(Scalar::from_target_usize(done as u64, ecx), dest)?;
-            }
-            "kern_miri_fill" => {
-                let [dst, value, len, fault] =
-                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let dst = ecx.read_pointer(dst)?;
-                let value = ecx.read_scalar(value)?.to_u8()?;
-                let len = ecx.read_target_usize(len)? as usize;
-                let fault = ecx.read_pointer(fault)?;
-                let done = if fault.addr().bytes() == 0 {
-                    mirch::kernel_fill(ecx, dst, value, len)?;
-                    len
-                } else {
-                    ecx.set_fallible_act(true);
-                    let filled = mirch::kernel_fill_fallible(ecx, dst, value, len);
-                    ecx.set_fallible_act(false);
-                    let (done, page_fault) = filled?;
                     mirch::write_page_fault(ecx, fault, page_fault)?;
                     done
                 };

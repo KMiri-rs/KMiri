@@ -35,6 +35,7 @@ pub struct BootInfo {
     pub initrd: usize,
     pub initrd_len: usize,
     pub console: *mut u8,
+    pub root_page_table: usize,
 }
 
 impl BootInfo {

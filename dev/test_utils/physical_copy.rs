@@ -14,7 +14,6 @@ unsafe extern "Rust" {
     pub fn kern_miri_alloc_pages(paddr: usize, count: usize);
     pub fn kern_miri_pool_born(ptr: *mut u8, size: usize, align: usize);
     pub fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
-    pub fn kern_miri_fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize;
     pub fn kern_miri_set_root_page_table(paddr: usize);
     pub fn kern_miri_dma_map(daddr: usize, ptr: *mut u8, len: usize, direction: usize);
     pub fn kern_miri_dma_unmap(daddr: usize, len: usize);
@@ -31,7 +30,24 @@ pub unsafe fn hand_over(paddr: usize, len: usize) {
 /// Zeroes `count` frames from physical address `paddr` on, through the linear
 /// mapping of `prepare_paging`.
 pub unsafe fn zero_frames(paddr: usize, count: usize) {
-    unsafe { kern_miri_fill(at(LINEAR + paddr), 0, count * 0x1000, ptr::null_mut()) };
+    unsafe { fill(at(LINEAR + paddr), 0, count * 0x1000, ptr::null_mut()) };
+}
+
+/// Sets `len` bytes at `dst` to `value`, as the `memset` of a kernel does: it copies them,
+/// up to a page at a time, from a page of such bytes. Returns the number of bytes set
+/// before the page fault that `fault` tells of, if it is given and there is one.
+pub unsafe fn fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize {
+    let page = [value; 0x1000];
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(page.len());
+        let set = unsafe { kern_miri_copy(dst.wrapping_add(done), page.as_ptr(), n, fault) };
+        done += set;
+        if set < n {
+            break;
+        }
+    }
+    done
 }
 
 /// Copies `len` bytes at `data` to physical address `paddr`, through the

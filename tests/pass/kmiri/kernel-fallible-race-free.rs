@@ -1,7 +1,6 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/kernel-fallible-race-free.toml -Zmiri-permissive-provenance -Zmiri-preemption-rate=0
 
-//! A copy or a fill of the kernel that may fault (`kern_miri_copy` and
-//! `kern_miri_fill` with a fault record) is natively an assembly routine with
+//! A copy of the kernel that may fault (`kern_miri_copy` with a fault record) is natively an assembly routine with
 //! an exception table entry, with which the kernel reaches memory that a user
 //! program has too. It is no access of Rust code: an atomic access of the
 //! kernel on another CPU, another such routine and a user program are no data
@@ -17,7 +16,6 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
-    fn kern_miri_fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize;
 }
 
 static WORDS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
@@ -47,8 +45,7 @@ fn main() {
 
     // Two CPUs write the words with such routines.
     release(2);
-    let mut fault = [0usize; 2];
-    assert_eq!(unsafe { kern_miri_fill(words, 0x33, 8, &mut fault) }, 8);
+    copy(words, [0x33; 8].as_ptr(), 8);
 
     // A user program writes the first word, and such a copy reads the words.
     release(3);

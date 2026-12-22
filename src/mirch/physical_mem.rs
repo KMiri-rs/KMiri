@@ -692,7 +692,7 @@ pub fn kernel_copy_fallible<'tcx>(
 
 /// Fills `len` bytes at `dst` with `value`, as the kernel's `memset` does. The
 /// bytes are written as [`kernel_copy`] writes them.
-pub fn kernel_fill<'tcx>(
+fn kernel_fill<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
     dst: Pointer,
     value: u8,
@@ -714,21 +714,6 @@ pub fn kernel_fill<'tcx>(
         this.deallocate_ptr(tmp.ptr(), None, kind)?;
     }
     interp_ok(())
-}
-
-/// [`kernel_fill`] as an instruction that writes byte by byte (x86 `rep
-/// stosb`) does: the fill stops at the first byte whose write faults. Returns
-/// the number of bytes written and the fault, if any.
-pub fn kernel_fill_fallible<'tcx>(
-    this: &mut MiriInterpCx<'tcx>,
-    dst: Pointer,
-    value: u8,
-    len: usize,
-) -> InterpResult<'tcx, (usize, Option<PageFault>)> {
-    let fault = first_page_fault(dst, len, true);
-    let done = fault.map_or(len, |fault| fault.vaddr - dst.addr().bytes() as usize);
-    kernel_fill(this, dst, value, done)?;
-    interp_ok((done, fault))
 }
 
 /// [`kernel_atomic_u32`] as an instruction that may fault does it: a

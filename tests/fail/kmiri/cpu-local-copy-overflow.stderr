@@ -1,0 +1,18 @@
+error: Undefined Behavior: memory access failed: attempting to access 32 bytes, but got ALLOC which is only 8 bytes from the end of the allocation
+  --> tests/fail/kmiri/cpu-local-copy-overflow.rs:LL:CC
+   |
+LL |         utils::at(first).write_bytes(0, last + 8 - first);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+help: ALLOC was allocated here:
+  --> tests/fail/kmiri/../../../dev/test_utils/smp.rs:LL:CC
+   |
+LL |         kern_miri_link_section_copy(name.as_ptr(), name.len(), vaddr);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
