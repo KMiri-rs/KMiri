@@ -574,7 +574,7 @@ ASTERINAS_TESTS := init frame-realloc frame-from-unused memory-map-hole memory-m
                    heap-vec-raw-uaf heap-vec-raw-uaf-reused heap-vec-double-free \
                    vmspace-activate-irq vmspace-activate-irq-control \
                    smp-ap-tasks smp-ap-task-returns smp-data-race \
-                   smp-ipi-call smp-tlb-shootdown smp-halt-idle smp-vmspace-per-cpu \
+                   smp-ipi-call smp-tlb-shootdown smp-tlb-stale-read smp-halt-idle smp-vmspace-per-cpu \
                    cpu-local-large-section \
                    frame-atomic-fallible frame-atomic-uninit dma-kva-reuse \
                    segment-wrapped-size \
@@ -619,7 +619,7 @@ asterinas-test-all: install install-osdk
 			$(RUN_VMSPACE_ACTIVATE_IRQ_TEST); \
 		elif [ "$${test}" = vmspace-activate-irq-control ]; then \
 			($(RUN_VMSPACE_ACTIVATE_IRQ_CONTROL_TEST)); \
-		elif [ "$${test}" = irq-trap-path ] || [ "$${test}" = irq-nested-bottom-half ] || [ "$${test}" = irq-simulation ] || [ "$${test}" = task-double-run ] || [ "$${test}" = smp-vmspace-per-cpu ]; then \
+		elif [ "$${test}" = irq-trap-path ] || [ "$${test}" = irq-nested-bottom-half ] || [ "$${test}" = irq-simulation ] || [ "$${test}" = task-double-run ] || [ "$${test}" = smp-vmspace-per-cpu ] || [ "$${test}" = smp-tlb-stale-read ]; then \
 			(cd $(PROJ)/tests/$${test} && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-toml=$(PROJ)/tests/$${test}/kmiri.toml -Zmiri-permissive-provenance -Zmiri-tree-borrows" cargo osdk miri test); \
 		elif [ "$${test}" = smp-ap-tasks ]; then \
 			($(RUN_SMP_AP_TASKS_TEST)); \
