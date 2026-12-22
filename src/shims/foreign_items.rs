@@ -1061,25 +1061,6 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     ecx.machine.ack_irq_line(line);
                 }
             }
-            // The kernel prints the `len` bytes at `ptr` on its console, which is
-            // standard output.
-            "kern_miri_console_write" => {
-                let [ptr, len] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let ptr = ecx.read_pointer(ptr)?;
-                let len = ecx.read_target_usize(len)?;
-                let bytes = ecx.read_bytes_ptr_strip_provenance(ptr, Size::from_bytes(len))?;
-                if ecx.machine.debugger.is_some() {
-                    ecx.machine.push_debugger_output(false, bytes);
-                } else {
-                    let mut stdout = std::io::stdout();
-                    let _ignore = stdout.write_all(bytes).and_then(|()| stdout.flush());
-                }
-                if mirch::console_shows(bytes) {
-                    // Devices waiting for a text look at it before the next basic
-                    // block.
-                    ecx.machine.next_device_event = 0;
-                }
-            }
             // Ends the run; `code` is the exit status of KMiri.
             "kern_miri_power_off" => {
                 let [code] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;

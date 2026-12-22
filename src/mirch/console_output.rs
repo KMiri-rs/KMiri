@@ -1,5 +1,5 @@
-//! What the machine's console shows: the bytes that `kern_miri_console_write`
-//! and the virtio console (`virtio_console.rs`) write to standard output, and
+//! What the machine's console shows: the bytes that the kernel stores in its transmit
+//! register (`boot_info.rs`) and gives the virtio console (`virtio_console.rs`), and
 //! those that a program writes there through `miri_write_to_stdout`, in order.
 //! Input that arrives once the kernel has printed a text, whichever way it
 //! printed it, watches for the text here (`InputQueue`), as a person or a test
