@@ -61,9 +61,9 @@ fn main() {
 
         // The objects go back to their allocator, which links them into its
         // free list through the pool.
-        let freed = kern_miri_object_died(first.cast());
+        let freed = kern_miri_object_died(first.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
         freed.cast::<usize>().write(0);
-        kern_miri_object_died(object.cast());
+        kern_miri_object_died(object.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
 
         kern_miri_pool_died(block(0), POOL_SIZE);
         kern_miri_dealloc_pages(utils::DST, 2);

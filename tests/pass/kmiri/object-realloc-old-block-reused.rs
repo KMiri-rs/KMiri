@@ -5,9 +5,12 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// For both size and alignment, when who frees is not told the layout.
+const LAYOUT_UNKNOWN: usize = usize::MAX;
+
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died(ptr: *mut u8) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     fn kern_miri_object_realloc_begin(ptr: *mut u8) -> *mut u8;
     fn kern_miri_object_realloc_end(
         old: *mut u8,
@@ -35,8 +38,8 @@ unsafe fn moved() {
         other.write(8);
         let new = kern_miri_object_realloc_end(old, block(0x400), 64, 8).cast::<u64>();
         assert_eq!((new.read(), other.read()), (7, 8));
-        kern_miri_object_died(new.cast());
-        kern_miri_object_died(other.cast());
+        kern_miri_object_died(new.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
+        kern_miri_object_died(other.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
     }
 }
 
@@ -50,8 +53,8 @@ unsafe fn shrunk() {
         tail.write(8);
         let new = kern_miri_object_realloc_end(old, raw, 32, 8).cast::<u64>();
         assert_eq!((new.read(), tail.read()), (7, 8));
-        kern_miri_object_died(new.cast());
-        kern_miri_object_died(tail.cast());
+        kern_miri_object_died(new.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
+        kern_miri_object_died(tail.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
     }
 }
 
@@ -70,8 +73,8 @@ unsafe fn nested() {
         let other = kern_miri_object_realloc_end(other, block(0x500), 64, 8).cast::<u64>();
         let new = kern_miri_object_realloc_end(old, block(0x400), 64, 8).cast::<u64>();
         assert_eq!((new.read(), other.read()), (7, 8));
-        kern_miri_object_died(new.cast());
-        kern_miri_object_died(other.cast());
+        kern_miri_object_died(new.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
+        kern_miri_object_died(other.cast(), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
     }
 }
 
@@ -95,7 +98,7 @@ unsafe fn interleaved() {
             wait(3);
             let other = kern_miri_object_realloc_end(other, block(0x500), 64, 8);
             assert_eq!(other.cast::<u64>().read(), 8);
-            kern_miri_object_died(other);
+            kern_miri_object_died(other, LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
         });
         let old = kern_miri_object_born(block(0x100), 16, 8);
         old.cast::<u64>().write(7);
@@ -106,7 +109,7 @@ unsafe fn interleaved() {
         let new = kern_miri_object_realloc_end(old, block(0x400), 64, 8);
         STEP.store(3, Ordering::Release);
         assert_eq!(new.cast::<u64>().read(), 7);
-        kern_miri_object_died(new);
+        kern_miri_object_died(new, LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
     });
 }
 

@@ -14,8 +14,8 @@ LL |         let old = kern_miri_object_born(slot, 24, 8);
 help: ALLOC was deallocated here:
   --> tests/fail/kmiri/object-slab-stale-after-reborn.rs:LL:CC
    |
-LL |         let freed = kern_miri_object_died_layout(old, 24, 8);
-   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |         let freed = kern_miri_object_died(old, 24, 8);
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

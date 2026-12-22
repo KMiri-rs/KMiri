@@ -14,8 +14,8 @@ LL |         let object = kern_miri_object_born(block($HEX), 16, 8);
 help: ALLOC was deallocated here:
   --> tests/fail/kmiri/object-use-after-died.rs:LL:CC
    |
-LL |         kern_miri_object_died(object);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |         kern_miri_object_died(object, LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

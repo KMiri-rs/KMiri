@@ -1041,18 +1041,10 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let clock = ecx.release_clock(|clock| clock.clone())?;
                 ecx.machine.send_ipi(cpu, clock);
             }
-            // The interrupt line of a device (`mirch/irq.rs`): the CPU that takes its
-            // interrupts, whether it is masked, and the end of the handling of one.
+            // The interrupt line of a device (`mirch/irq.rs`): whether it is masked, and the
+            // end of the handling of an interrupt.
             // On a line without a device they do nothing: kernels set up every line
             // their interrupt controller could have.
-            "kern_miri_irq_line_set_target" => {
-                let [line, cpu] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let line = ecx.read_scalar(line)?.to_u32()?;
-                let cpu = ecx.read_cpu_number(cpu, link_name)?;
-                if ecx.machine.irq_line_exists(line, "set-target") {
-                    ecx.machine.set_irq_line_target(line, cpu);
-                }
-            }
             "kern_miri_irq_line_set_masked" => {
                 let [line, masked] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
@@ -1221,13 +1213,8 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 }
             }
-            // Firmware memory map query primitives: returns the machine's RAM and
-            // reserved entries; omitted ranges below `total_mem_size` are non-RAM holes.
-            "kern_miri_memory_map_len" => {
-                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let len = mirch::memory_map().len();
-                ecx.write_scalar(Scalar::from_target_usize(len.try_into().unwrap(), ecx), dest)?;
-            }
+            // The firmware memory map: the machine's RAM and reserved entries, numbered from 0;
+            // `false` past the last one. Omitted ranges below `total_mem_size` are non-RAM holes.
             "kern_miri_memory_map_entry" => {
                 let [index, base_ptr, len_ptr, kind_ptr] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
@@ -1483,18 +1470,12 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.write_pointer(ptr, dest)?;
             }
             "kern_miri_object_died" => {
-                let [ptr] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
-                let ptr = ecx.read_pointer(ptr)?;
-                let ptr = ecx.kernel_object_died(ptr)?;
-                ecx.write_pointer(ptr, dest)?;
-            }
-            "kern_miri_object_died_layout" => {
                 let [ptr, size, align] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let ptr = ecx.read_pointer(ptr)?;
                 let size = ecx.read_target_usize(size)?;
                 let align = ecx.read_target_usize(align)?;
-                let ptr = ecx.kernel_object_died_layout(ptr, size, align)?;
+                let ptr = ecx.kernel_object_died(ptr, size, align)?;
                 ecx.write_pointer(ptr, dest)?;
             }
             "kern_miri_vmap_born" => {

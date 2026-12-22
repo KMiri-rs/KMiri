@@ -1,9 +1,12 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/pool.toml -Zmiri-permissive-provenance
 //! Freeing the object that holds the stack of the running thread is reported.
 
+/// For both size and alignment, when who frees is not told the layout.
+const LAYOUT_UNKNOWN: usize = usize::MAX;
+
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died(ptr: *mut u8) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
 }
 
 const POOL: usize = 0x2000000;
@@ -24,7 +27,7 @@ unsafe extern "Rust" {
 }
 
 fn entry(stack: usize) {
-    unsafe { kern_miri_object_died(std::ptr::with_exposed_provenance_mut(stack)) }; //~ ERROR: holds the stack of a thread running on a CPU
+    unsafe { kern_miri_object_died(std::ptr::with_exposed_provenance_mut(stack), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN) }; //~ ERROR: holds the stack of a thread running on a CPU
 }
 
 fn main() {

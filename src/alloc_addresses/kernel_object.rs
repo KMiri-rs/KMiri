@@ -11,14 +11,14 @@
 //! - `kern_miri_object_born(ptr, size, align)`, after the allocator returned a
 //!   block: KMiri makes an allocation of exactly `size` uninitialized bytes at
 //!   `ptr` and returns a pointer to it, which the kernel gives to its caller.
-//! - `kern_miri_object_died(ptr)`, before the block goes back to the allocator:
-//!   the allocation ends and the pool bytes it covered become uninitialized.
-//!   The returned pointer only carries the address; the allocator uses it to
-//!   reach the free block in the pool.
-//! - `kern_miri_object_died_layout(ptr, size, align)`: the same, for an
-//!   allocator that is told the layout of the block it takes back, such as
-//!   Rust's `GlobalAlloc::dealloc`. A layout other than the one the object was
-//!   made with is reported, as Miri reports it for `__rust_dealloc`.
+//! - `kern_miri_object_died(ptr, size, align)`, before the block goes back to
+//!   the allocator: the allocation ends and the pool bytes it covered become
+//!   uninitialized. The returned pointer only carries the address; the
+//!   allocator uses it to reach the free block in the pool. `size` and `align`
+//!   are the layout that the caller gives back, as in Rust's
+//!   `GlobalAlloc::dealloc`: one other than the object was made with is
+//!   reported, as Miri reports it for `__rust_dealloc`. A caller that is not
+//!   told the layout, such as C's `free`, gives `LAYOUT_UNKNOWN` for both.
 //! - `kern_miri_object_realloc_begin(ptr)` and
 //!   `kern_miri_object_realloc_end(old, new, size, align)` around a
 //!   reallocation. In between, the old object is left out of address lookups,
@@ -559,30 +559,30 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(this.insert_object(addr, paddr, size, allocation))
     }
 
-    /// `kern_miri_object_died`: the object at `ptr` goes back to the allocator.
-    fn kernel_object_died(&mut self, ptr: Pointer) -> InterpResult<'tcx, Pointer> {
-        self.eval_context_mut().object_died(ptr, None)
-    }
-
-    /// `kern_miri_object_died_layout`: the object at `ptr`, of the layout
-    /// `size` and `align`, goes back to the allocator.
-    fn kernel_object_died_layout(
+    /// `kern_miri_object_died`: the object at `ptr`, of the layout `size` and
+    /// `align`, goes back to the allocator. Without a layout both are
+    /// `LAYOUT_UNKNOWN`.
+    fn kernel_object_died(
         &mut self,
         ptr: Pointer,
         size: u64,
         align: u64,
     ) -> InterpResult<'tcx, Pointer> {
-        if !align.is_power_of_two() {
-            throw_unsup_format!(
-                "KMiri: freeing a kernel object with alignment {align}, which is not a power of two"
-            );
-        }
-        self.eval_context_mut().object_died(ptr, Some((size, align)))
-    }
-
-    /// Ends the object at `ptr`; with `layout`, checks that the object has it.
-    fn object_died(&mut self, ptr: Pointer, layout: Option<(u64, u64)>) -> InterpResult<'tcx, Pointer> {
         let this = self.eval_context_mut();
+        // `LAYOUT_UNKNOWN` is `usize::MAX` of the kernel.
+        let unknown = this.target_usize_max();
+        let layout = match (size == unknown, align == unknown) {
+            (true, true) => None,
+            (false, false) if align.is_power_of_two() => Some((size, align)),
+            (false, false) =>
+                throw_unsup_format!(
+                    "KMiri: freeing a kernel object with alignment {align}, which is not a power of two"
+                ),
+            _ =>
+                throw_unsup_format!(
+                    "KMiri: freeing a kernel object with only one of size and alignment unknown: give both, or `LAYOUT_UNKNOWN` for both"
+                ),
+        };
         let addr = ptr.addr().bytes();
         let (paddr, size, alloc_id) = this.take_live_object(ptr, "freeing")?;
         if let Some((given_size, given_align)) = layout {

@@ -1,8 +1,8 @@
 error: Undefined Behavior: the memory $HEX..$HEX holds the stack of a thread running on a CPU, and is freed or reused
   --> tests/fail/kmiri/object-free-running-stack.rs:LL:CC
    |
-LL |     unsafe { kern_miri_object_died(std::ptr::with_exposed_provenance_mut(stack)) };
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+LL |     unsafe { kern_miri_object_died(std::ptr::with_exposed_provenance_mut(stack), LAYOUT_UNKNOWN, LAYOUT_UNKNOWN) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
    |
    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information

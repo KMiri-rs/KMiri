@@ -15,7 +15,7 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died_layout(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     fn kern_miri_dealloc_pages(paddr: usize, count: usize);
     fn kern_miri_object_realloc_begin(ptr: *mut u8) -> *mut u8;
 }

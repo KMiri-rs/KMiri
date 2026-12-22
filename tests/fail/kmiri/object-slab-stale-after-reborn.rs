@@ -14,7 +14,7 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died_layout(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
 
@@ -36,7 +36,7 @@ fn main() {
         prepare_paging();
         let slot = slab_slot();
         let old = kern_miri_object_born(slot, 24, 8);
-        let freed = kern_miri_object_died_layout(old, 24, 8);
+        let freed = kern_miri_object_died(old, 24, 8);
         freed.cast::<usize>().write(0);
         kern_miri_object_born(slot, 24, 8);
         old.read(); //~ ERROR: Undefined Behavior

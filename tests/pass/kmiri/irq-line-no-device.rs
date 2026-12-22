@@ -10,7 +10,6 @@ mod irq;
 fn main() {
     irq::unmask_line(5);
     for line in [6, u32::MAX] {
-        irq::set_line_target(line, 0);
         irq::unmask_line(line);
         irq::ack_line(line);
     }

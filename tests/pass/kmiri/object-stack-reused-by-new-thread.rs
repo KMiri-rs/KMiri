@@ -3,9 +3,12 @@
 //! good, another thread frees the stack, the allocator hands the block out again
 //! and a new thread runs on it: the old thread has ended.
 
+/// For both size and alignment, when who frees is not told the layout.
+const LAYOUT_UNKNOWN: usize = usize::MAX;
+
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died(ptr: *mut u8) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
 }
 
 const POOL: usize = 0x2000000;
@@ -50,7 +53,7 @@ fn new_thread(arg: usize) {
 fn reaper(_: usize) {
     unsafe {
         let stack = std::ptr::with_exposed_provenance_mut::<u8>(STACK_PTR.load(Ordering::SeqCst));
-        kern_miri_object_died(stack);
+        kern_miri_object_died(stack, LAYOUT_UNKNOWN, LAYOUT_UNKNOWN);
         let stack = kern_miri_object_born(block(0), STACK, 16);
         let new = kern_miri_context_create(new_thread, 5, stack.addr() + STACK, STACK);
         // This entry returns, so only the old thread is left unfinished, and it

@@ -1,9 +1,8 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
-//! `kern_miri_object_died_layout` with an alignment other than the one the
-//! object was born with, as `GlobalAlloc::dealloc` with a wrong layout.
+//! `kern_miri_object_died` with the alignment 0: it does not mean that the alignment is unknown.
 //!
-//! Expected: Undefined Behavior (incorrect layout on deallocation).
+//! Expected: unsupported (not a power of two).
 
 #![allow(dead_code)]
 
@@ -14,7 +13,7 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
-    fn kern_miri_object_died_layout(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
+    fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
 
@@ -35,6 +34,6 @@ fn main() {
     unsafe {
         prepare_paging();
         let obj = kern_miri_object_born(slab_slot(), 24, 8);
-        kern_miri_object_died_layout(obj, 24, 16); //~ ERROR: incorrect layout on deallocation
+        kern_miri_object_died(obj, 24, 0); //~ ERROR: not a power of two
     }
 }
