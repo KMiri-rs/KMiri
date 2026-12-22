@@ -1,4 +1,4 @@
-error: Undefined Behavior: the frame at physical address $HEX goes back to the page allocator while the vmap object at $HEX maps it
+error: Undefined Behavior: the frame at physical address $HEX goes back to the page allocator while the live pool at $HEX maps it
   --> tests/fail/kmiri/vmap-frame-freed.rs:LL:CC
    |
 LL |         kern_miri_pool_died(linear(1, 0), $HEX);

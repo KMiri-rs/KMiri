@@ -1,8 +1,8 @@
-error: Undefined Behavior: the vmap object $HEX..$HEX is not mapped at $HEX
+error: Undefined Behavior: the allocator handed out the block $HEX..$HEX, which is not mapped at $HEX
   --> tests/fail/kmiri/vmap-unmapped.rs:LL:CC
    |
-LL |         kern_miri_vmap_born(utils::at(VM), $HEX);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+LL |         kern_miri_pool_born(utils::at(VM), $HEX, $HEX);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
    |
    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information

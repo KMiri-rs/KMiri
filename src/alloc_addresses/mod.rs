@@ -133,14 +133,16 @@ pub struct GlobalStateInner {
     /// kmiri: the allocations of device register windows
     /// (`device_window_allocation`).
     pub device_allocs: FxHashSet<AllocId>,
-    /// kmiri: the live objects of `kern_miri_vmap_born`, by kernel virtual
-    /// address: size and allocation (`vmap.rs`).
+    /// kmiri: the live mapped blocks, by kernel virtual address: size and
+    /// allocation (`vmap.rs`).
     pub vmaps: std::collections::BTreeMap<u64, (u64, AllocId)>,
-    /// kmiri: the frame of each page of a live vmap object: the object and
-    /// the offset of the page in it.
+    /// kmiri: the frame of each page of a live mapped block or user view: the
+    /// allocation and the offset of the page in it.
     pub vmap_frames: FxHashMap<u64, (AllocId, u64)>,
-    /// kmiri: the vmap objects, until the interpreter frees them.
+    /// kmiri: the mapped blocks and user views, until the interpreter frees them.
     pub vmap_objects: FxHashMap<AllocId, vmap::Vmap>,
+    /// kmiri: the objects in mapped blocks, until the interpreter frees them.
+    pub mapped_objects: FxHashMap<AllocId, vmap::MappedObject>,
     /// kmiri: the live user views (`vmap.rs`), by the root of the page table
     /// of their address space and user virtual address: size and allocation.
     pub user_views: std::collections::BTreeMap<(u64, u64), (u64, AllocId)>,
@@ -173,6 +175,7 @@ impl VisitProvenance for GlobalStateInner {
             vmaps: _,
             vmap_frames: _,
             vmap_objects: _,
+            mapped_objects: _,
             user_views: _,
         } = self;
         // Though base_addr, int_to_ptr_map, and exposed contain AllocIds, we do not want to visit them.
@@ -220,6 +223,7 @@ impl GlobalStateInner {
             vmaps: Default::default(),
             vmap_frames: FxHashMap::default(),
             vmap_objects: FxHashMap::default(),
+            mapped_objects: FxHashMap::default(),
             user_views: Default::default(),
         }
     }
@@ -876,12 +880,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
         // vaddr to paddr
 
-        // kmiri: a vmap object is found by its virtual range, and through any
+        // kmiri: a mapped block is found by its virtual range, and through any
         // other mapping of its frames (`vmap.rs`).
         if !global_state.vmaps.is_empty() {
             let at = if size >= 0 { vaddr } else { vaddr.saturating_sub(1) };
             if let Some(alloc_id) = global_state.vmap_at(at) {
-                return Some(alloc_id);
+                return Some(global_state.vmap_object_or(alloc_id, at, size));
             }
         }
 
@@ -894,7 +898,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if size > 0 && !global_state.vmap_frames_follow(alloc_id, offset, size as u64) {
                 return None;
             }
-            return Some(alloc_id);
+            let at = global_state.vmap_objects[&alloc_id].addr + offset;
+            return Some(global_state.vmap_object_or(alloc_id, at, size));
         }
 
         // We always search the allocation to the right of this address. So if the size is strictly
@@ -1001,6 +1006,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
 
         if let Some(vmap) = global_state.vmap_objects.get(&alloc_id) {
             return interp_ok(vmap.addr);
+        }
+        if let Some(object) = global_state.mapped_objects.get(&alloc_id) {
+            return interp_ok(object.addr);
         }
 
         let vaddr = match global_state.base_paddr.get(&alloc_id) {
@@ -1318,8 +1326,13 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return Some((alloc_id, Size::from_bytes(vaddr.bytes().wrapping_sub(base))));
         }
 
-        // A vmap object: its offsets follow its virtual range and its frames.
-        if ecx.machine.alloc_addresses.borrow().vmap_objects.contains_key(&alloc_id) {
+        // A mapped block or an object in one: its offsets follow the virtual range and the
+        // frames of the block.
+        if {
+            let global_state = ecx.machine.alloc_addresses.borrow();
+            global_state.vmap_objects.contains_key(&alloc_id)
+                || global_state.mapped_objects.contains_key(&alloc_id)
+        } {
             let v = vaddr.bytes();
             let paddr = mirch::physical_mem()
                 .page_table()
@@ -1401,9 +1414,10 @@ impl<'tcx> MiriMachine<'tcx> {
         // `int_to_ptr_map`.
         let paddr = *global_state.base_paddr.get(&dead_id).unwrap();
         // kmiri: a pool is not in `int_to_ptr_map` (`kernel_object.rs`), nor
-        // is a vmap object (`vmap.rs`), nor an object whose reallocation the
+        // is a mapped block or what is in one (`vmap.rs`), nor an object whose reallocation the
         // program began and did not end (`suspended_objects`).
-        let vmap = global_state.vmap_objects.remove(&dead_id).is_some();
+        let vmap = global_state.vmap_objects.remove(&dead_id).is_some()
+            || global_state.mapped_objects.contains_key(&dead_id);
         let suspended = global_state.suspended_objects.iter().any(|o| o.alloc_id == dead_id);
         if kind != MemoryKind::Machine(MiriMemoryKind::Pool) && !vmap && !suspended {
             let Some(pos) = global_state.int_to_ptr_pos(paddr, dead_id) else {

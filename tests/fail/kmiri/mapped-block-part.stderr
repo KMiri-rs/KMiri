@@ -1,0 +1,12 @@
+error: unsupported operation: KMiri: freeing $HEX..$HEX, a part of the block $HEX..$HEX over frames that do not follow each other
+  --> tests/fail/kmiri/mapped-block-part.rs:LL:CC
+   |
+LL |         kern_miri_pool_died(utils::at(VM + $HEX), $HEX);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

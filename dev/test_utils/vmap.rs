@@ -1,4 +1,4 @@
-//! Fixture of the `vmap-*` tests, on top of the `physical_copy` one: three
+//! Fixture of the `vmap*` and `mapped-block*` tests, on top of the `physical_copy` one: three
 //! frames that a page allocator handed out one by one (each a pool), mapped
 //! at consecutive pages from `VM` on, in another order than in physical
 //! memory and with a gap: the frame of the second page lies below the one of
@@ -13,13 +13,13 @@ pub use super::utils::kern_miri_pool_born;
 use super::utils::*;
 
 unsafe extern "Rust" {
-    pub fn kern_miri_vmap_born(ptr: *mut u8, size: usize) -> *mut u8;
-    pub fn kern_miri_vmap_died(ptr: *mut u8);
+    pub fn kern_miri_object_born(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
+    pub fn kern_miri_object_died(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
     pub fn kern_miri_pool_died(ptr: *mut u8, size: usize);
     pub fn kern_miri_dealloc_pages(paddr: usize, count: usize);
 }
 
-/// The virtual range of the vmap object.
+/// The virtual range of the block.
 pub const VM: usize = 0xffff_c900_0000_0000;
 /// The frame of each page from `VM` on.
 pub const FRAMES: [usize; 3] = [DST + 0x3000, DST + 0x1000, DST + 0x6000];
@@ -33,6 +33,12 @@ unsafe fn pte(table: usize, index: usize, value: usize) {
 /// The frame `i` through the kernel's linear mapping, `offset` bytes in.
 pub fn linear(i: usize, offset: usize) -> *mut u8 {
     at(LINEAR + FRAMES[i] + offset)
+}
+
+/// Announces the first `size` bytes from `VM` on as one block, and returns its address.
+pub unsafe fn block(size: usize) -> *mut u8 {
+    unsafe { kern_miri_pool_born(at(VM), size, 0x1000) };
+    at(VM)
 }
 
 /// Maps page `i` from `VM` on to `paddr`.
