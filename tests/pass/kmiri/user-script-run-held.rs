@@ -34,12 +34,12 @@ fn main() {
     irq::disable();
     irq::set_timer(irq::now() + 1_000_000);
 
-    let mut regs = UserRegs::default();
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
     let mut ran = 0;
     loop {
-        match user_step(0, &mut regs, &mut [0; 3]) {
+        match user_step(0, &mut pos, &mut why) {
             SYSCALL => {
-                assert_eq!(regs.nr, 60);
+                assert_eq!(why.words[0], 60);
                 break;
             }
             // The program ran: back in user mode, where interrupts are on.

@@ -4,11 +4,11 @@
 //! microcontroller with a memory protection unit, as Tock runs on). KMiri
 //! cannot tell which accesses user mode may make there: for each access of
 //! the script it asks the port layer (event 3), which decides as the
-//! machine's protection unit would, and calls again with 1 in `out[0]` to
+//! machine's protection unit would, and calls again with 1 in `why` to
 //! allow it, or 0. It asks again for a denied access.
 //!
-//! The kernel returns in four registers. The script names them after its step
-//! (`$r`, `$r.1`..`$r.3`), and the registers the program starts with
+//! The kernel returns four values. The script names them after its step
+//! (`$r`, `$r.1`..`$r.3`), and the values the program starts with
 //! `$start`..`$start.3`.
 
 #[path = "../../../dev/test_utils/physical_copy.rs"]
@@ -27,18 +27,19 @@ const M: usize = 0x200_0000;
 const LEN: usize = 0x1000;
 
 fn main() {
-    // The start registers: flash, memory, its size, the break.
-    let mut regs = UserRegs { ret: [0x8010_0000, M, LEN, M + LEN], ..UserRegs::default() };
-    let mut out = [0; 3];
+    // The start values: flash, memory, its size, the break.
+    let mut pos =
+        UserPosition { values: [0x8010_0000, M, LEN, M + LEN], ..UserPosition::default() };
+    let mut why = UserEntry::default();
     let mut accesses = Vec::new();
     let mut calls = Vec::new();
     let mut denied_once = false;
     loop {
-        match user_step(0, &mut regs, &mut out) {
+        match user_step(0, &mut pos, &mut why) {
             SYSCALL => {
-                let [a0, a1, a2, a3, ..] = regs.args;
-                calls.push((regs.nr, [a0, a1, a2, a3]));
-                regs.ret = match regs.nr {
+                let [nr, a0, a1, a2, a3, ..] = why.words;
+                calls.push((nr, [a0, a1, a2, a3]));
+                pos.values = match nr {
                     // Reads the bytes the program wrote; four results.
                     4 => {
                         let mut bytes = vec![0u8; a1];
@@ -53,13 +54,13 @@ fn main() {
                 };
             }
             ACCESS => {
-                let [addr, len, write] = out;
+                let [addr, len, write, ..] = why.words;
                 accesses.push((addr - M, len, write));
                 // The protection unit lets user mode access its memory only,
                 // until the kernel grows it.
                 let allowed = addr + len <= M + LEN || denied_once;
                 denied_once |= !allowed;
-                out[0] = allowed as usize;
+                why.words[3] = allowed as usize;
             }
             event => panic!("event {event}"),
         }

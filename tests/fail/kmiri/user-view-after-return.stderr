@@ -14,8 +14,8 @@ LL |         let buf: &[u8] = std::slice::from_raw_parts(at(U + $HEX), $HEX);
 help: ALLOC was deallocated here:
   --> tests/fail/kmiri/../../../dev/test_utils/user_view.rs:LL:CC
    |
-LL |     unsafe { user_step::kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) };
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     unsafe { user_step::kern_miri_user_step(0, &mut pos, &mut why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

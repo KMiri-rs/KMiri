@@ -1168,13 +1168,12 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             // What the user program does next (`shims/kmiri_user.rs`).
             "kern_miri_user_step" => {
-                let [ctx, regs, out] =
+                let [ctx, pos, why] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let ctx = ecx.read_target_usize(ctx)?;
-                let regs = ecx.read_pointer(regs)?;
-                let out = ecx.read_pointer(out)?;
-                let kind = ecx.kmiri_user_step(ctx, regs, out)?;
-                ecx.write_scalar(Scalar::from_target_usize(kind, ecx), dest)?;
+                let pos = ecx.read_pointer(pos)?;
+                let why = ecx.read_pointer(why)?;
+                ecx.kmiri_user_step(ctx, pos, why)?;
             }
             "kern_miri_current_cpu" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;

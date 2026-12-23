@@ -10,10 +10,10 @@ mod user_step;
 use user_step::*;
 
 fn main() {
-    let mut regs = UserRegs { ret: [0, 0x200_0000, 0, 0], ..UserRegs::default() };
-    let mut out = [0; 3];
-    assert_eq!(user_step(1, &mut regs, &mut out), ACCESS);
-    out[0] = 1;
-    regs.pc += 8;
-    unsafe { kern_miri_user_step(1, &mut regs, out.as_mut_ptr()) }; //~ ERROR: is no system call
+    let mut pos = UserPosition { values: [0, 0x200_0000, 0, 0], ..UserPosition::default() };
+    let mut why = UserEntry::default();
+    assert_eq!(user_step(1, &mut pos, &mut why), ACCESS);
+    why.words[3] = 1;
+    pos.pc += 8;
+    unsafe { kern_miri_user_step(1, &mut pos, &mut why) }; //~ ERROR: is no system call
 }

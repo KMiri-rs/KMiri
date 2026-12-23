@@ -26,10 +26,9 @@ fn main() {
         thread::yield_now();
     }
     // The program asks to read, the protection unit allows it, and it does.
-    let mut regs = start_regs(0, word);
-    let mut out = [0; 3];
-    assert_eq!(user_step(0, &mut regs, &mut out), ACCESS);
-    out[0] = 1;
-    unsafe { kern_miri_user_step(0, &mut regs, out.as_mut_ptr()) }; //~ ERROR: Data race detected between (1) non-atomic write on thread `unnamed-1` and (2) read by a user program on thread `main`
+    let (mut pos, mut why) = (start(0, word), UserEntry::default());
+    assert_eq!(user_step(0, &mut pos, &mut why), ACCESS);
+    why.words[3] = 1;
+    unsafe { kern_miri_user_step(0, &mut pos, &mut why) }; //~ ERROR: Data race detected between (1) non-atomic write on thread `unnamed-1` and (2) read by a user program on thread `main`
     cpu.join().unwrap();
 }

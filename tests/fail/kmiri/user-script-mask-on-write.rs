@@ -9,6 +9,6 @@ mod user_step;
 use user_step::*;
 
 fn main() {
-    let mut regs = UserRegs::default();
-    unsafe { kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) }; //~ ERROR: `mask` belongs to a `check`
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
+    unsafe { kern_miri_user_step(0, &mut pos, &mut why) }; //~ ERROR: `mask` belongs to a `check`
 }

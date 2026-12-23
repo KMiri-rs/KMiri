@@ -2,14 +2,14 @@
 
 //! The kernel calls a function of the user program: a signal handler (see
 //! user-script and user-script-fork). The steps give its address (`@name`)
-//! to the kernel, which calls it as kernels do: it saves the registers of
-//! the program, and resumes the context at the handler with its arguments in
-//! the argument registers, and with the signal frame on the user stack, under
+//! to the kernel, which calls it as kernels do: it saves where
+//! the program is and why it entered the kernel, and resumes the context at the
+//! handler with its arguments, and with the signal frame on the user stack, under
 //! the return address that it pushed. The handler takes its own steps, with
 //! the values of the program, and returns (`ret`) to that address, the
 //! restorer: the kernel hears nothing of that but that the return address is
 //! gone from the stack. The restorer's step returns to the kernel, which finds
-//! its frame at the stack pointer and puts back the saved registers: the
+//! its frame at the stack pointer and puts back what it saved: the
 //! program goes on where the signal came. A system call that the signal
 //! interrupted, the kernel restarts: it moves the program counter back onto
 //! the system call instruction, and the program makes the call again.
@@ -31,60 +31,59 @@ const STACK: usize = 0x8000;
 const FRAME: usize = 0x200;
 
 fn main() {
-    let mut regs = UserRegs { sp: STACK, tls: 0x55, ..start_regs(ENTRY, 0) };
+    let mut pos = UserPosition { sp: STACK, tls: 0x55, ..start(ENTRY, 0) };
+    let mut why = UserEntry::default();
     let (mut handler, mut restorer) = (0, 0);
-    // The registers that signal delivery saved, as on the user stack.
+    // What signal delivery saved, as on the user stack.
     let mut saved = Vec::new();
     let (mut pauses, mut count) = (0, 0);
     let mut calls = Vec::new();
     loop {
-        next_syscall(1, &mut regs);
-        assert_eq!(regs.tls, 0x55);
-        let nr = regs.nr;
-        let [a0, a1, a2, ..] = regs.args;
+        assert_eq!(user_step(1, &mut pos, &mut why), SYSCALL);
+        assert_eq!(pos.tls, 0x55);
+        let [nr, a0, a1, a2, ..] = why.words;
         calls.push((nr, a0, a1, a2));
         let mut signal = false;
         match nr {
             60 => break,
             13 => {
                 (handler, restorer) = (a1, a2);
-                regs.ret[0] = 0;
+                pos.values[0] = 0;
             }
             62 => {
-                regs.ret[0] = 0;
+                pos.values[0] = 0;
                 signal = true;
             }
             // rt_sigreturn: back to where the signal came.
             15 => {
-                let (frame, back) = saved.pop().unwrap();
-                assert_eq!(regs.sp, frame, "the frame is at the stack pointer");
-                regs = back;
+                let frame;
+                let sp = pos.sp;
+                (frame, pos, why) = saved.pop().unwrap();
+                assert_eq!(sp, frame, "the frame is at the stack pointer");
                 continue;
             }
             // The first pause is interrupted by a signal whose handler wants
-            // the call restarted: the kernel puts the number back and the
-            // program counter onto the `syscall` instruction.
+            // the call restarted: the kernel puts the program counter back
+            // onto the `syscall` instruction.
             34 if pauses == 0 => {
                 pauses += 1;
-                regs.ret[0] = 34;
-                regs.pc -= 2;
+                pos.pc -= 2;
                 signal = true;
             }
-            34 => regs.ret[0] = 5,
+            34 => pos.values[0] = 5,
             101 => {
                 count += 1;
-                regs.ret[0] = count;
+                pos.values[0] = count;
             }
-            _ => regs.ret[0] = 0,
+            _ => pos.values[0] = 0,
         }
         if signal {
             // The frame, and under it the return address (8 bytes).
-            let frame = regs.sp - FRAME;
-            saved.push((frame, regs));
-            regs.pc = handler;
-            regs.sp = frame - 8;
-            regs.args[..3].copy_from_slice(&ARGS);
-            regs.ret = [0; 4];
+            let frame = pos.sp - FRAME;
+            saved.push((frame, pos, why));
+            pos.pc = handler;
+            pos.sp = frame - 8;
+            pos.values[..3].copy_from_slice(&ARGS);
         }
     }
     // The handlers, in the order of their tables.

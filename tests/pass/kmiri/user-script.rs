@@ -79,13 +79,12 @@ fn main() {
 
     let mut faults = Vec::new();
     let mut written = Vec::new();
-    let mut regs = UserRegs::default();
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
     loop {
-        let mut out = [0; 3];
-        match user_step(0, &mut regs, &mut out) {
+        match user_step(0, &mut pos, &mut why) {
             SYSCALL => {
-                let [a0, a1, a2, ..] = regs.args;
-                regs.ret[0] = match regs.nr {
+                let [nr, a0, a1, a2, ..] = why.words;
+                pos.values[0] = match nr {
                     // mmap: the buffer, not mapped yet.
                     9 => U,
                     // write(fd, buf, len)
@@ -108,7 +107,7 @@ fn main() {
             }
             // A page fault of the user program.
             PAGE_FAULT => {
-                let [addr, write, present] = out;
+                let [addr, write, present, ..] = why.words;
                 faults.push((addr, write, present));
                 let writable = if present == 1 { WRITABLE } else { 0 };
                 unsafe { pte(PD, (U >> 21) & 511, A | PRESENT | writable | USER | HUGE) };

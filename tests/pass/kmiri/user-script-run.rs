@@ -37,11 +37,11 @@ fn main() {
     let start = irq::now();
     irq::set_timer(start + 1_000_000);
 
-    let mut regs = UserRegs::default();
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
     let mut ran = 0;
     loop {
-        match user_step(0, &mut regs, &mut [0; 3]) {
-            SYSCALL if regs.nr == 39 => regs.ret[0] = 7,
+        match user_step(0, &mut pos, &mut why) {
+            SYSCALL if why.words[0] == 39 => pos.values[0] = 7,
             SYSCALL => break,
             // The program ran: back in user mode, where interrupts are on.
             RAN => {

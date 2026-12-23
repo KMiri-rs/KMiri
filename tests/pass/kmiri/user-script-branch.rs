@@ -11,13 +11,13 @@ mod user_step;
 use user_step::*;
 
 fn main() {
-    let mut regs = start_regs(0x40_1000, 0);
+    let mut pos = start(0x40_1000, 0);
     let mut count = 0;
     let mut calls = Vec::new();
     loop {
-        next_syscall(1, &mut regs);
-        calls.push((regs.nr, regs.args[0]));
-        regs.ret[0] = match regs.nr {
+        let (nr, args) = next_syscall(1, &mut pos);
+        calls.push((nr, args[0]));
+        pos.values[0] = match nr {
             60 => break,
             101 => {
                 count += 1;

@@ -26,11 +26,11 @@ static DONE: AtomicBool = AtomicBool::new(false);
 /// CPU 1: runs the user program to its exit.
 fn user_cpu(_: usize) {
     irq::disable();
-    let mut regs = UserRegs::default();
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
     loop {
-        match user_step(0, &mut regs, &mut [0; 3]) {
+        match user_step(0, &mut pos, &mut why) {
             SYSCALL => {
-                assert_eq!(regs.nr, 60, "the program's exit");
+                assert_eq!(why.words[0], 60, "the program's exit");
                 break;
             }
             // The program ran: back in user mode, where interrupts are on.

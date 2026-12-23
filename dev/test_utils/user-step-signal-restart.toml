@@ -1,0 +1,5 @@
+total_mem_size = 0x08000000
+
+# The same program twice, for two contexts (see the user-step-signal-restart test).
+[user]
+program = ["user-step-signal-restart.steps.toml", "user-step-signal-restart.steps.toml"]

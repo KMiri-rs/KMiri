@@ -9,6 +9,6 @@ mod user_step;
 use user_step::*;
 
 fn main() {
-    let mut regs = UserRegs::default();
-    unsafe { kern_miri_user_step(1, &mut regs, [0; 3].as_mut_ptr()) }; //~ ERROR: the address of no `[[handler]]`
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
+    unsafe { kern_miri_user_step(1, &mut pos, &mut why) }; //~ ERROR: the address of no `[[handler]]`
 }

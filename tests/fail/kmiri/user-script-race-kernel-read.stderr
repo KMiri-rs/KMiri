@@ -10,8 +10,8 @@ LL |     let cpu = thread::spawn(move || unsafe { (word as *const u32).read() })
 help: and (1) occurred earlier here
   --> tests/fail/kmiri/../../../dev/test_utils/user_step.rs:LL:CC
    |
-LL |     unsafe { kern_miri_user_step(ctx, regs, out.as_mut_ptr()) }
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     unsafe { kern_miri_user_step(ctx, pos, why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
    = note: this is on thread `unnamed-ID`

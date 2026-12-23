@@ -1,0 +1,17 @@
+total_mem_size = 0x08000000
+
+[[user.step]]
+nr = 7
+args = ["1", "2", "3", "4", "5", "6"]
+
+[[user.step]]
+run = "1000"
+
+[[user.step]]
+nr = 8
+args = ["1", "2", "3", "4", "5", "6"]
+
+# Nothing is mapped there.
+[[user.step]]
+write = "0x40000000"
+data = "x"

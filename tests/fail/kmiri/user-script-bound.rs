@@ -10,9 +10,8 @@ mod user_step;
 use user_step::*;
 
 fn main() {
-    let mut regs = UserRegs::default();
-    next_syscall(0, &mut regs);
-    assert_eq!(regs.nr, 2);
-    regs.ret = [-2isize as usize, 0, 0, 0];
-    unsafe { kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) }; //~ ERROR: system call 2 returned -2, expected >= 0
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
+    assert_eq!(next_syscall(0, &mut pos).0, 2);
+    pos.values = [-2isize as usize, 0, 0, 0];
+    unsafe { kern_miri_user_step(0, &mut pos, &mut why) }; //~ ERROR: system call 2 returned -2, expected >= 0
 }

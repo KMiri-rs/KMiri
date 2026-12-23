@@ -9,8 +9,8 @@ mod user_step;
 use user_step::*;
 
 fn main() {
-    let mut regs = UserRegs::default();
-    next_syscall(0, &mut regs);
-    regs.ret = [7, 0, 0, 0];
-    unsafe { kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) }; //~ ERROR: after the last step of the user script
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
+    next_syscall(0, &mut pos);
+    pos.values = [7, 0, 0, 0];
+    unsafe { kern_miri_user_step(0, &mut pos, &mut why) }; //~ ERROR: after the last step of the user script
 }

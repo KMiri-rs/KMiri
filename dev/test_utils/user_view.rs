@@ -93,8 +93,8 @@ pub unsafe fn switch_to(second: bool) {
 /// The kernel returns to user mode: the program takes a step of its script.
 pub unsafe fn return_to_user() {
     // No place in the steps is kept: the one user context goes on with them.
-    let mut regs = user_step::UserRegs::default();
-    unsafe { user_step::kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) };
+    let (mut pos, mut why) = Default::default();
+    unsafe { user_step::kern_miri_user_step(0, &mut pos, &mut why) };
 }
 
 /// Writes `len` bytes of the pattern `base + i` at `offset` of `frame`.
