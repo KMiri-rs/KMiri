@@ -117,7 +117,7 @@ struct Function {
     /// The program that a context starts which the kernel resumes at an
     /// address that KMiri does not know.
     any: bool,
-    /// The program asked for the address: it is the entry of a program.
+    /// It is the entry of a program.
     entry: bool,
 }
 
@@ -785,12 +785,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     }
 
     /// `kern_miri_u_addr(func, at)`: gives `func` an address in user mode, `at`
-    /// if that is not 0 (the entry of a program), and returns it. With
-    /// `usize::MAX`, a context that starts at an address KMiri does not know
-    /// runs `func`.
+    /// if that is not 0, and returns it. An `at` named before the kernel starts is
+    /// the entry of a program; one that a program names is that of a handler, for
+    /// a kernel that wants it inside the program's binary. With `usize::MAX`, a
+    /// context that starts at an address KMiri does not know runs `func`.
     fn user_addr(&mut self, func: Pointer, at: u64) -> InterpResult<'tcx, u64> {
         let this = self.eval_context_mut();
         let any = at == this.target_usize_max();
+        let entry = at != 0 && !any && !this.in_user_flow();
         let flows = &mut this.machine.user_flows;
         if at == 0
             && let Some(f) = flows.functions.iter().find(|f| !f.any && !f.entry && f.func == func)
@@ -802,7 +804,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         } else {
             at
         };
-        flows.functions.push(Function { addr, func, any, entry: at != 0 && !any });
+        let function = Function { addr, func, any, entry };
+        match flows.functions.iter_mut().find(|f| f.addr == addr) {
+            Some(there) => *there = function,
+            None => flows.functions.push(function),
+        }
         interp_ok(addr)
     }
 
