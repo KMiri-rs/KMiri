@@ -27,6 +27,10 @@
 //! (`kern_miri_wait_for_interrupt`) wakes when one is pending for it, whatever
 //! its flag, and takes it before it goes on if the flag is on.
 //!
+//! The registered entry is for the interrupts of kernel code. A CPU in user mode
+//! takes interrupts whatever its flag, and `kern_miri_user_step` returns with
+//! them (`shims/kmiri_user.rs`).
+//!
 //! The `[irq]` section of the KMiri config can make a timer expire early and
 //! raise a line that its device does not raise (`tick_irq_knobs`), and deliver
 //! or hold back an interrupt at a program point (`irq_points.rs`).
@@ -321,9 +325,10 @@ impl<'tcx> MiriMachine<'tcx> {
     /// `random_sources` if given.
     fn knob_irq(&mut self, cpu: usize) -> Option<IrqSource> {
         // A tick while a handler runs with interrupts off is dropped, not kept
-        // pending until the handler returns. A handler that turns interrupts
+        // pending until the handler returns; else a tick every few blocks would
+        // leave the interrupted code or user program no step. A handler that turns interrupts
         // on can take the tick there (a nested interrupt).
-        if self.cpu_in_irq(cpu) && !self.irqs.cpus[cpu].enabled {
+        if (self.cpu_in_irq(cpu) || self.cpu_in_user_irq(cpu)) && !self.irqs.cpus[cpu].enabled {
             return None;
         }
         let count = self.irq_count();

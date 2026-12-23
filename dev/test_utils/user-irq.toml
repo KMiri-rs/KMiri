@@ -1,0 +1,29 @@
+page_table = false
+total_mem_size = 0x8000000
+
+[[virtio_keyboard]]
+base_addr = 0x10002000
+irq = 3
+
+[[virtio_keyboard]]
+base_addr = 0x10001000
+irq = 7
+
+[[virtio_mmio_empty]]
+base_addr = 0x10003000
+irq = 5
+
+[[user.step]]
+nr = 1
+name = "r"
+
+[[user.step]]
+nr = 2
+args = ["$r"]
+
+[[user.step]]
+nr = 7
+args = ["1", "2"]
+
+[[user.step]]
+nr = 60

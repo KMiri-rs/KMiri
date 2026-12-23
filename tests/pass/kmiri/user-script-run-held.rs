@@ -35,23 +35,11 @@ fn main() {
     irq::set_timer(irq::now() + 1_000_000);
 
     let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
-    let mut ran = 0;
-    loop {
-        match user_step(0, &mut pos, &mut why) {
-            SYSCALL => {
-                assert_eq!(why.words[0], 60);
-                break;
-            }
-            // The program ran: back in user mode, where interrupts are on.
-            RAN => {
-                ran += 1;
-                irq::enable();
-                assert_eq!(HANDLED.load(Ordering::SeqCst), 0, "held until hold_point");
-                assert_eq!(hold_point(), 1);
-                irq::disable();
-            }
-            event => panic!("event {event}"),
-        }
-    }
-    assert_eq!(ran, 1, "the held timer did not stop the program");
+    let start = irq::now();
+    assert_eq!(user_step(0, &mut pos, &mut why), SYSCALL, "the held timer did not stop the program");
+    assert_eq!(why.words[0], 60);
+    assert!(irq::now() - start >= 2_000_000);
+    irq::enable();
+    assert_eq!(HANDLED.load(Ordering::SeqCst), 0, "held until hold_point");
+    assert_eq!(hold_point(), 1);
 }

@@ -5,6 +5,8 @@
 //! system call with six arguments, an interrupt and a page fault show nothing
 //! of them.
 
+#[path = "../../../dev/test_utils/irq.rs"]
+mod irq;
 #[path = "../../../dev/test_utils/user_step.rs"]
 mod user_step;
 
@@ -18,7 +20,8 @@ fn main() {
         (why.kind, why.words)
     };
     assert_eq!(next(), (SYSCALL, [7, 1, 2, 3, 4, 5, 6]));
-    assert_eq!(next(), (RAN, [0; 7]));
+    irq::raise();
+    assert_eq!(next(), (INTERRUPT, [irq::IPI as usize, 0, 0, 0, 0, 0, 0]));
     assert_eq!(next(), (SYSCALL, [8, 1, 2, 3, 4, 5, 6]));
     assert_eq!(next(), (PAGE_FAULT, [0x4000_0000, 1, 0, 0, 0, 0, 0]));
 }

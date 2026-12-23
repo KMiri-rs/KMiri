@@ -1,0 +1,37 @@
+page_table = false
+total_mem_size = 0x8000000
+
+# The second and the third time that `run_program` returns to user mode. A
+# return from elsewhere does not count.
+[[irq.inject]]
+source = "timer"
+user = true
+within = "run_program"
+occurrence = 2
+
+[[irq.inject]]
+source = "timer"
+user = true
+within = "run_program"
+occurrence = 3
+
+# The first IPI waits until the CPU is in user mode.
+[[irq.inject]]
+source = "ipi"
+user = true
+mode = "hold"
+
+[[user.step]]
+nr = 1
+name = "r"
+
+[[user.step]]
+nr = 2
+args = ["$r"]
+
+[[user.step]]
+nr = 7
+args = ["1", "2"]
+
+[[user.step]]
+nr = 60

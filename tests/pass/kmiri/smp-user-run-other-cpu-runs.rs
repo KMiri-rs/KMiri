@@ -27,20 +27,8 @@ static DONE: AtomicBool = AtomicBool::new(false);
 fn user_cpu(_: usize) {
     irq::disable();
     let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
-    loop {
-        match user_step(0, &mut pos, &mut why) {
-            SYSCALL => {
-                assert_eq!(why.words[0], 60, "the program's exit");
-                break;
-            }
-            // The program ran: back in user mode, where interrupts are on.
-            RAN => {
-                irq::enable();
-                irq::disable();
-            }
-            event => panic!("event {event}"),
-        }
-    }
+    assert_eq!(user_step(0, &mut pos, &mut why), SYSCALL);
+    assert_eq!(why.words[0], 60, "the program's exit");
     DONE.store(true, Ordering::Release);
 }
 

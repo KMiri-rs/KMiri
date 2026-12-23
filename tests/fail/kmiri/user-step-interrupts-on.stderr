@@ -1,0 +1,16 @@
+error: abnormal termination: `kern_miri_user_step`: interrupts are on; the kernel returns to user mode with interrupts off, and an interrupt that arrives there makes the call return
+  --> tests/fail/kmiri/../../../dev/test_utils/user_step.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(ctx, pos, why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+   |
+   = note: stack backtrace:
+           0: user_step::user_step
+               at tests/fail/kmiri/../../../dev/test_utils/user_step.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/user-step-interrupts-on.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

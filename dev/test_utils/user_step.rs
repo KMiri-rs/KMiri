@@ -27,7 +27,8 @@ unsafe extern "Rust" {
 
 pub const SYSCALL: usize = 0;
 pub const PAGE_FAULT: usize = 1;
-pub const RAN: usize = 2;
+/// The words are the arguments of the interrupt entry (`irq.rs`).
+pub const INTERRUPT: usize = 2;
 pub const ACCESS: usize = 3;
 
 /// Where a program that the kernel starts at `pc` goes on, with `value` as the

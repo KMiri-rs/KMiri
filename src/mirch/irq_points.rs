@@ -22,6 +22,12 @@
 //! `max_hold_steps` steps of holding, the interrupts are let through. Either
 //! mode acts once.
 //!
+//! An entry with `user = true` names user mode instead of a point in a
+//! function: the CPU reaches it each time the kernel returns to user mode
+//! (`kern_miri_user_step`), after it named the program's next step and before the
+//! program takes it. Interrupts are on there, so every reach is eligible, and
+//! the interrupt arrives from user mode.
+//!
 //! A `[[smp.switch]]` point (`SmpSwitchToml`) is matched the same way, at any
 //! reach whatever the interrupt state: the CPU there lets another running CPU
 //! take the next steps.
@@ -115,7 +121,7 @@ impl<'tcx> IrqPoints<'tcx> {
                 .inject()
                 .iter()
                 .enumerate()
-                .filter(|(_, inject)| names(&inject.function, inject.exact))
+                .filter(|(_, inject)| !inject.user && names(&inject.function, inject.exact))
                 .map(|(i, _)| i)
                 .collect();
             let switch = switch_points
@@ -224,7 +230,7 @@ pub(crate) fn irq_point_reached<'tcx>(
         .copied()
         .filter(|&i| {
             let inject = &machine.irq_config.inject()[i];
-            inject.block == loc.block.as_u32()
+            inject.block == Some(loc.block.as_u32())
                 && inject.statement == loc.statement_index
                 && !machine.irq_points.states[i].done
         })
@@ -232,9 +238,44 @@ pub(crate) fn irq_point_reached<'tcx>(
     if !eligible || candidates.is_empty() {
         return interp_ok(None);
     }
-    // Every entry at the point counts the reach, also after one of them is
-    // due: the first entry that is due is delivered here, and another one that
-    // is due as well is delivered at the next eligible reach.
+    let Some(i) = due_inject(ecx, cpu, candidates) else { return interp_ok(None) };
+    let place = format!(
+        "fn={} block={} statement={}",
+        ecx.machine.irq_points.instances[&instance].name,
+        loc.block.index(),
+        loc.statement_index,
+    );
+    interp_ok(Some(deliver_inject(ecx, cpu, i, &place)?))
+}
+
+/// The kernel returns to user mode on CPU `cpu`: returns the interrupt that an
+/// `[[irq.inject]]` entry with `user` delivers there, if any.
+pub(crate) fn irq_user_mode_reached<'tcx>(
+    ecx: &mut MiriInterpCx<'tcx>,
+    cpu: usize,
+) -> InterpResult<'tcx, Option<TakenIrq>> {
+    if !ecx.machine.irq_points.active {
+        return interp_ok(None);
+    }
+    let states = &ecx.machine.irq_points.states;
+    let candidates = (0..states.len())
+        .filter(|&i| ecx.machine.irq_config.inject()[i].user && !states[i].done)
+        .collect();
+    let Some(i) = due_inject(ecx, cpu, candidates) else { return interp_ok(None) };
+    interp_ok(Some(deliver_inject(ecx, cpu, i, "user")?))
+}
+
+/// CPU `cpu` reached the point of the entries `candidates` eligibly: counts it,
+/// and returns the entry that is due.
+///
+/// Every entry at the point counts the reach, also after one of them is
+/// due: the first entry that is due is delivered here, and another one that
+/// is due as well is delivered at the next eligible reach.
+fn due_inject<'tcx>(
+    ecx: &mut MiriInterpCx<'tcx>,
+    cpu: usize,
+    candidates: Vec<usize>,
+) -> Option<usize> {
     let mut due = None;
     for i in candidates {
         let inject = ecx.machine.irq_config.inject()[i].clone();
@@ -257,32 +298,37 @@ pub(crate) fn irq_point_reached<'tcx>(
         let state = &mut machine.irq_points.states[i];
         state.reached += 1;
         if state.reached >= inject.occurrence && due.is_none() {
-            due = Some((i, inject));
+            due = Some(i);
         }
     }
-    if let Some((i, inject)) = due {
-        let source = inject.source;
-        ecx.machine.irq_points.states[i].done = true;
-        if inject.mode == IrqInjectMode::Raise {
-            ecx.machine.raise_irq(cpu, source);
-            super::advance_due_devices(ecx)?;
-        }
-        let irq = ecx.machine.take_irq(cpu, source);
-        let machine = &mut ecx.machine;
-        machine.irq_points.update(&machine.irq_config);
-        eprintln!(
-            "KMiri IRQ: event={} cpu={cpu} action=injected inject={i} mode={} source={source} fn={} block={} statement={} occurrence={} global_block_count={}",
-            irq.event_id,
-            if inject.mode == IrqInjectMode::Raise { "raise" } else { "hold" },
-            machine.irq_points.instances[&instance].name,
-            loc.block.index(),
-            loc.statement_index,
-            inject.occurrence,
-            machine.basic_block_count,
-        );
-        return interp_ok(Some(irq));
+    due
+}
+
+/// CPU `cpu` takes the interrupt of entry `i` at `place`.
+fn deliver_inject<'tcx>(
+    ecx: &mut MiriInterpCx<'tcx>,
+    cpu: usize,
+    i: usize,
+    place: &str,
+) -> InterpResult<'tcx, TakenIrq> {
+    let inject = ecx.machine.irq_config.inject()[i].clone();
+    let source = inject.source;
+    ecx.machine.irq_points.states[i].done = true;
+    if inject.mode == IrqInjectMode::Raise {
+        ecx.machine.raise_irq(cpu, source);
+        super::advance_due_devices(ecx)?;
     }
-    interp_ok(None)
+    let irq = ecx.machine.take_irq(cpu, source);
+    let machine = &mut ecx.machine;
+    machine.irq_points.update(&machine.irq_config);
+    eprintln!(
+        "KMiri IRQ: event={} cpu={cpu} action=injected inject={i} mode={} source={source} {place} occurrence={} global_block_count={}",
+        irq.event_id,
+        if inject.mode == IrqInjectMode::Raise { "raise" } else { "hold" },
+        inject.occurrence,
+        machine.basic_block_count,
+    );
+    interp_ok(irq)
 }
 
 /// Runs after each step of the context on CPU `cpu`, after

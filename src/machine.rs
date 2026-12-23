@@ -839,6 +839,9 @@ pub struct MiriMachine<'tcx> {
     pub(crate) user_script: RefCell<crate::shims::kmiri_user::UserScript>,
     /// For each CPU, the user program that computes on it (`start_user_run`).
     pub(crate) user_runs: Vec<Option<crate::shims::kmiri_user::UserRun>>,
+    /// The contexts that handle an interrupt of user mode: from when
+    /// `kern_miri_user_step` returned it until the next call.
+    pub(crate) user_irqs: FxHashSet<ThreadId>,
 
     /// Whether `exit` has been called (or, equivalently, `main` has returned).
     /// It is UB to call `exit` again.
@@ -852,15 +855,25 @@ impl<'tcx> MiriMachine<'tcx> {
         self.cpu_irq_depth(cpu) != 0
     }
 
-    /// How many interrupts the context that CPU `cpu` runs is handling: 0
-    /// outside a handler, 2 or more in a handler that an interrupt arrived in.
-    pub(crate) fn cpu_irq_depth(&self, cpu: usize) -> usize {
-        let context = if cpu == self.threads.active_cpu {
+    /// Whether the context that CPU `cpu` runs is handling an interrupt that
+    /// arrived in user mode (`user_irqs`).
+    pub(crate) fn cpu_in_user_irq(&self, cpu: usize) -> bool {
+        self.context_on_cpu(cpu).is_some_and(|thread| self.user_irqs.contains(&thread))
+    }
+
+    /// The context that CPU `cpu` runs.
+    fn context_on_cpu(&self, cpu: usize) -> Option<ThreadId> {
+        if cpu == self.threads.active_cpu {
             Some(self.threads.active_thread())
         } else {
             self.threads.cpu_thread(cpu)
-        };
-        context.and_then(|thread| self.irq_active.get(&thread)).map_or(0, Vec::len)
+        }
+    }
+
+    /// How many interrupts the context that CPU `cpu` runs is handling: 0
+    /// outside a handler, 2 or more in a handler that an interrupt arrived in.
+    pub(crate) fn cpu_irq_depth(&self, cpu: usize) -> usize {
+        self.context_on_cpu(cpu).and_then(|thread| self.irq_active.get(&thread)).map_or(0, Vec::len)
     }
 
     /// The machine's virtual time now (`mirch/clock.rs`).
@@ -873,21 +886,28 @@ impl<'tcx> MiriMachine<'tcx> {
     /// meanwhile and is halted, as in `kern_miri_wait_for_interrupt`, until
     /// the time is over or an interrupt that it takes in user mode comes
     /// (`wake_user_runs`); the other CPUs go on, and the time goes by as they
-    /// execute, or jumps when all are halted (`concurrency/scheduler.rs`). An
-    /// interrupt that is there already stops the program at once.
-    pub(crate) fn start_user_run(&mut self, cursor: usize, left: u64) {
+    /// execute, or jumps when all are halted (`concurrency/scheduler.rs`). Then
+    /// the `kern_miri_user_step(ctx, pos, why)` that this is part of goes on.
+    pub(crate) fn start_user_run(
+        &mut self,
+        cursor: usize,
+        left: u64,
+        ctx: u64,
+        pos: Pointer,
+        why: Pointer,
+    ) {
         let cpu = self.threads.active_cpu;
         let start = self.time_now();
-        let now_in = self.deliverable_irq(cpu).is_some();
         self.user_runs[cpu] = Some(crate::shims::kmiri_user::UserRun {
             cursor,
             start,
             end: start.saturating_add(left),
-            stopped: now_in.then_some(start),
+            stopped: None,
+            ctx,
+            pos,
+            why,
         });
-        if !now_in {
-            self.wait_for_irq(cpu);
-        }
+        self.threads.set_cpu_halted(cpu, true);
     }
 
     /// CPU `cpu`, the active one, stops until an interrupt comes, which it
@@ -1160,6 +1180,7 @@ impl<'tcx> MiriMachine<'tcx> {
             boot_blobs: Default::default(),
             user_script: Default::default(),
             user_runs: vec![None; smp_config.num_cpus()],
+            user_irqs: FxHashSet::default(),
             reachable_function_instances: Default::default(),
             backtrace_style: config.backtrace_style,
             user_relevant_crates,
@@ -1502,6 +1523,7 @@ impl VisitProvenance for MiriMachine<'_> {
             data_race,
             alloc_addresses,
             fds,
+            user_runs,
             ..
         } = self;
 
@@ -1522,6 +1544,9 @@ impl VisitProvenance for MiriMachine<'_> {
         extern_statics_imports.visit_provenance(visit);
         for ptr in link_section_statics.values() {
             ptr.visit_provenance(visit);
+        }
+        for run in user_runs.iter().flatten() {
+            run.visit_provenance(visit);
         }
     }
 }

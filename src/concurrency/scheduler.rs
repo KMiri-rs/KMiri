@@ -361,6 +361,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let cpu = ecx.machine.threads.active_cpu;
         let thread = ecx.machine.threads.active_thread();
 
+        // A user program computed on this CPU until now (`start_user_run`).
+        if ecx.kmiri_user_step_go_on(cpu)? {
+            return interp_ok(());
+        }
+
         // A CPU that waited for an interrupt takes it before it goes on.
         if std::mem::take(&mut ecx.machine.irqs.cpus[cpu].was_waiting)
             && ecx.deliver_pending_irq(cpu)?
