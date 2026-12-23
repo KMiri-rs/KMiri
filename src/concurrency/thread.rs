@@ -535,6 +535,9 @@ pub struct ThreadManager<'tcx> {
     cpu_halted_for_good: Vec<bool>,
     /// The context each CPU started in (its boot context), once started.
     cpu_boot_threads: Vec<Option<ThreadId>>,
+    /// For each CPU in user mode with a user flow (`shims/kmiri_user_flow.rs`),
+    /// the kernel context that entered it: the task still runs on that CPU.
+    cpu_user_mode_of: Vec<Option<ThreadId>>,
     /// Threads used in the program.
     ///
     /// Note that this vector also contains terminated threads.
@@ -643,6 +646,7 @@ impl<'tcx> ThreadManager<'tcx> {
             cpu_halted: vec![false; num_cpus],
             cpu_halted_for_good: vec![false; num_cpus],
             cpu_boot_threads,
+            cpu_user_mode_of: vec![None; num_cpus],
             active_cpu: 0,
             next_cpu: None,
             threads,
@@ -712,6 +716,11 @@ impl<'tcx> ThreadManager<'tcx> {
         assert!(self.cpu_to_threads[cpu].is_none());
         self.cpu_to_threads[cpu] = Some(thread);
         self.cpu_boot_threads[cpu] = Some(thread);
+    }
+
+    /// CPU `cpu` enters user mode from the kernel context `kernel`, or leaves it.
+    pub fn set_cpu_user_mode_of(&mut self, cpu: usize, kernel: Option<ThreadId>) {
+        self.cpu_user_mode_of[cpu] = kernel;
     }
 
     pub fn cpu_thread(&self, cpu: usize) -> Option<ThreadId> {
@@ -877,7 +886,9 @@ impl<'tcx> ThreadManager<'tcx> {
 
     /// Whether thread `id` is running on a CPU.
     pub fn is_running_on_cpu(&self, id: ThreadId) -> bool {
-        id == self.active_thread || self.cpu_to_threads.contains(&Some(id))
+        id == self.active_thread
+            || self.cpu_to_threads.contains(&Some(id))
+            || self.cpu_user_mode_of.contains(&Some(id))
     }
 
     /// Ends thread `id`, which is not running, because the memory holding its
@@ -1017,7 +1028,8 @@ impl<'tcx> ThreadManager<'tcx> {
         // The program asked this CPU to switch to another context.
         if let Some(id) = self.next_thread[self.active_cpu] {
             assert_ne!(self.active_thread, id);
-            if let Some(other) = self.cpu_to_threads.iter().position(|&t| t == Some(id)) {
+            let runs = |on: &Vec<Option<ThreadId>>| on.iter().position(|&t| t == Some(id));
+            if let Some(other) = runs(&self.cpu_to_threads).or_else(|| runs(&self.cpu_user_mode_of)) {
                 return Some(
                     Err(rustc_middle::mir::interpret::InterpErrorKind::MachineStop(Box::new(
                         TerminationInfo::Abort(format!(

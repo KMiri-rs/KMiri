@@ -1,0 +1,4 @@
+[kmiri user] flow 0: starts, a program
+[kmiri user] page fault at $HEX (write false, present false)
+[kmiri user] page fault at $HEX (write true, present true)
+[kmiri user] flow 0: syscall ID(0x9, 0x0, 0x0, 0x0, 0x0, 0x0)

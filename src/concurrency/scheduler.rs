@@ -366,6 +366,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return interp_ok(());
         }
 
+        // Whether a user program that is a Rust function runs.
+        let user_flow = ecx.in_user_flow();
+
         // A CPU that waited for an interrupt takes it before it goes on.
         if std::mem::take(&mut ecx.machine.irqs.cpus[cpu].was_waiting)
             && ecx.deliver_pending_irq(cpu)?
@@ -373,7 +376,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return interp_ok(());
         }
 
-        if !ecx.step()? {
+        let stepped = ecx.step()?;
+        if !stepped && user_flow {
+            // A handler returned: what it interrupted goes on.
+            ecx.user_flow_returned()?;
+            ecx.terminate_active_thread(/* for_exit */ false)?;
+        } else if !stepped {
             // The stack is empty. See if this thread can do something else.
             match ecx.run_on_stack_empty()? {
                 Poll::Pending => {} // keep going
@@ -407,6 +415,15 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let statement_unit = ecx.machine.irq_config.unit() == mirch::IrqUnit::Statement;
         if statement_unit && returned.is_none() {
             mirch::tick_irq_knobs(ecx)?;
+        }
+        if user_flow {
+            // User mode takes every interrupt: the program stops, and the kernel
+            // lets it in. Not if it stops for something else in this step.
+            if (blocks_executed != 0 || statement_unit) && !ecx.machine.threads.switch_requested()
+            {
+                ecx.user_flow_interrupt(cpu)?;
+            }
+            return interp_ok(());
         }
         let at_point = mirch::irq_point_reached(ecx, cpu, returned.is_some())?;
         mirch::smp_switch_point_reached(ecx, cpu, returned.is_some());

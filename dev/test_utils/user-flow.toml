@@ -1,0 +1,13 @@
+total_mem_size = 0x08000000
+
+# The stacks of the user flows are among the objects that the interpreter makes
+# itself, below the top of memory: 16 MiB there are not the kernel's.
+[[memory_map]]
+base = 0
+len = 0x07000000
+kind = "usable"
+
+[[memory_map]]
+base = 0x07000000
+len = 0x01000000
+kind = "reserved"

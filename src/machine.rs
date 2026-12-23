@@ -837,6 +837,8 @@ pub struct MiriMachine<'tcx> {
     pub(crate) boot_blobs: RefCell<Vec<(u64, u64)>>,
     /// The positions of the user programs in their steps (`shims/kmiri_user.rs`).
     pub(crate) user_script: RefCell<crate::shims::kmiri_user::UserScript>,
+    /// The user programs that are Rust functions (`shims/kmiri_user_flow.rs`).
+    pub(crate) user_flows: crate::shims::kmiri_user_flow::UserFlows,
     /// For each CPU, the user program that computes on it (`start_user_run`).
     pub(crate) user_runs: Vec<Option<crate::shims::kmiri_user::UserRun>>,
     /// The contexts that handle an interrupt of user mode: from when
@@ -1179,6 +1181,7 @@ impl<'tcx> MiriMachine<'tcx> {
             ),
             boot_blobs: Default::default(),
             user_script: Default::default(),
+            user_flows: Default::default(),
             user_runs: vec![None; smp_config.num_cpus()],
             user_irqs: FxHashSet::default(),
             reachable_function_instances: Default::default(),
@@ -1505,6 +1508,7 @@ impl VisitProvenance for MiriMachine<'_> {
     fn visit_provenance(&self, visit: &mut VisitWith<'_>) {
         #[rustfmt::skip]
         let MiriMachine {
+            user_flows,
             threads,
             thread_cpu_affinity: _,
             tls,
@@ -1527,6 +1531,7 @@ impl VisitProvenance for MiriMachine<'_> {
             ..
         } = self;
 
+        user_flows.visit_provenance(visit);
         threads.visit_provenance(visit);
         tls.visit_provenance(visit);
         env_vars.visit_provenance(visit);
@@ -1768,6 +1773,11 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         let instance = ecx.resolve_weak_fn(instance)?;
+
+        // KMiri: a user program that panics (`shims/kmiri_user_flow.rs`).
+        if ecx.user_flow_panics(instance) {
+            throw_machine_stop!(TerminationInfo::UserProgram("it panicked".to_owned()));
+        }
 
         // KMiri: the `unwinding` crate's `_Unwind_RaiseException` is a Rust function, but its
         // body is a DWARF unwinder (reads `.eh_frame`, restores registers with inline asm) that
@@ -2341,7 +2351,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
 
     #[inline(always)]
     fn before_memory_read(
-        _tcx: TyCtxtAt<'tcx>,
+        tcx: TyCtxtAt<'tcx>,
         machine: &Self,
         alloc_extra: &AllocExtra<'tcx>,
         ptr: Pointer,
@@ -2371,6 +2381,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             range.size.bytes(),
         )?;
         crate::alloc_addresses::vmap::check_user_view_access(machine, alloc_id, range)?;
+        crate::shims::kmiri_user_flow::check_user_flow_memory(tcx, machine, alloc_id, ptr.addr().bytes())?;
         // The order of checks is deliberate, to prefer reporting a data race over a borrow tracker error.
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}
@@ -2398,7 +2409,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
 
     #[inline(always)]
     fn before_memory_write(
-        _tcx: TyCtxtAt<'tcx>,
+        tcx: TyCtxtAt<'tcx>,
         machine: &mut Self,
         alloc_extra: &mut AllocExtra<'tcx>,
         ptr: Pointer,
@@ -2428,6 +2439,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             range.size.bytes(),
         )?;
         crate::alloc_addresses::vmap::check_user_view_access(machine, alloc_id, range)?;
+        crate::shims::kmiri_user_flow::check_user_flow_memory(tcx, machine, alloc_id, ptr.addr().bytes())?;
         match &machine.data_race {
             GlobalDataRaceHandler::None => {}
             GlobalDataRaceHandler::Genmc(genmc_ctx) =>
@@ -2718,6 +2730,10 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
     }
 
     fn before_stack_pop(ecx: &mut InterpCx<'tcx, Self>) -> InterpResult<'tcx> {
+        // KMiri: the function of a user flow returns (`shims/kmiri_user_flow.rs`).
+        if ecx.active_thread_stack().len() == 1 && ecx.in_user_flow() {
+            ecx.user_flow_returns()?;
+        }
         // let ret_ty = ecx.frame().return_place().layout;
         // let inst = ecx.frame().instance();
         // let tcx = ecx.tcx.tcx;

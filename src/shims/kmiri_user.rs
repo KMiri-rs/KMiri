@@ -958,20 +958,32 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 this.machine.take_irq(cpu, source)
             }
         };
+        let thread = this.machine.threads.active_thread();
+        interp_ok(Some(this.user_irq_taken(irq, thread)?))
+    }
+
+    /// `irq`, which the active CPU took in user mode, is what
+    /// `kern_miri_user_step` returns with to the thread `kernel`.
+    fn user_irq_taken(
+        &mut self,
+        irq: mirch::TakenIrq,
+        kernel: ThreadId,
+    ) -> InterpResult<'tcx, mirch::IrqSource> {
+        let this = self.eval_context_mut();
         // As for an interrupt of the kernel (`deliver_irq`).
         if let Some(clock) = &irq.clock {
             this.acquire_clock(clock)?;
         }
         this.devices_to_thread();
-        let thread = this.machine.threads.active_thread();
-        this.machine.user_irqs.insert(thread);
+        this.machine.user_irqs.insert(kernel);
         if this.machine.irq_config.trace() {
+            let cpu = this.machine.threads.active_cpu;
             eprintln!(
-                "KMiri IRQ: event={} cpu={cpu} thread={thread:?} action=delivered source={} global_block_count={} user",
+                "KMiri IRQ: event={} cpu={cpu} thread={kernel:?} action=delivered source={} global_block_count={} user",
                 irq.event_id, irq.source, this.machine.basic_block_count,
             );
         }
-        interp_ok(Some(irq.source))
+        interp_ok(irq.source)
     }
 
     /// The next step of one cursor: what its program does next, and which

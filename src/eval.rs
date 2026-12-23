@@ -683,6 +683,9 @@ pub fn eval_entry<'tcx>(
         // called a leak.
         let powered_off_live_cpus = ecx.machine.threads.other_cpu_live();
         if leak_check && !ignore_leaks && !powered_off_live_cpus {
+            ecx.end_user_flows().report_err().unwrap_or_else(|err| {
+                bug!("ending the user programs failed: {}", err.into_kind())
+            });
             // Check for thread leaks.
             if !ecx.have_all_terminated() {
                 tcx.dcx()

@@ -1,0 +1,49 @@
+[kmiri user] flow 0: starts, a program
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: starts, a program
+[kmiri user] flow 1: syscall ID(0x1, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 2: starts, a program
+[kmiri user] flow 2: syscall ID(0x2, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 3: starts, a program
+[kmiri user] flow 3: syscall ID(0x3, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 4: starts, a program
+[kmiri user] flow 4: syscall ID(0x4, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 5: starts, a program
+[kmiri user] flow 5: syscall ID(0x5, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 6: starts, a program
+[kmiri user] flow 6: syscall ID(0x6, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 7: starts, a program
+[kmiri user] flow 7: syscall ID(0x7, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 8: starts, a program
+[kmiri user] flow 8: syscall ID(0x8, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 9: starts, a program
+[kmiri user] flow 9: syscall ID(0x9, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 10: starts, a program
+[kmiri user] flow 10: syscall ID(0xa, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 11: starts, a program
+[kmiri user] flow 11: syscall ID(0xb, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 12: starts, a program
+[kmiri user] flow 12: syscall ID(0xc, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 13: starts, a program
+[kmiri user] flow 13: syscall ID(0xd, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 14: starts, a program
+[kmiri user] flow 14: syscall ID(0xe, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 15: starts, a program
+error: unsupported operation: KMiri: the configuration leaves no room for the stack ($HEX bytes) of another user program, with 15 programs, threads and handlers there: reserve more at the top of memory with `[[memory_map]]`
+  --> tests/fail/kmiri/user-flow-no-room.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(ctx, pos, &mut why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+   |
+   = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
+   = note: this is on thread `main`
+   = note: stack backtrace:
+           0: step
+               at tests/fail/kmiri/user-flow-no-room.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/user-flow-no-room.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

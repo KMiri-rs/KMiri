@@ -27,6 +27,7 @@ use crate::helpers::EvalContextExt as _;
 use crate::mirch::{
     PageState, PageTable, dealloc_pages, insert_init_mask,
 };
+use crate::shims::kmiri_user_flow::{Access, What};
 use crate::*;
 
 /// Type of dynamic symbols (for `dlsym` et al)
@@ -374,6 +375,15 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if ecx.call_native_fn(link_name, dest, args)? {
                 return interp_ok(EmulateItemResult::NeedsReturn);
             }
+        }
+        // KMiri: the kernel's primitives are not for user programs.
+        if link_name.as_str().starts_with("kern_miri_")
+            && !link_name.as_str().starts_with("kern_miri_u_")
+            && ecx.in_user_flow()
+        {
+            throw_machine_stop!(TerminationInfo::UserProgram(format!(
+                "it calls `{link_name}`, which is for the kernel"
+            )));
         }
         // When adding a new shim, you should follow the following pattern:
         // ```
@@ -1173,7 +1183,61 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let ctx = ecx.read_target_usize(ctx)?;
                 let pos = ecx.read_pointer(pos)?;
                 let why = ecx.read_pointer(why)?;
+                if ecx.machine.user_flows.in_use() {
+                    ecx.user_flow_step(ctx, pos, why)?;
+                    return interp_ok(EmulateItemResult::NeedsReturn);
+                }
                 ecx.kmiri_user_step(ctx, pos, why)?;
+            }
+            // User programs that are Rust functions: `kmiri_user_flow.rs`.
+            "kern_miri_u_call" => {
+                let [nr, args, ret] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let nr = ecx.read_target_usize(nr)?;
+                let args = ecx.read_pointer(args)?;
+                let ret = ecx.read_pointer(ret)?;
+                ecx.user_call(nr, args, ret)?;
+            }
+            "kern_miri_u_child" => {
+                let [func, data, size] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let func = ecx.read_pointer(func)?;
+                let data = ecx.read_pointer(data)?;
+                let size = ecx.read_target_usize(size)?;
+                ecx.user_child(func, data, size)?;
+            }
+            "kern_miri_u_addr" => {
+                let [func, at] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let func = ecx.read_pointer(func)?;
+                let at = ecx.read_target_usize(at)?;
+                let addr = ecx.user_addr(func, at)?;
+                ecx.write_scalar(Scalar::from_target_usize(addr, ecx), dest)?;
+            }
+            "kern_miri_u_load" | "kern_miri_u_store" => {
+                let [addr, local, len, atomic] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let addr = ecx.read_target_usize(addr)?;
+                let local = ecx.read_pointer(local)?;
+                let len = ecx.read_target_usize(len)?;
+                let atomic = ecx.read_scalar(atomic)?.to_bool()?;
+                let what = if link_name.as_str() == "kern_miri_u_load" {
+                    What::Load(local)
+                } else {
+                    What::Store(ecx.user_local(local, len)?)
+                };
+                ecx.user_access(Access { addr, len, what, atomic })?;
+            }
+            "kern_miri_u_cas" => {
+                let [addr, old, new, len] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let addr = ecx.read_target_usize(addr)?;
+                let found = ecx.read_pointer(old)?;
+                let new = ecx.read_pointer(new)?;
+                let len = ecx.read_target_usize(len)?;
+                let old = ecx.user_local(found, len)?;
+                let what = What::Cas { old, new: ecx.user_local(new, len)?, found };
+                ecx.user_access(Access { addr, len, what, atomic: true })?;
             }
             "kern_miri_current_cpu" => {
                 let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;

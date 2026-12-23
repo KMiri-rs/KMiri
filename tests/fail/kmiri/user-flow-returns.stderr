@@ -1,0 +1,18 @@
+[kmiri user] flow 0: starts, a program
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 100 returned 0
+error: user program error: its function returned, without a system call that ends it
+  --> tests/fail/kmiri/user-flow-returns.rs:LL:CC
+   |
+LL | }
+   |  ^ user program error occurred here
+   |
+   = note: this is on thread `user flow 0`
+note: the current function got called indirectly due to this code
+  --> tests/fail/kmiri/../../../dev/test_utils/user_step.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(ctx, pos, why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error
+

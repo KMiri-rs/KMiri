@@ -2217,6 +2217,13 @@ impl GlobalState {
         clocks.clock.join(&clock);
     }
 
+    /// KMiri: what `other`, which is stopped for good, did happens before what
+    /// the current thread does next.
+    pub fn acquire_stopped<'tcx>(&self, threads: &ThreadManager<'tcx>, other: ThreadId) {
+        let clock = self.thread_state(other).1.clock.clone();
+        self.acquire_clock(&clock, threads);
+    }
+
     /// Calls the given closure with the "release" clock of the current thread.
     /// Other threads can acquire this clock in the future to establish synchronization
     /// with this program point.

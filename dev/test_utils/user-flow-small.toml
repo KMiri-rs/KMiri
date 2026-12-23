@@ -1,0 +1,12 @@
+total_mem_size = 0x08000000
+
+# See user-flow.toml. Room for the stacks (64 KiB each) of less than 16 programs.
+[[memory_map]]
+base = 0
+len = 0x07f00000
+kind = "usable"
+
+[[memory_map]]
+base = 0x07f00000
+len = 0x00100000
+kind = "reserved"
