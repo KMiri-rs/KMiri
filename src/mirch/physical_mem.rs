@@ -264,10 +264,11 @@ pub fn free_kernel_allocations(ecx: &mut MiriInterpCx<'_>, v_kernel_mem: Vec<Ker
         let KernelMem { alloc_id, size, align, buffer_ptr, .. } = kernel_mem;
         let buffer_ptr = *buffer_ptr as usize;
         // The register window of a device is not physical memory
-        // (`device_window_allocation`), and a vmap object lies in a second
+        // (`device_window_allocation`), and a mapped block lies in a second
         // mapping of its frames (`vmap.rs`).
         let device = ecx.machine.alloc_addresses.borrow().device_allocs.contains(alloc_id)
-            || ecx.machine.alloc_addresses.borrow().vmap_objects.contains_key(alloc_id);
+            || ecx.machine.alloc_addresses.borrow().vmap_objects.contains_key(alloc_id)
+            || ecx.machine.alloc_addresses.borrow().mapped_objects.contains_key(alloc_id);
         if !device
             && !(physical_buffer_start <= buffer_ptr
                 && buffer_ptr + kernel_mem.size as usize <= physical_buffer_end)
@@ -304,6 +305,8 @@ pub fn dealloc_pages<'tcx>(
     // double free. Freeing the pages is not itself reported. An object may
     // start on an earlier page.
     let (start, end) = (paddr as u64, (paddr + page_size() * count) as u64);
+    this.unjoin_blocks_on(start, end)?;
+    this.no_mapped_block_on(start, end)?;
     let ended: Vec<(u64, AllocId, u64)> = {
         let global_state = this.machine.alloc_addresses.borrow();
         global_state

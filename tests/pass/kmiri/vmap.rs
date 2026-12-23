@@ -2,7 +2,7 @@
 
 //! A kernel maps frames that are scattered in physical memory at consecutive
 //! virtual addresses and uses the range as one block (`vmalloc`). It tells
-//! KMiri with `kern_miri_vmap_born` after mapping and `kern_miri_vmap_died`
+//! KMiri with `kern_miri_pool_born` after mapping and `kern_miri_pool_died`
 //! before unmapping: in between, the range is one allocation, and every byte
 //! of it is also reached through the frame's other mapping (the linear one).
 //!
@@ -27,7 +27,7 @@ fn main() {
         linear(1, 8).cast::<u64>().write(0x11);
         linear(0, 0x10).cast::<*const u64>().write(&raw const TARGET);
 
-        let object = kern_miri_vmap_born(utils::at(VM), 0x2800);
+        let object = block(0x2800);
         assert_eq!(object.addr(), VM);
         // What the frames held.
         assert_eq!(object.add(0x1008).cast::<u64>().read(), 0x11);
@@ -44,7 +44,7 @@ fn main() {
         // The last byte.
         object.add(0x27ff).write(7);
 
-        kern_miri_vmap_died(object);
+        kern_miri_pool_died(object, 0x2800);
         // What the object held is in the frames again.
         assert_eq!(linear(0, 0xffc).cast::<u32>().read(), 0x3333_3333);
         assert_eq!(linear(2, 0x7ff).read(), 7);
@@ -54,8 +54,8 @@ fn main() {
         // mapped again.
         kern_miri_pool_died(linear(2, 0), 0x1000);
         kern_miri_dealloc_pages(FRAMES[2], 1);
-        let again = kern_miri_vmap_born(utils::at(VM), 0x2000);
+        let again = block(0x2000);
         assert_eq!(again.add(0x1008).cast::<u64>().read(), 0x11);
-        kern_miri_vmap_died(again);
+        kern_miri_pool_died(again, 0x2000);
     }
 }

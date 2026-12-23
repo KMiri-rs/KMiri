@@ -43,7 +43,7 @@
 //!   out a block: the block is a pool from now on, of `size` uninitialized
 //!   bytes. Its owner uses it through addresses, as a whole, or as the memory
 //!   of another allocator, which hands out objects from it as from a
-//!   `[[pool]]`. Pools do not overlap each other.
+//!   `[[pool]]`.
 //! - `kern_miri_pool_died(ptr, size)`, before `size` bytes at `ptr` go back
 //!   to the lower allocator: a whole block, a part of one (a page allocator
 //!   takes a block of eight pages back page by page), or several blocks at
@@ -53,6 +53,13 @@
 //!   is left of a pool stays, each remainder a pool of its own for
 //!   `kern_miri_pool_died`, and still one block for an access, which may
 //!   span remainders but not the bytes that ended.
+//!
+//! The frames under a block need not follow each other in physical memory, as
+//! long as they are mapped at consecutive addresses, and may belong to a block of the
+//! lower allocator at another address (the linear mapping) already. See
+//! `vmap.rs`. An object can lie across the end of a block and the start of the
+//! next one, if they are mapped one after the other. Only two blocks at the same
+//! address overlap.
 //!
 //! An address resolves to the innermost live allocation: a local variable, the
 //! object holding it, and only then the pool. An access by address that starts
@@ -97,6 +104,13 @@ pub struct SuspendedObject {
 impl std::fmt::Debug for SuspendedObject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?} at {:#x}, reused {:x?}", self.alloc_id, self.paddr, self.reused)
+    }
+}
+
+impl SuspendedObject {
+    /// Whether a byte of its block is in the physical range.
+    pub(super) fn is_in(&self, range: Range<u64>) -> bool {
+        self.paddr < range.end && range.start < self.paddr + self.size.max(1)
     }
 }
 
@@ -310,11 +324,13 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn kernel_pool_born(&mut self, ptr: Pointer, size: u64, align: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
-        this.no_object_in_vmap(addr)?;
-        let paddr = this.object_paddr(addr)?;
         if size == 0 {
             throw_unsup_format!("KMiri: a pool of 0 bytes at {addr:#x}");
         }
+        if this.is_mapped_block(addr, size)? {
+            return this.kernel_mapped_block_born(addr, size, align);
+        }
+        let paddr = this.object_paddr(addr)?;
         if let Some((base, len)) = this.dyn_pool_overlapping(paddr, paddr.saturating_add(size)) {
             throw_ub_format!(
                 "the allocator handed out the block {addr:#x}..{:#x}, which overlaps the live pool at physical address {base:#x}..{:#x}",
@@ -396,10 +412,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn kernel_pool_died(&mut self, ptr: Pointer, size: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
-        let paddr = this.object_paddr(addr)?;
         if size == 0 {
             throw_unsup_format!("KMiri: freeing 0 bytes of a pool at {addr:#x}");
         }
+        let end = addr.saturating_add(size);
+        if !this.machine.alloc_addresses.borrow().mapped_blocks_in(addr, end).is_empty() {
+            return this.pools_died_one_by_one(addr, end);
+        }
+        let paddr = this.object_paddr(addr)?;
         let end = paddr.saturating_add(size);
         let mut covered = paddr;
         while covered < end {
@@ -413,6 +433,34 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             covered = base + len;
         }
         this.end_dyn_pool_range(paddr, end)
+    }
+
+    /// `kernel_pool_died` of `addr..end` where not all of it lies in physical memory as it is.
+    fn pools_died_one_by_one(&mut self, addr: u64, end: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        // An object that lies in several blocks ends with any of them.
+        let blocks = this.machine.alloc_addresses.borrow().mapped_blocks_in(addr, end);
+        for (_, _, id) in blocks {
+            this.end_objects_across(id)?;
+        }
+        let mut at = addr;
+        while at < end {
+            let mapped = this.machine.alloc_addresses.borrow().vmap_at(at);
+            if let Some(id) = mapped {
+                let (block, len) = this.mapped_block_at(at).unwrap();
+                this.kernel_mapped_block_died(id, addr, end)?;
+                at = block + len;
+            } else if let Some((block, paddr, len)) = this.plain_block_at(at) {
+                let next = end.min(block + len);
+                this.end_dyn_pool_range(paddr + (at - block), paddr + (next - block))?;
+                at = next;
+            } else {
+                throw_ub_format!(
+                    "freeing {addr:#x}..{end:#x}, but {at:#x} is not in a live pool: it was already freed, or never handed out"
+                );
+            }
+        }
+        this.end_threads_on_stack(addr..end)
     }
 
     /// Ends the bytes `start..end` of the live pools that hold them. A pool
@@ -462,13 +510,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let Some(id) = view else { break };
             this.end_vmap_object(id)?;
         }
-        if let Some((frame, vmap)) =
-            this.machine.alloc_addresses.borrow().vmap_frame_in(paddr, paddr + size)
-        {
-            throw_ub_format!(
-                "the frame at physical address {frame:#x} goes back to the page allocator while the vmap object at {vmap:#x} maps it"
-            );
-        }
+        this.no_mapped_block_on(paddr, paddr + size)?;
         let (size, pool_id, addr) =
             this.machine.alloc_addresses.borrow_mut().dyn_pools.remove(&paddr).unwrap();
         // An object still in the pool ends with it, as if freed: a later
@@ -551,8 +593,19 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     ) -> InterpResult<'tcx, Pointer> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
-        this.no_object_in_vmap(addr)?;
+        if this.mapped_block_at(addr).is_some() {
+            return this.mapped_object_born(addr, size, align);
+        }
         let paddr = this.object_paddr(addr)?;
+        if let Some((base, len, _)) = this.dyn_pool_at(paddr)
+            && paddr.saturating_add(size) > base + len
+            && this.machine.is_page_table_enabled()
+        {
+            this.join_blocks(addr, addr.saturating_add(size))?;
+            if this.mapped_block_at(addr).is_some() {
+                return this.mapped_object_born(addr, size, align);
+            }
+        }
         this.check_new_object(addr, paddr, size, align)?;
         this.reuse_suspended_blocks(addr, paddr, size)?;
         let allocation = this.new_object_allocation(paddr, size, align);
@@ -584,7 +637,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ),
         };
         let addr = ptr.addr().bytes();
-        let (paddr, size, alloc_id) = this.take_live_object(ptr, "freeing")?;
+        let block = this.mapped_block_at(addr).map(|(block, _)| block);
+        let (paddr, size, alloc_id) = match block {
+            Some(block) => {
+                let (size, alloc_id) = this.mapped_object_at(block, ptr)?;
+                (0, size, alloc_id)
+            }
+            None => this.take_live_object(ptr, "freeing")?,
+        };
         if let Some((given_size, given_align)) = layout {
             let align = this.get_alloc_info(alloc_id).align.bytes();
             if (given_size, given_align) != (size, align) {
@@ -594,8 +654,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
         }
         this.end_threads_on_stack(addr..addr + size)?;
-        this.mark_pool_uninit(paddr, size)?;
-        this.free_object(ptr, alloc_id, size)?;
+        if block.is_some() {
+            this.end_mapped_object(ptr, addr, size, alloc_id)?;
+        } else {
+            this.mark_pool_uninit(paddr, size)?;
+            this.free_object(ptr, alloc_id, size)?;
+        }
         interp_ok(Pointer::new(Some(Provenance::Wildcard), Size::from_bytes(addr)))
     }
 
@@ -605,6 +669,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn kernel_object_realloc_begin(&mut self, ptr: Pointer) -> InterpResult<'tcx, Pointer> {
         let this = self.eval_context_mut();
         let addr = ptr.addr().bytes();
+        if let Some((block, _)) = this.mapped_block_at(addr) {
+            throw_unsup_format!(
+                "KMiri: reallocating the kernel object at {addr:#x}, in the block at {block:#x} over frames that do not follow each other"
+            );
+        }
         // Between `begin` and `end` the allocator reaches the block through the
         // pool, which shows what the object holds. Elsewhere nothing would.
         if this.pool_alloc_at(this.object_paddr(addr)?).is_none() {
@@ -949,13 +1018,15 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         Pointer::new(Some(Provenance::Concrete { alloc_id, tag }), Size::from_bytes(addr))
     }
 
-    /// Objects of an allocator inside a vmap object (`vmap.rs`) are not
-    /// supported yet.
-    fn no_object_in_vmap(&self, addr: u64) -> InterpResult<'tcx> {
-        if let Some(id) = self.eval_context_ref().machine.alloc_addresses.borrow().vmap_at(addr) {
-            let base = self.eval_context_ref().machine.alloc_addresses.borrow().vmap_objects[&id].addr;
-            throw_unsup_format!(
-                "KMiri: an object of an allocator at {addr:#x}, inside the vmap object at {base:#x}, is not supported yet"
+    /// The frames of the physical range `start..end` go back to the page allocator: no mapped
+    /// block (`vmap.rs`) may hold one.
+    fn no_mapped_block_on(&self, start: u64, end: u64) -> InterpResult<'tcx> {
+        let global_state = self.eval_context_ref().machine.alloc_addresses.borrow();
+        if let Some((frame, addr)) = global_state.vmap_frame_in(start, end)
+            && global_state.vmap_at(addr).is_some()
+        {
+            throw_ub_format!(
+                "the frame at physical address {frame:#x} goes back to the page allocator while the live pool at {addr:#x} maps it"
             );
         }
         interp_ok(())

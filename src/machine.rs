@@ -2436,14 +2436,10 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             let paddr = {
                 let global_state = machine.alloc_addresses.borrow();
                 let offset = range.start.bytes();
-                match global_state.vmap_objects.get(&alloc_id) {
-                    // A vmap object's bytes lie in its frames, page by page.
-                    Some(vmap) => {
-                        let page = mirch::page_size() as u64;
-                        vmap.frames[(offset / page) as usize] + offset % page
-                    }
-                    None => global_state.get_base_addr(alloc_id) + offset,
-                }
+                // The bytes of a mapped block lie in its frames, page by page.
+                global_state
+                    .vmap_paddr(alloc_id, offset)
+                    .unwrap_or_else(|| global_state.get_base_addr(alloc_id) + offset)
             } as usize;
             if let PageState::Typed { page_type } =
                 mirch::physical_mem().page_states[paddr / mirch::page_size()]
