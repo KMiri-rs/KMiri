@@ -16,7 +16,6 @@ use utils::*;
 
 unsafe extern "Rust" {
     fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
-    fn kern_miri_fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize;
     fn kern_miri_atomic_load_u32(ptr: *const u32, fault: *mut [usize; 2]) -> u32;
     fn kern_miri_atomic_cmpxchg_u32(
         ptr: *mut u32,
@@ -84,7 +83,7 @@ fn main() {
         assert_eq!((done, fault), (0, [U + 0x2000, FAULT]));
 
         // A fill stops at the read-only page.
-        let done = kern_miri_fill(at(U + 0xff0), 0xab, 0x20, &mut fault);
+        let done = fill(at(U + 0xff0), 0xab, 0x20, &mut fault);
         assert_eq!((done, fault), (0x10, [U + 0x1000, FAULT | PROTECTION | WRITE]));
         kern_miri_copy(buf.as_mut_ptr(), at(U + 0xfe0), 0x30, &mut fault);
         assert_eq!(buf[..0x10], src[0x60..0x70]);

@@ -17,6 +17,10 @@
 //! | 8, 9 | the command line: a pointer to it, null without one, and its length; a NUL byte follows it, which the length does not count |
 //! | 10, 11 | the initial RAM disk: its physical address, 0 without one, and its length |
 //! | 12 | a pointer to the transmit register of the console |
+//! | 13 | the physical address of the root of the page table that CPU 0 starts with, 0 without one |
+//!
+//! A kernel sets the root of a CPU with `kern_miri_set_root_page_table` and keeps for itself which
+//! one it set. A CPU that `kern_miri_start_cpu` starts has the root of the CPU that started it.
 //!
 //! An entry of the memory map is three words: the physical address, the length and the
 //! kind (1 RAM that the kernel may use, 2 reserved). Omitted ranges are no RAM. An entry
@@ -41,7 +45,7 @@ use crate::*;
 
 /// The version of the layout above.
 pub const VERSION: u64 = 1;
-const HEADER_WORDS: u64 = 13;
+const HEADER_WORDS: u64 = 14;
 const ENTRY_WORDS: u64 = 3;
 
 /// Makes the boot information and returns the pointer to it.
@@ -109,6 +113,8 @@ pub fn boot_info<'tcx>(ecx: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx, Point
     ecx.machine.console = Some((register_id, register.addr().bytes()));
     ecx.machine.alloc_addresses.borrow_mut().device_allocs.insert(register_id);
     put(ecx, Scalar::from_maybe_pointer(register, ecx))?;
+    let root = if ecx.machine.is_page_table_enabled() { mirch::BOOT_PT_PADDR as u64 } else { 0 };
+    put(ecx, int(ecx, root))?;
     for value in map.iter().chain(&devices).flatten() {
         put(ecx, int(ecx, *value))?;
     }

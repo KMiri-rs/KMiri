@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use utils::*;
 
 unsafe extern "Rust" {
-    fn kern_miri_get_root_page_table() -> usize;
     fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
 }
 
@@ -70,10 +69,8 @@ fn wait_for(step: usize) {
 fn entry(_: usize) {
     unsafe {
         // A CPU starts with the root of the CPU that started it.
-        assert_eq!(kern_miri_get_root_page_table(), ROOT0);
         assert_eq!(read(), 0xa0);
         kern_miri_set_root_page_table(ROOT1);
-        assert_eq!(kern_miri_get_root_page_table(), ROOT1);
     }
     assert_eq!(read(), 0xb0);
     write(0xb1);
@@ -100,7 +97,6 @@ fn main() {
     smp::start_with_stack(1, entry, 0, CPU1_STACK_END);
     wait_for(1);
     // CPU 1 set its own root and wrote frame B.
-    assert_eq!(unsafe { kern_miri_get_root_page_table() }, ROOT0);
     assert_eq!(read(), 0xa0);
     write(0xa1);
     STEP.store(2, Ordering::Release);

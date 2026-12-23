@@ -9,7 +9,8 @@ pub const NR_LEVELS: usize = 4;
 // because asterinas only targets 64bit machines.
 pub const PTE_SIZE: usize = 8;
 
-const BOOT_PT_PADDR: usize = 0x1000;
+/// The root of the page table that the first CPU starts with.
+pub const BOOT_PT_PADDR: usize = 0x1000;
 const BOOT_PT_LINEAR_PDPT_PADDR: usize = 0x2000;
 const BOOT_PT_KERNEL_PDPT_PADDR: usize = 0x3000;
 
@@ -103,7 +104,7 @@ impl PageTable {
     }
 
     /// Gets the root paddr of this `PageTable`.
-    /// Used when OS invoking `kern_miri_get_root_page_table`
+    /// For the boot information, and for a CPU that starts another one.
     pub fn root_paddr(&self) -> usize {
         self.root_paddr
     }

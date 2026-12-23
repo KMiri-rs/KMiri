@@ -1,7 +1,7 @@
 //@compile-flags: -Zkmiri-toml=dev/test_utils/physical-copy.toml -Zmiri-permissive-provenance
 
-//! The four block operations take where to describe a page fault as their
-//! last argument: `kern_miri_copy`, `kern_miri_fill`,
+//! The three block operations take where to describe a page fault as their
+//! last argument: `kern_miri_copy`,
 //! `kern_miri_atomic_load_u32` and `kern_miri_atomic_cmpxchg_u32`. With it
 //! they stop at the first byte that the page table does not let them access,
 //! as an instruction with an exception-table entry does. With a null pointer
@@ -17,7 +17,7 @@ mod utils;
 use std::ptr;
 
 use utils::{
-    DST, KERNEL, PT, SRC, at, kern_miri_alloc_pages, kern_miri_pool_born,
+    DST, KERNEL, PT, SRC, at, fill, kern_miri_alloc_pages, kern_miri_pool_born,
     kern_miri_set_root_page_table, write_frames,
 };
 
@@ -25,7 +25,6 @@ use utils::{
 #[allow(clashing_extern_declarations)]
 unsafe extern "Rust" {
     fn kern_miri_copy(dst: *mut u8, src: *const u8, len: usize, fault: *mut [usize; 2]) -> usize;
-    fn kern_miri_fill(dst: *mut u8, value: u8, len: usize, fault: *mut [usize; 2]) -> usize;
     fn kern_miri_atomic_load_u32(ptr: *const u32, fault: *mut [usize; 2]) -> u32;
     fn kern_miri_atomic_cmpxchg_u32(
         ptr: *mut u32,
@@ -81,10 +80,10 @@ fn main() {
         assert_eq!(buf[..0x200], data[0xf00..0x1100]);
 
         // A fill that may fault stops at the read-only page.
-        let done = kern_miri_fill(at(U + 0xff0), 0xab, 0x20, &mut fault);
+        let done = fill(at(U + 0xff0), 0xab, 0x20, &mut fault);
         assert_eq!((done, fault), (0x10, [U + 0x1000, FAULT | PROTECTION | WRITE]));
         // One that does not fault fills all of it.
-        let done = kern_miri_fill(at(U + 0x100), 0x5a, 0x40, null);
+        let done = fill(at(U + 0x100), 0x5a, 0x40, null);
         assert_eq!(done, 0x40);
         kern_miri_copy(buf.as_mut_ptr(), at(U + 0xf0), 0x60, null);
         assert_eq!(buf[..0x10], data[0xf0..0x100]);
