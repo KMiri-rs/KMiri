@@ -1,0 +1,23 @@
+page_table = false
+total_mem_size = 0x08000000
+
+[smp]
+num_cpus = 2
+switch_rate = 0.01
+seed = 0
+
+# See user-flow.toml. The stacks of the CPUs end at 0x7200000.
+[[memory_map]]
+base = 0
+len = 0x07300000
+kind = "usable"
+
+[[memory_map]]
+base = 0x07300000
+len = 0x00d00000
+kind = "reserved"
+
+[[pool]]
+name = "Heap"
+base_addr = 0x2000000
+size = 0x100000

@@ -63,6 +63,8 @@ pub enum TerminationInfo {
         retag_explain: bool,
     },
     UnsupportedForeignItem(String),
+    /// KMiri: an error of a user program, not of the kernel.
+    UserProgram(String),
     /// The kernel broke a rule of the machine. Rust does not define these
     /// rules, so this is not Undefined Behavior.
     MachineRuleViolation {
@@ -145,7 +147,7 @@ impl fmt::Display for TerminationInfo {
                     op2.action,
                     op2.thread_info
                 ),
-            UnsupportedForeignItem(msg) => write!(f, "{msg}"),
+            UnsupportedForeignItem(msg) | UserProgram(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -320,6 +322,7 @@ pub fn report_result<'tcx>(
                     MachineRule::Translation => "machine rule violation (translation)",
                     MachineRule::Dma => "machine rule violation (dma)",
                 }),
+            UserProgram(_) => Some("user program error"),
             Interrupted => None,
             UnsupportedInIsolation(_) | Int2PtrWithStrictProvenance | UnsupportedForeignItem(_) =>
                 Some("unsupported operation"),
@@ -515,6 +518,15 @@ pub fn report_result<'tcx>(
         };
         (Some(title), extras)
     };
+
+    // kmiri: what a user program does itself is no error of the kernel.
+    let mut title = title;
+    if matches!(title, Some("Undefined Behavior" | "abnormal termination"))
+        && ecx.in_user_flow()
+        && !ecx.machine.user_flows.accessing
+    {
+        title = Some("user program error");
+    }
 
     // kmiri: an access that a device made (DMA) is reported at the code the
     // CPU was running; say which device made it.

@@ -5,6 +5,7 @@ mod backtrace;
 mod files;
 pub mod kmiri_sig;
 pub mod kmiri_user;
+pub mod kmiri_user_flow;
 mod math;
 #[cfg(all(feature = "native-lib", unix))]
 pub mod native_lib;

@@ -1,0 +1,27 @@
+[kmiri user] flow 0: starts, a program
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 100 returned 0
+error: user program error: memory access failed: attempting to access 8 bytes, but got ALLOC+0x18 which is at or beyond the end of the allocation of size 24 bytes
+  --> tests/fail/kmiri/user-flow-out-of-bounds.rs:LL:CC
+   |
+LL |     exit(unsafe { local.as_ptr().add(n).read() })
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ user program error occurred here
+   |
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+help: ALLOC was allocated here:
+  --> tests/fail/kmiri/user-flow-out-of-bounds.rs:LL:CC
+   |
+LL |     let local = [1usize, 2, 3];
+   |         ^^^^^
+   = note: this is on thread `user flow 0`
+note: the current function got called indirectly due to this code
+  --> tests/fail/kmiri/../../../dev/test_utils/user_step.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(ctx, pos, why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

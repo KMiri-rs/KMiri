@@ -1,0 +1,13 @@
+[kmiri user] flow 0: starts, a program
+error: abnormal termination: the program switched CPU 0 to a context that CPU 1 is running
+  --> tests/fail/kmiri/user-flow-switch-running.rs:LL:CC
+   |
+LL |         kern_miri_context_switch(TASK.load(Relaxed));
+   |                                                    ^ abnormal termination occurred here
+   |
+   = note: this is on thread `main`
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

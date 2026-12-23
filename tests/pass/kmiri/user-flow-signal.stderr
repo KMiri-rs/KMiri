@@ -1,0 +1,32 @@
+[kmiri user] flow 0: starts, a program
+[kmiri user] flow 0: syscall ID(0xa, $HEX, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 13 returned 0
+[kmiri user] flow 0: syscall ID(0xc, $HEX, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 13 returned 0
+[kmiri user] flow 0: syscall ID(0x1, 0xa, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: starts, a handler on flow 0
+[kmiri user] flow 1: syscall ID(0xa, $HEX, $HEX, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: 100 returned 0
+[kmiri user] flow 1: syscall ID(0x1, 0xc, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 2: starts, a handler on flow 1
+[kmiri user] flow 2: syscall ID(0xc, $HEX, $HEX, 0x0, 0x0, 0x0)
+[kmiri user] flow 2: 100 returned 0
+[kmiri user] flow 2: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: 62 returned 0
+[kmiri user] flow 1: syscall ID(0xa, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: 101 returned 0
+[kmiri user] flow 1: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 62 returned 0
+[kmiri user] flow 0: syscall ID(0x7, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 3: starts, a handler on flow 0
+[kmiri user] flow 3: syscall ID(0xc, $HEX, $HEX, 0x0, 0x0, 0x0)
+[kmiri user] flow 3: 100 returned 0
+[kmiri user] flow 3: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: the kernel restarts the system call: 34
+[kmiri user] flow 4: starts, a handler on flow 0
+[kmiri user] flow 4: syscall ID(0xc, $HEX, $HEX, 0x0, 0x0, 0x0)
+[kmiri user] flow 4: 100 returned 0
+[kmiri user] flow 4: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: the kernel restarts the system call: 219
+[kmiri user] flow 0: 34 returned 5
+[kmiri user] flow 0: syscall ID(0x6, 0x0, 0x0, 0x0, 0x0, 0x0)
