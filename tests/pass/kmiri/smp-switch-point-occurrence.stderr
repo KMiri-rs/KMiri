@@ -1,1 +1,1 @@
-KMiri SMP: cpu=0 action=switch-point switch=1 fn=mark block=0 statement=0 reach=2 moved=true global_block_count=582
+KMiri SMP: cpu=0 action=switch-point switch=1 fn=mark block=0 statement=0 reach=2 moved=true global_block_count=501

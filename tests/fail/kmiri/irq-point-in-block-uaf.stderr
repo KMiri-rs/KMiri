@@ -1,4 +1,4 @@
-KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer fn=read_slot block=0 statement=5 occurrence=1 global_block_count=668
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer fn=read_slot block=0 statement=5 occurrence=1 global_block_count=587
 error: Undefined Behavior: memory access failed: ALLOC has been freed, so this pointer is dangling
   --> tests/fail/kmiri/irq-point-in-block-uaf.rs:LL:CC
    |

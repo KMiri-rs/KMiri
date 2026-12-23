@@ -5,31 +5,16 @@
 //!
 //! Expected: the configured 64 MiB, not the 128 MiB default.
 
-extern "Rust" {
-    fn kern_miri_memory_map_entry(
-        index: usize,
-        base: *mut usize,
-        len: *mut usize,
-        kind: *mut u32,
-    ) -> bool;
-}
+#![no_main]
 
-fn main() {
+#[path = "../../../dev/test_utils/boot_info.rs"]
+mod boot_info;
+
+#[unsafe(no_mangle)]
+fn miri_start(argc: isize, argv: *const *const u8) -> isize {
     // The entries are RAM that the kernel may use and RAM that firmware keeps.
-    let entry = |index| {
-        let (mut base, mut len, mut kind) = (0, 0, 0);
-        unsafe { kern_miri_memory_map_entry(index, &mut base, &mut len, &mut kind) }
-            .then_some((base, len))
-    };
-    let (mut ram_end, mut index) = (0, 0);
-    while let Some((base, len)) = entry(index) {
-        ram_end = ram_end.max(base + len);
-        index += 1;
-    }
-    assert_eq!(ram_end, 0x0400_0000);
-    // The end of the map, and past it.
-    assert!(index > 0);
-    for past in [index, index + 1, usize::MAX] {
-        assert_eq!(entry(past), None);
-    }
+    let memory = boot_info::BootInfo::get(argc, argv).memory();
+    assert_eq!(memory.iter().map(|m| m.base + m.len).max(), Some(0x0400_0000));
+    assert!(memory.iter().all(|m| m.kind == 1 || m.kind == 2));
+    0
 }

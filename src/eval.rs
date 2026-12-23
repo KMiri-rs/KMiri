@@ -449,6 +449,11 @@ pub fn create_ecx<'tcx>(
         }
         // Add trailing null.
         argvs.push(Immediate::Scalar(Scalar::null_ptr(&ecx)));
+        // KMiri: the boot information of the kernel follows it.
+        if ecx.machine.kmiri_toml.is_some() {
+            let info = mirch::boot_info(&mut ecx)?;
+            argvs.push(Immediate::Scalar(Scalar::from_maybe_pointer(info, &ecx)));
+        }
         // Make an array with all these pointers, in the Miri memory.
         let u8_ptr_type = Ty::new_imm_ptr(tcx, tcx.types.u8);
         let u8_ptr_ptr_type = Ty::new_imm_ptr(tcx, u8_ptr_type);

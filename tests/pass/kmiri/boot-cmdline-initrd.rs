@@ -2,51 +2,36 @@
 
 //! What a boot loader hands to the kernel besides the memory map: the kernel
 //! command line (`cmdline`, QEMU's `-append`) and an initial RAM disk
-//! (`[initrd]`, QEMU's `-initrd`). `kern_miri_cmdline` and `kern_miri_initrd`
-//! return the physical address of each and store its length. Both lie in
-//! firmware-reserved memory, on pages of their own, and the kernel reads them with
-//! plain loads through any mapping. The command line ends with a NUL byte, which its
-//! length does not count.
+//! (`[initrd]`, QEMU's `-initrd`). The command line is part of the boot information,
+//! which the kernel reads before and after it set up its mappings; a NUL byte ends it,
+//! which its length does not count. The RAM disk lies in firmware-reserved memory, on
+//! pages of its own, and the kernel reads it with plain loads through any mapping.
 
+#![no_main]
+
+#[path = "../../../dev/test_utils/boot_info.rs"]
+mod boot_info;
 #[path = "../../../dev/test_utils/physical_copy.rs"]
 mod utils;
 
 use utils::*;
 
-unsafe extern "Rust" {
-    fn kern_miri_cmdline(len: *mut usize) -> usize;
-    fn kern_miri_initrd(len: *mut usize) -> usize;
-}
-
-const PAGE: usize = 4096;
-
-fn bytes(paddr: usize, len: usize) -> &'static [u8] {
-    unsafe { std::slice::from_raw_parts(at(LINEAR + paddr), len) }
-}
-
-fn main() {
-    unsafe { prepare_paging() };
-    let (mut cmdline_len, mut initrd_len) = (0, 0);
-    let cmdline = unsafe { kern_miri_cmdline(&mut cmdline_len) };
-    let initrd = unsafe { kern_miri_initrd(&mut initrd_len) };
-
+#[unsafe(no_mangle)]
+fn miri_start(argc: isize, argv: *const *const u8) -> isize {
+    let boot = boot_info::BootInfo::get(argc, argv);
     let expected = b"console=ttyS0 init=/bin/sh";
-    assert_eq!(cmdline_len, expected.len());
-    assert_eq!(bytes(cmdline, cmdline_len), expected);
-    assert_eq!(bytes(cmdline, cmdline_len + 1)[cmdline_len], 0, "NUL-terminated");
+    assert_eq!(boot.cmdline().unwrap(), b"console=ttyS0 init=/bin/sh\0");
+    unsafe { prepare_paging() };
+    assert_eq!(boot.cmdline_len, expected.len());
+    assert_eq!(boot.cmdline().unwrap(), b"console=ttyS0 init=/bin/sh\0");
+    // It is all in the boot information.
+    let end = boot.cmdline.addr() + boot.cmdline_len + 1;
+    assert_eq!(end, std::ptr::from_ref(boot).addr() + boot.size);
 
     let file = include_bytes!("../../../dev/test_utils/kalloc-file.bin");
-    assert_eq!(initrd_len, file.len());
-    assert_eq!(bytes(initrd, initrd_len), file);
-
-    // Page-aligned, and on different pages.
-    assert_eq!((cmdline % PAGE, initrd % PAGE), (0, 0));
-    assert_ne!(cmdline, initrd);
-
-    // The same data on every call.
-    let mut len = 0;
-    assert_eq!(unsafe { kern_miri_cmdline(&mut len) }, cmdline);
-    assert_eq!(len, cmdline_len);
-    assert_eq!(unsafe { kern_miri_initrd(&mut len) }, initrd);
-    assert_eq!(len, initrd_len);
+    assert_eq!(boot.initrd_len, file.len());
+    assert_eq!(boot.initrd % 4096, 0);
+    let initrd = unsafe { std::slice::from_raw_parts(at(LINEAR + boot.initrd), boot.initrd_len) };
+    assert_eq!(initrd, file);
+    0
 }
