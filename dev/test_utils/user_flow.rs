@@ -52,8 +52,9 @@ pub fn address_of(func: fn(*const u8)) -> usize {
     unsafe { kern_miri_u_addr(func, 0) }
 }
 
-/// Makes `at` the entry of the program `func`, as in its executable.
-pub fn entry_at(func: fn(*const u8), at: usize) {
+/// Makes `at` the entry of the program `func`, as in its executable, or, from a
+/// program, the address of its handler `func`.
+pub fn place(func: fn(*const u8), at: usize) {
     unsafe { kern_miri_u_addr(func, at) };
 }
 

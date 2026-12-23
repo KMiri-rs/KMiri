@@ -19,7 +19,7 @@ fn program(data: *const u8) {
 const ENTRY: usize = 0x40_1000;
 
 fn main() {
-    entry_at(program, ENTRY);
+    place(program, ENTRY);
     for n in 0..40 {
         let (nr, args) = next_syscall(0, &mut start(ENTRY, n));
         assert_eq!((nr, args[0]), (EXIT, n));
