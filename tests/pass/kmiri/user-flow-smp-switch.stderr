@@ -1,0 +1,19 @@
+[kmiri user] flow 0: starts, a program
+KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=1 moved=true global_block_count=547
+[kmiri user] flow 1: starts, a program
+KMiri SMP: cpu=1 action=switch-point switch=0 fn=turn block=0 statement=0 reach=2 moved=true global_block_count=596
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 100 returned 0
+KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=3 moved=true global_block_count=718
+[kmiri user] flow 1: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: 110 returned 0
+KMiri SMP: cpu=1 action=switch-point switch=0 fn=turn block=0 statement=0 reach=4 moved=true global_block_count=840
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 101 returned 0
+KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=5 moved=true global_block_count=962
+[kmiri user] flow 1: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: 111 returned 0
+[kmiri user] flow 1: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 102 returned 0
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)

@@ -190,11 +190,13 @@ impl<'tcx> MiriMachine<'tcx> {
 /// at for `list_points`, counts the steps of held interrupts, and returns the
 /// interrupt that an `[[irq.inject]]` entry delivers at this point, if any.
 /// `after_return` says that the step returned from a handler, so the point is
-/// not reached anew.
+/// not reached anew. `user`: the context is a user program
+/// (`shims/kmiri_user_flow.rs`), where interrupts are on whatever the flag.
 pub(crate) fn irq_point_reached<'tcx>(
     ecx: &mut MiriInterpCx<'tcx>,
     cpu: usize,
     after_return: bool,
+    user: bool,
 ) -> InterpResult<'tcx, Option<TakenIrq>> {
     if !ecx.machine.irq_points.active {
         return interp_ok(None);
@@ -210,7 +212,7 @@ pub(crate) fn irq_point_reached<'tcx>(
     let span = frame.current_span();
 
     let machine = &mut ecx.machine;
-    let eligible = machine.irq_entry.is_some() && machine.irqs.cpus[cpu].enabled;
+    let eligible = machine.irq_entry.is_some() && (user || machine.irqs.cpus[cpu].enabled);
     let list = machine.irq_points.instance(&machine.irq_config, instance).list;
     if list && machine.irq_points.listed.insert((instance, loc.block, loc.statement_index, eligible)) {
         let name = &machine.irq_points.instances[&instance].name;

@@ -1,0 +1,21 @@
+page_table = false
+total_mem_size = 0x8000000
+
+# The second time that the program calls `in_user`.
+[[irq.inject]]
+source = "timer"
+function = "in_user"
+block = 0
+occurrence = 2
+
+# Where the program goes on after a system call; the IPI was sent long before.
+[[irq.inject]]
+source = "ipi"
+mode = "hold"
+function = "after_call"
+block = 1
+
+# When the kernel starts the program.
+[[irq.inject]]
+source = "timer"
+user = true

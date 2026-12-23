@@ -1,0 +1,16 @@
+KMiri IRQ: action=hold-started inject=1 source=ipi global_block_count=509
+[kmiri user] flow 0: starts, a program
+KMiri IRQ: event=0 cpu=0 action=injected inject=2 mode=raise source=timer user occurrence=1 global_block_count=600
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 101 returned 0
+KMiri IRQ: event=1 cpu=0 action=injected inject=0 mode=raise source=timer fn=in_user block=0 statement=0 occurrence=2 global_block_count=1121
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 102 returned 0
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 103 returned 0
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 200 returned 0
+KMiri IRQ: event=2 cpu=0 action=injected inject=1 mode=hold source=ipi fn=after_call block=1 statement=0 occurrence=1 global_block_count=2036
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 201 returned 0
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
