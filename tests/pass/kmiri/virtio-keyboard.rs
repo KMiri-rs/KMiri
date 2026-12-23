@@ -4,16 +4,16 @@
 //! driver queries, the keys of the config arriving once the kernel has
 //! printed their text, an entry lost for want of buffers, and the status queue.
 
+#![no_main]
+
+#[path = "../../../dev/test_utils/boot_info.rs"]
+mod boot_info;
 #[path = "../../../dev/test_utils/virtio_console.rs"]
 mod utils;
 
 use std::hint::spin_loop;
 
 use utils::*;
-
-unsafe extern "Rust" {
-    fn kern_miri_console_write(ptr: *const u8, len: usize);
-}
 
 const INPUT: u32 = 18;
 const EVENTQ: usize = 0;
@@ -34,13 +34,6 @@ unsafe fn entry() -> Vec<u8> {
     (0..size).map(|i| unsafe { reg_read(CONFIG + 8 + i, 1) } as u8).collect()
 }
 
-unsafe fn print(text: &[u8]) {
-    // The text may be split over writes.
-    for part in text.chunks(3) {
-        unsafe { kern_miri_console_write(part.as_ptr(), part.len()) };
-    }
-}
-
 /// The event at physical address `addr`: type, code and value.
 unsafe fn event(addr: usize) -> (u16, u16, u32) {
     let bytes = unsafe { get(addr, 8) };
@@ -51,7 +44,9 @@ unsafe fn event(addr: usize) -> (u16, u16, u32) {
     )
 }
 
-fn main() {
+#[unsafe(no_mangle)]
+fn miri_start(argc: isize, argv: *const *const u8) -> isize {
+    let boot = boot_info::BootInfo::get(argc, argv);
     unsafe {
         init_queues(INPUT, F_VERSION_1, &[EVENTQ, STATUSQ]);
         for queue in [EVENTQ, STATUSQ] {
@@ -110,7 +105,7 @@ fn main() {
         for index in 0..4 {
             offer(EVENTQ, index, BUFFERS + 0x100 + 8 * index, 8, true, EVENTQ);
         }
-        print(b"press a key\n");
+        boot.print(b"press a key\n");
         while used_idx(EVENTQ) < 4 {
             spin_loop();
         }
@@ -123,11 +118,11 @@ fn main() {
         // With one buffer left, the next key's two events are lost: QEMU does
         // not keep them for later.
         offer(EVENTQ, 0, BUFFERS + 0x200, 8, true, EVENTQ);
-        print(b"one buffer\n");
+        boot.print(b"one buffer\n");
         reg_read(0x070, 4);
         assert_eq!(used_idx(EVENTQ), 4);
         offer(EVENTQ, 1, BUFFERS + 0x208, 8, true, EVENTQ);
-        print(b"two buffers\n");
+        boot.print(b"two buffers\n");
         while used_idx(EVENTQ) < 6 {
             spin_loop();
         }
@@ -137,7 +132,7 @@ fn main() {
         // While the driver only polls memory, the key arrives before the next basic block all the same.
         offer(EVENTQ, 2, BUFFERS + 0x210, 8, true, EVENTQ);
         offer(EVENTQ, 3, BUFFERS + 0x218, 8, true, EVENTQ);
-        print(b"printed by the kernel\n");
+        boot.print(b"printed by the kernel\n");
         let mut polls = 0;
         while used_idx(EVENTQ) < 8 {
             polls += 1;
@@ -170,4 +165,5 @@ fn main() {
         assert_eq!(reg_read(0x0fc, 4), generation);
         assert_eq!(entry(), NAME);
     }
+    0
 }

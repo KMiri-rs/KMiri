@@ -239,6 +239,46 @@ fn device_paddr(addr: u64) -> Option<u64> {
     }
 }
 
+/// Performs the volatile intrinsic `instance` if it is a store to the transmit register of the
+/// console (`boot_info.rs`), and returns whether it was.
+fn volatile_on_console<'tcx>(
+    this: &mut MiriInterpCx<'tcx>,
+    instance: ty::Instance<'tcx>,
+    args: &[OpTy<'tcx>],
+) -> InterpResult<'tcx, bool> {
+    let Some((register, addr)) = this.machine.console else { return interp_ok(false) };
+    let [ptr, value] = args else { return interp_ok(false) };
+    if this.tcx.item_name(instance.def_id()).as_str() != "volatile_store" {
+        return interp_ok(false);
+    }
+    let ptr = this.read_pointer(ptr)?;
+    if ptr.addr().bytes() != addr
+        || matches!(ptr.provenance, Some(Provenance::Concrete { alloc_id, .. }) if alloc_id != register)
+    {
+        return interp_ok(false);
+    }
+    if value.layout.size.bytes() != 1 || !value.layout.ty.is_integral() {
+        throw_unsup_format!(
+            "a store of `{}` to the transmit register of the console, which takes one byte",
+            value.layout.ty
+        );
+    }
+    let byte = [this.read_scalar(value)?.to_u8()?];
+    if this.machine.debugger.is_some() {
+        this.machine.push_debugger_output(false, &byte);
+    } else {
+        use std::io::Write;
+        // Also what is not a whole line yet: an error may be next, on standard error.
+        let mut stdout = std::io::stdout();
+        let _ignore = stdout.write_all(&byte).and_then(|()| stdout.flush());
+    }
+    if super::console_shows(&byte) {
+        // Devices waiting for a text look at it before the next basic block.
+        this.machine.next_device_event = 0;
+    }
+    interp_ok(true)
+}
+
 /// Performs the volatile intrinsic `instance` if its pointer lands in the
 /// register window of a device, and returns whether it did.
 pub fn volatile_on_device<'tcx>(
@@ -247,6 +287,9 @@ pub fn volatile_on_device<'tcx>(
     args: &[OpTy<'tcx>],
     dest: &PlaceTy<'tcx>,
 ) -> InterpResult<'tcx, bool> {
+    if volatile_on_console(this, instance, args)? {
+        return interp_ok(true);
+    }
     if this.machine.devices.is_empty() {
         return interp_ok(false);
     }

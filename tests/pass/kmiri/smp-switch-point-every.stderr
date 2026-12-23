@@ -1,5 +1,5 @@
-KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=1 moved=true global_block_count=472
-KMiri SMP: cpu=1 action=switch-point switch=0 fn=turn block=0 statement=0 reach=2 moved=true global_block_count=473
-KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=3 moved=true global_block_count=502
-KMiri SMP: cpu=1 action=switch-point switch=0 fn=turn block=0 statement=0 reach=4 moved=true global_block_count=531
-KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=5 moved=true global_block_count=560
+KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=1 moved=true global_block_count=499
+KMiri SMP: cpu=1 action=switch-point switch=0 fn=turn block=0 statement=0 reach=2 moved=true global_block_count=500
+KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=3 moved=true global_block_count=529
+KMiri SMP: cpu=1 action=switch-point switch=0 fn=turn block=0 statement=0 reach=4 moved=true global_block_count=558
+KMiri SMP: cpu=0 action=switch-point switch=0 fn=turn block=0 statement=0 reach=5 moved=true global_block_count=587

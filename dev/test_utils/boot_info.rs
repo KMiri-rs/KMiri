@@ -34,6 +34,7 @@ pub struct BootInfo {
     pub cmdline_len: usize,
     pub initrd: usize,
     pub initrd_len: usize,
+    pub console: *mut u8,
 }
 
 impl BootInfo {
@@ -53,6 +54,13 @@ impl BootInfo {
 
     pub fn devices(&self) -> &'static [Device] {
         unsafe { std::slice::from_raw_parts(self.devices, self.devices_len) }
+    }
+
+    /// Shows `bytes` on the console.
+    pub fn print(&self, bytes: &[u8]) {
+        for &byte in bytes {
+            unsafe { self.console.write_volatile(byte) };
+        }
     }
 
     /// The command line with its NUL.

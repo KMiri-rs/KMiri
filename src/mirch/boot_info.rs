@@ -16,11 +16,18 @@
 //! | 6, 7 | the devices: a pointer to their entries, and their number |
 //! | 8, 9 | the command line: a pointer to it, null without one, and its length; a NUL byte follows it, which the length does not count |
 //! | 10, 11 | the initial RAM disk: its physical address, 0 without one, and its length |
+//! | 12 | a pointer to the transmit register of the console |
 //!
 //! An entry of the memory map is three words: the physical address, the length and the
 //! kind (1 RAM that the kernel may use, 2 reserved). Omitted ranges are no RAM. An entry
 //! of a device is three words: the physical address and the length of its registers, which
 //! are laid out as virtio over MMIO specifies, and its interrupt line.
+//!
+//! The register of the console is the data register of a UART that is always ready: each byte
+//! that the kernel stores there with a volatile access is shown on the console, which is
+//! standard output. It is no memory: a plain access is an error, as on any device. The pointer
+//! stays valid like the rest, whatever the kernel maps, so that a kernel can print from its
+//! first step to its last.
 //!
 //! KMiri keeps it where it keeps `argv`: in memory of its own, which the memory map does not
 //! give to the kernel. So a machine needs no reserved memory for it, and the kernel can
@@ -34,7 +41,7 @@ use crate::*;
 
 /// The version of the layout above.
 pub const VERSION: u64 = 1;
-const HEADER_WORDS: u64 = 12;
+const HEADER_WORDS: u64 = 13;
 const ENTRY_WORDS: u64 = 3;
 
 /// Makes the boot information and returns the pointer to it.
@@ -96,6 +103,12 @@ pub fn boot_info<'tcx>(ecx: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx, Point
     for value in [text_len, initrd, initrd_len] {
         put(ecx, int(ecx, value))?;
     }
+    let register: Pointer =
+        ecx.allocate_ptr(Size::from_bytes(1), Align::ONE, kind, AllocInit::Zero)?.into();
+    let (register_id, ..) = ecx.ptr_get_alloc_id(register, 0)?;
+    ecx.machine.console = Some((register_id, register.addr().bytes()));
+    ecx.machine.alloc_addresses.borrow_mut().device_allocs.insert(register_id);
+    put(ecx, Scalar::from_maybe_pointer(register, ecx))?;
     for value in map.iter().chain(&devices).flatten() {
         put(ecx, int(ecx, *value))?;
     }

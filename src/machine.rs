@@ -817,6 +817,8 @@ pub struct MiriMachine<'tcx> {
     /// The devices of the KMiri config on the device bus (`mirch/bus.rs`), by
     /// the address of their registers. A slot is empty while its device acts.
     pub(crate) devices: Vec<Option<Box<dyn mirch::Device>>>,
+    /// The transmit register of the console and its address (`mirch/boot_info.rs`).
+    pub(crate) console: Option<(AllocId, u64)>,
     /// The earliest time (`clock`) at which one of `devices` changes by itself
     /// (`Device::next_event`); `u64::MAX` if none will.
     pub(crate) next_device_event: u64,
@@ -1143,6 +1145,7 @@ impl<'tcx> MiriMachine<'tcx> {
             },
             kmiri_toml: config.kmiri_toml.as_ref().map(|val | Box::new( val.clone())),
             devices,
+            console: None,
             // The first basic block brings the devices up to time 0 and finds
             // their first event.
             next_device_event: 0,
