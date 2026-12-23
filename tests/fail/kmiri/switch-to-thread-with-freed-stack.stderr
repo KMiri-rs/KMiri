@@ -1,4 +1,4 @@
-error: Undefined Behavior: switching to a thread whose stack was freed or reused (see `kern_miri_object_died`)
+error: Undefined Behavior: switching to a thread whose stack was freed or reused (see `kern_miri_object_died`): it would go on to use its locals there, which are freed
   --> tests/fail/kmiri/switch-to-thread-with-freed-stack.rs:LL:CC
    |
 LL |         kern_miri_context_switch(VICTIM.load(Ordering::SeqCst));

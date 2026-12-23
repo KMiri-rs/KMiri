@@ -1,16 +1,10 @@
-error: Undefined Behavior: reading memory at ALLOC[0x0..0x1], but memory is uninitialized at [0x0..0x1], and this operation requires initialized memory
+error: machine rule violation (frame): a read of 1 bytes at $HEX, in a page frame where the kernel has not written all of them: memory is uninitialized
   --> tests/fail/kmiri/volatile-untyped-uninit-load.rs:LL:CC
    |
 LL |         volatile_load::<u8>(at(LINEAR + SRC + 1));
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ machine rule violation (frame) occurred here
    |
-   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
-   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
-
-Uninitialized memory occurred at ALLOC[0x0..0x1], in this allocation:
-ALLOC (machine-managed memory, size: 1, align: 1) {
-    __                                              │ ░
-}
+   = help: this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

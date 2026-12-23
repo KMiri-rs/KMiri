@@ -63,13 +63,40 @@ pub enum TerminationInfo {
         retag_explain: bool,
     },
     UnsupportedForeignItem(String),
-    /// A device accessed memory that the kernel did not hand to it, on a
-    /// machine that translates device addresses (`mirch/dma.rs`).
-    DeviceAccessBlocked(String),
-    /// The kernel broke a rule of handing memory to devices (`mirch/dma.rs`).
-    /// Rust does not define these rules, so this is not Undefined Behavior.
-    DmaRuleViolation(String),
+    /// The kernel broke a rule of the machine. Rust does not define these
+    /// rules, so this is not Undefined Behavior.
+    MachineRuleViolation {
+        rule: MachineRule,
+        msg: String,
+    },
 }
+
+/// What a rule of the machine is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineRule {
+    /// Which memory there is, who has it, and what it holds: page frames and the
+    /// blocks made of them.
+    Frame,
+    /// Address translations that a CPU has cached (`mirch/tlb.rs`).
+    Translation,
+    /// Which memory devices may access (`mirch/dma.rs`).
+    Dma,
+}
+
+/// The error of a kernel that broke a `MachineRule`.
+macro_rules! err_machine_rule {
+    ($rule:ident, $($arg:tt)*) => {
+        err_machine_stop!($crate::diagnostics::TerminationInfo::MachineRuleViolation {
+            rule: $crate::diagnostics::MachineRule::$rule,
+            msg: format!($($arg)*),
+        })
+    };
+}
+macro_rules! throw_machine_rule {
+    ($($arg:tt)*) => { do yeet $crate::diagnostics::err_machine_rule!($($arg)*) };
+}
+pub(crate) use err_machine_rule;
+pub(crate) use throw_machine_rule;
 
 pub struct RacingOp {
     pub action: String,
@@ -83,7 +110,7 @@ impl fmt::Display for TerminationInfo {
         match self {
             Exit { exit_code, .. } =>
                 write!(f, "the evaluated program completed with exit code {exit_code}"),
-            Abort(msg) | DeviceAccessBlocked(msg) | DmaRuleViolation(msg) => write!(f, "{msg}"),
+            Abort(msg) | MachineRuleViolation { msg, .. } => write!(f, "{msg}"),
             Interrupted => write!(f, "interpretation was interrupted"),
             UnsupportedInIsolation(msg) => write!(f, "{msg}"),
             Int2PtrWithStrictProvenance =>
@@ -287,8 +314,12 @@ pub fn report_result<'tcx>(
         let title = match info {
             &Exit { exit_code, leak_check } => return Some((exit_code, leak_check)),
             Abort(_) => Some("abnormal termination"),
-            DeviceAccessBlocked(_) => Some("device access blocked by address translation"),
-            DmaRuleViolation(_) => Some("DMA rule violation"),
+            MachineRuleViolation { rule, .. } =>
+                Some(match rule {
+                    MachineRule::Frame => "machine rule violation (frame)",
+                    MachineRule::Translation => "machine rule violation (translation)",
+                    MachineRule::Dma => "machine rule violation (dma)",
+                }),
             Interrupted => None,
             UnsupportedInIsolation(_) | Int2PtrWithStrictProvenance | UnsupportedForeignItem(_) =>
                 Some("unsupported operation"),
@@ -345,6 +376,10 @@ pub fn report_result<'tcx>(
                     help!("this means the program tried to do something Miri does not support; it does not indicate a bug in the program"),
                 ]
             }
+            MachineRuleViolation { .. } =>
+                vec![
+                    help!("this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules"),
+                ],
             StackedBorrowsUb { help, history, .. } => {
                 main_span_labels.extend(help.clone());
                 let mut helps = vec![

@@ -302,7 +302,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         let paddr = this.object_paddr(addr)?;
         if let Some((base, len)) = this.dyn_pool_overlapping(paddr, paddr.saturating_add(size)) {
-            throw_ub_format!(
+            throw_machine_rule!(
+                Frame,
                 "the allocator handed out the block {addr:#x}..{:#x}, which overlaps the live pool at physical address {base:#x}..{:#x}",
                 addr.saturating_add(size),
                 base + len
@@ -394,7 +395,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let mut covered = paddr;
         while covered < end {
             let Some((base, len, _)) = this.dyn_pool_at(covered) else {
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "freeing {addr:#x}..{:#x}, but {:#x} is not in a live pool: it was already freed, or never handed out",
                     addr.saturating_add(size),
                     addr + (covered - paddr)
@@ -425,7 +427,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 this.end_dyn_pool_range(paddr + (at - block), paddr + (next - block))?;
                 at = next;
             } else {
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "freeing {addr:#x}..{end:#x}, but {at:#x} is not in a live pool: it was already freed, or never handed out"
                 );
             }
@@ -806,7 +809,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         match self.eval_context_ref().kernel_vaddr_to_paddr(addr) {
             Some(paddr) => interp_ok(paddr),
             None =>
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "the allocator used the block at {addr:#x}, which is not in memory"
                 ),
         }
@@ -837,7 +841,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         if let Some((base, len)) = ecx.dyn_pool_overlapping(paddr, paddr_end) {
             // In a pool of `kern_miri_pool_born`.
             if paddr < base || paddr_end > base + len {
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "the allocator handed out the block {addr:#x}..{end:#x}, which is not inside the pool at physical address {base:#x}..{:#x}",
                     base + len
                 );
@@ -849,7 +854,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 throw_unsup_format!("KMiri: kernel objects need a `[[pool]]` in the KMiri config");
             }
             if !pool.is_some_and(|pool| paddr_end <= (pool.base_addr + pool.size) as u64) {
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "the allocator handed out the block {addr:#x}..{end:#x}, which is not inside a pool"
                 );
             }
@@ -995,7 +1001,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         if let Some((frame, addr)) = global_state.vmap_frame_in(start, end)
             && global_state.vmap_at(addr).is_some()
         {
-            throw_ub_format!(
+            throw_machine_rule!(
+                Frame,
                 "the frame at physical address {frame:#x} goes back to the page allocator while the live pool at {addr:#x} maps it"
             );
         }
@@ -1189,7 +1196,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let this = self.eval_context_mut();
         if this.machine.threads.is_running_on_cpu(id) {
             throw_ub_format!(
-                "the {what} {:#x}..{:#x} holds the stack of a thread running on a CPU, and is freed or reused",
+                "the {what} {:#x}..{:#x} holds the stack of a thread running on a CPU, and is freed or reused: the thread goes on to use its locals there, which are freed",
                 range.start,
                 range.end
             );

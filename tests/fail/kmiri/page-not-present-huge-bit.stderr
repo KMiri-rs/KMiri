@@ -1,11 +1,10 @@
-error: Undefined Behavior: memory access failed: attempting to access 1 byte, but got $HEX[noalloc] which is a dangling pointer (it has no provenance)
+error: machine rule violation (frame): a volatile read of 1 bytes at $HEX, where there is neither memory that the kernel has nor a device
   --> tests/fail/kmiri/page-not-present-huge-bit.rs:LL:CC
    |
 LL |         page.read_volatile();
-   |         ^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |         ^^^^^^^^^^^^^^^^^^^^ machine rule violation (frame) occurred here
    |
-   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
-   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   = help: this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

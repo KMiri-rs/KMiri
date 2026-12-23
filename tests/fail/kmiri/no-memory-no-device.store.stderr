@@ -1,0 +1,12 @@
+error: machine rule violation (frame): a volatile write of 4 bytes at $HEX, where there is neither memory that the kernel has nor a device
+  --> tests/fail/kmiri/no-memory-no-device.rs:LL:CC
+   |
+LL |             word.write_volatile(1);
+   |             ^^^^^^^^^^^^^^^^^^^^^^ machine rule violation (frame) occurred here
+   |
+   = help: this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

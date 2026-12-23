@@ -364,8 +364,9 @@ pub fn dealloc_pages<'tcx>(
             }
         }
         if physical_mem.page_states[page_idx] == PageState::Unused {
-            throw_ub_format!(
-                "Page state UB: Attempting to release an unused page. The paddr is 0x{:x}",
+            throw_machine_rule!(
+                Frame,
+                "attempting to release an unused page. The paddr is 0x{:x}",
                 page_paddr
             );
         }
@@ -417,6 +418,7 @@ pub fn untyped_paddr<'tcx>(
         // reached it from untyped memory.
         let ptr = Pointer::new(Some(Provenance::Wildcard), Size::from_bytes(vaddr as u64));
         let size = Size::from_bytes(len as u64);
+        check_memory_there(this, ptr, len, if write { "a write" } else { "a read" })?;
         if write {
             this.get_ptr_alloc_mut(ptr, size)?;
         } else {
@@ -790,13 +792,15 @@ pub fn check_page_state<'tcx>(paddr: usize, page_state: PageState) -> InterpResu
     let index = paddr / page_size();
     let physical_mem = physical_mem();
     let Some(&current) = physical_mem.page_states.get(index) else {
-        throw_ub_format!(
-            "Page state UB: current page (paddr=0x{paddr:x}, index={index}) is out of range"
+        throw_machine_rule!(
+            Frame,
+            "current page (paddr=0x{paddr:x}, index={index}) is out of range"
         );
     };
     if current != page_state {
-        throw_ub_format!(
-            "Page state UB: current page (paddr=0x{paddr:x}, index={index}) state is {current:?}, \
+        throw_machine_rule!(
+            Frame,
+            "current page (paddr=0x{paddr:x}, index={index}) state is {current:?}, \
              while the expected should be {page_state:?}"
         );
     }
@@ -865,8 +869,8 @@ pub fn tlb_flush_all(global: bool) {
 }
 
 /// Reports an access through a stale TLB entry, if one happened since the last
-/// call (see `tlb.rs`): Undefined Behavior if the frame it reached was freed
-/// after the CPU cached the entry, else a warning.
+/// call (see `tlb.rs`): a violation of the machine's rules if the frame it
+/// reached was freed after the CPU cached the entry, else a warning.
 pub fn check_stale_tlb_use<'tcx>(machine: &MiriMachine<'tcx>) -> InterpResult<'tcx> {
     let Some(tlb) = &physical_mem().tlb else { return interp_ok(()) };
     let Some(stale) = tlb.borrow_mut().take_stale() else { return interp_ok(()) };
@@ -876,7 +880,8 @@ pub fn check_stale_tlb_use<'tcx>(machine: &MiriMachine<'tcx>) -> InterpResult<'t
             Some(now) => format!("maps the address to {now:#x}"),
             None => "does not map the address".to_string(),
         };
-        throw_ub_format!(
+        throw_machine_rule!(
+            Translation,
             "access through a stale TLB entry: CPU {cpu} translates {vaddr:#x} to {paddr:#x}, in a frame that was freed after the CPU cached the translation; its page table now {now}"
         );
     }
@@ -1071,12 +1076,13 @@ impl PhysicalMemory {
     pub fn page_state_matches(&self, paddr: usize, page_state: PageState) -> InterpResult<'_, ()> {
         let index = paddr / page_size();
         let Some(&current) = self.page_states.get(index) else {
-            throw_ub_format!(
-                "Page state UB: current page (paddr=0x{paddr:x}, index={index}) is out of range"
+            throw_machine_rule!(
+                Frame,
+                "current page (paddr=0x{paddr:x}, index={index}) is out of range"
             );
         };
         if current != page_state {
-            throw_ub_format!("Page state UB: current page state is {current:?}");
+            throw_machine_rule!(Frame, "current page state is {current:?}");
         }
         interp_ok(())
     }
@@ -1140,6 +1146,60 @@ fn on_untyped_page<'tcx>(this: &MiriInterpCx<'tcx>, ptr: Pointer, len: usize) ->
     physical_mem().page_states.get(paddr as usize / page_size()) == Some(&PageState::Untyped)
 }
 
+/// Checks that the `len` bytes at `ptr`, which the `access` reaches by their
+/// address and not through a Rust allocation, are in one (which Miri checks
+/// further). To be used when they are neither on untyped pages nor registers of
+/// a device: then there is nothing at that address. A volatile access outside
+/// of all Rust allocations is as well defined as the machine makes it (see
+/// `read_volatile`), so this is a rule of the machine and not of Rust. Any other
+/// access there is Undefined Behavior.
+fn check_memory_there<'tcx>(
+    this: &MiriInterpCx<'tcx>,
+    ptr: Pointer,
+    len: usize,
+    access: &str,
+) -> InterpResult<'tcx> {
+    if matches!(ptr.provenance, Some(Provenance::Concrete { .. }))
+        || len == 0
+        || physical_mem().page_states.is_empty()
+        || this.machine.alloc_addresses.borrow().provenance_mode == ProvenanceMode::Strict
+    {
+        return interp_ok(());
+    }
+    let addr = ptr.addr();
+    let wildcard = Pointer::new(Some(Provenance::Wildcard), addr);
+    if this.ptr_try_get_alloc_id(wildcard, len as i64).is_err() {
+        throw_machine_rule!(
+            Frame,
+            "{access} of {len} bytes at {:#x}, where there is neither memory that the kernel has nor a device",
+            addr.bytes()
+        );
+    }
+    interp_ok(())
+}
+
+/// Turns the error of using uninitialized bytes of a page frame, outside of all
+/// Rust allocations, into one about the machine: to Rust those bytes are what
+/// the machine says they are, and the machine's rule is that a frame holds
+/// nothing the kernel may use until it is written.
+fn uninit_in_frame<'tcx>(
+    error: InterpErrorKind<'tcx>,
+    addr: u64,
+    len: usize,
+) -> InterpErrorKind<'tcx> {
+    use UndefinedBehaviorInfo::*;
+    match error {
+        InterpErrorKind::UndefinedBehavior(InvalidUninitBytes(_)) => {}
+        InterpErrorKind::UndefinedBehavior(ValidationError { ref msg, .. })
+            if msg.contains("uninitialized memory") => {}
+        _ => return error,
+    }
+    err_machine_rule!(
+        Frame,
+        "a read of {len} bytes at {addr:#x}, in a page frame where the kernel has not written all of them: memory is uninitialized"
+    )
+}
+
 /// Performs the volatile intrinsic `instance` if it is a copy
 /// (`volatile_copy_memory`, the kernel's `memcpy`: `kernel_copy`), or if its
 /// pointer lands on untyped
@@ -1149,7 +1209,8 @@ fn on_untyped_page<'tcx>(this: &MiriInterpCx<'tcx>, ptr: Pointer, len: usize) ->
 /// initialization state moves byte by byte, pointer provenance does not (raw
 /// bytes cannot hold it), and a range that leaves the untyped pages is reported
 /// by `kernel_copy`. Reading uninitialized bytes into a typed value is then
-/// reported when the value is copied out, as for any other load.
+/// reported when the value is copied out (see `uninit_in_frame`). Where there is
+/// nothing at all, the access is reported (see `check_memory_there`).
 pub fn volatile_on_untyped<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
     instance: ty::Instance<'tcx>,
@@ -1163,6 +1224,7 @@ pub fn volatile_on_untyped<'tcx>(
             let [ptr] = args else { return interp_ok(false) };
             let ptr = this.read_pointer(ptr)?;
             if !on_untyped_page(this, ptr, dest.layout.size.bytes_usize()) {
+                check_memory_there(this, ptr, dest.layout.size.bytes_usize(), "a volatile read")?;
                 return interp_ok(false);
             }
             if name == "volatile_load" {
@@ -1170,13 +1232,16 @@ pub fn volatile_on_untyped<'tcx>(
             }
             let tmp = this.allocate(dest.layout, kind)?;
             kernel_copy(this, tmp.ptr(), ptr, dest.layout.size.bytes_usize())?;
-            this.copy_op(&tmp, dest)?;
+            this.copy_op(&tmp, dest).map_err_kind(|error| {
+                uninit_in_frame(error, ptr.addr().bytes(), dest.layout.size.bytes_usize())
+            })?;
             this.deallocate_ptr(tmp.ptr(), None, kind)?;
         }
         name @ ("volatile_store" | "unaligned_volatile_store") => {
             let [ptr, val] = args else { return interp_ok(false) };
             let ptr = this.read_pointer(ptr)?;
             if !on_untyped_page(this, ptr, val.layout.size.bytes_usize()) {
+                check_memory_there(this, ptr, val.layout.size.bytes_usize(), "a volatile write")?;
                 return interp_ok(false);
             }
             if name == "volatile_store" {
@@ -1212,6 +1277,7 @@ pub fn volatile_on_untyped<'tcx>(
             };
             let len = usize::try_from(len).unwrap();
             if !on_untyped_page(this, ptr, len) {
+                check_memory_there(this, ptr, len, "a volatile write")?;
                 return interp_ok(false);
             }
             this.check_ptr_align(ptr, layout.align)?;
@@ -1261,7 +1327,10 @@ pub fn kernel_atomic_u32<'tcx>(
         let kind = MiriMemoryKind::Machine.into();
         let tmp = this.allocate(layout, kind)?;
         kernel_copy(this, tmp.ptr(), ptr, 4)?;
-        let current = this.read_scalar(&tmp)?.to_u32()?;
+        let current = this
+            .read_scalar(&tmp)
+            .map_err_kind(|error| uninit_in_frame(error, ptr.addr().bytes(), 4))?
+            .to_u32()?;
         if let Some((expected, new)) = cmpxchg
             && current == expected
         {
@@ -1275,6 +1344,7 @@ pub fn kernel_atomic_u32<'tcx>(
         this.deallocate_ptr(tmp.ptr(), None, kind)?;
         return interp_ok(current);
     }
+    check_memory_there(this, ptr, 4, "an atomic access")?;
     let ptr = if let Some(Provenance::Concrete { .. }) = ptr.provenance {
         ptr
     } else {

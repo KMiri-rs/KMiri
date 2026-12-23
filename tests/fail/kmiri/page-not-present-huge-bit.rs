@@ -18,6 +18,6 @@ fn main() {
         map(0, A | PRESENT | BIT_7);
         assert_eq!(page.read_volatile(), 0xa0);
         map(0, A | BIT_7);
-        page.read_volatile(); //~ ERROR: Undefined Behavior
+        page.read_volatile(); //~ ERROR: neither memory that the kernel has nor a device
     }
 }
