@@ -18,8 +18,8 @@ static WORDS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 fn main() {
     let words = (&raw const WORDS).expose_provenance();
-    // The program starts with the address of the words in its first register.
-    let mut regs = start_regs(0, words);
+    // The program starts with the address of the words as its first value.
+    let mut pos = start(0, words);
     let loads_before = cpu(0, || WORDS[0].load(Acquire));
     let loads_after = cpu(1, || WORDS[0].load(Acquire));
     let stores = cpu(2, || {
@@ -29,13 +29,13 @@ fn main() {
     let pair_before = cpu(3, || (WORDS[2].load(Relaxed), WORDS[3].load(Relaxed)));
     let pair_after = cpu(4, || (WORDS[2].load(Relaxed), WORDS[3].load(Relaxed)));
     // Another program, in another task.
-    let other = cpu(5, move || user(1, &mut start_regs(0, words)));
+    let other = cpu(5, move || user(1, &mut start(0, words)));
 
     // The kernel loads the word, then the program writes it.
     release(0);
-    assert_eq!(user(0, &mut regs), 1);
+    assert_eq!(user(0, &mut pos), 1);
     // The program writes the word, then the kernel loads it.
-    assert_eq!(user(0, &mut regs), 2);
+    assert_eq!(user(0, &mut pos), 2);
     release(1);
 
     // The kernel's own stores to a word, on a CPU that is done with them.
@@ -43,19 +43,19 @@ fn main() {
     stores.join().unwrap();
     // The program writes the word: who loads it later gets what the program
     // wrote, not one of the stores from before.
-    assert_eq!(user(0, &mut regs), 3);
+    assert_eq!(user(0, &mut pos), 3);
     assert_eq!(thread::spawn(|| WORDS[1].load(Relaxed)).join().unwrap(), 7);
 
     // The program writes two words at once, and the kernel loads each: before...
     release(3);
-    assert_eq!(user(0, &mut regs), 4);
+    assert_eq!(user(0, &mut pos), 4);
     // ... and after.
-    assert_eq!(user(0, &mut regs), 5);
+    assert_eq!(user(0, &mut pos), 5);
     release(4);
 
     // The other program writes and reads the word that this one writes and reads.
     release(5);
-    assert_eq!(user(0, &mut regs), 6);
+    assert_eq!(user(0, &mut pos), 6);
 
     assert_eq!(loads_before.join().unwrap(), 0);
     assert_eq!(loads_after.join().unwrap(), 8);

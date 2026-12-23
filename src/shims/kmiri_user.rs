@@ -1,53 +1,69 @@
 //! KMiri: a user program as a script of system calls.
 //!
 //! Where a kernel natively returns to user mode, its port layer calls
-//! `kern_miri_user_step(ctx, regs, out)`, and KMiri takes the next step of the
-//! user program that runs there, from the `[user]` steps of its config. `regs`
-//! is the user's registers as the kernel keeps them:
+//! `kern_miri_user_step(ctx, pos, why)`, and KMiri takes the next step of the
+//! user program that runs there, from the `[user]` steps of its config. There
+//! are no registers. Two things pass between the kernel and the machine, and
+//! the kernel keeps both for each user context: where the program goes on,
+//! and why it entered the kernel.
 //!
 //! ```
 //! #[repr(C)]
-//! struct UserRegs { pc: usize, sp: usize, tls: usize, nr: usize, args: [usize; 6], ret: [usize; 4] }
+//! struct UserPosition { pc: usize, sp: usize, tls: usize, values: [usize; 4] }
+//! #[repr(C)]
+//! struct UserEntry { kind: usize, words: [usize; 7] }
 //! ```
 //!
-//! KMiri reads those that the step takes and writes those that the program
-//! changes; it never looks at `tls`. The call returns what the user program
-//! does next, with `regs.pc` the position of that step (see below):
+//! The kernel sets `pos`: `pc` is the position of the program (see below), and
+//! `values` is what the kernel gives it, the results of a system call or the
+//! arguments of a function of the program that the kernel calls. KMiri reads
+//! of it what the step takes and writes what the program changes, `pc` and
+//! `sp`; it never looks at `tls`. KMiri sets all of `why` when the program
+//! enters the kernel. The words that a kind does not use are 0, so that
+//! nothing is left there from an earlier entry:
 //!
-//! - 0, a system call: `regs.nr` is its number and `regs.args` are its
-//!   arguments. When the port layer calls again, `regs.ret` is what the kernel
-//!   returned.
-//! - 1, a page fault on a user access: `out[0]` is the address, `out[1]` is 1
-//!   for a write, and `out[2]` is 1 if the page was present (a protection
-//!   fault). After the kernel handled it, the next call retries the access.
-//! - 2, the program ran for a while without entering the kernel. The CPU is
-//!   in user mode all that time, with interrupts on: the port layer lets the
-//!   interrupts that became pending in (they enter the kernel from user mode)
-//!   and calls again.
-//! - 3, on a machine without a page table: the program accesses `out[1]`
-//!   bytes at `out[0]`, a write if `out[2]` is 1. Whether user mode may is up
-//!   to the machine's memory protection, which the port layer models (a
-//!   RISC-V PMP): it calls again with `out[0]` 1 if the access is allowed,
-//!   and KMiri makes it, or 0 if not, and KMiri asks again. If the kernel ends
-//!   the program for that access, it just does not call again.
+//! - 0, a system call: its number, and its 6 arguments. When the port layer
+//!   calls again, `pos.values` is what the kernel returned.
+//! - 1, a page fault on a user access: the address, 1 for a write, and 1 if
+//!   the page was present (a protection fault). After the kernel handled it,
+//!   the next call retries the access.
+//! - 2, an interrupt: the program ran for a while. The CPU is in user mode all
+//!   that time, with interrupts on: the port layer lets the interrupts that
+//!   became pending in (they enter the kernel from user mode) and calls again.
+//! - 3, a question whether the program may make an access: the address, the
+//!   number of bytes, and 1 for a write. Who may access what is the page
+//!   table's to say. On a machine without one the kernel says it (it sets up
+//!   the memory protection, such as a RISC-V PMP), so KMiri asks for each
+//!   access, and with a page table never. The kernel answers in the next word
+//!   (`words[3]`): it calls again with 1 there if the access is allowed, and
+//!   KMiri makes it, or with 0, as KMiri left it, and KMiri asks again. If the
+//!   kernel ends the program for that access, it just does not call again.
+//!
+//! Another reason to enter the kernel would be another kind, with its own use
+//! of the words. A user program takes no other exceptions so far (a division
+//! by zero, a breakpoint, an instruction that is none).
+//!
+//! The kernel may change `why` too, and KMiri reads it back in two cases: the
+//! answer above, and a system call that is made again under another number
+//! (see "restart" below).
 //!
 //! # Which program takes the step
 //!
-//! A program that runs is a set of user registers and an address space, which
+//! A program that runs is a position and an address space, which
 //! the kernel keeps for it; where the program is, is its program counter. So
-//! the steps do as a program does: `regs.pc` is the program counter of the user
+//! the steps do as a program does: `pos.pc` is the program counter of the user
 //! context that the kernel resumes, as the kernel has it, and KMiri sets it
 //! to the position of the step that it returns. Each step of each program
 //! that runs has a position of its own, an address that stands for the
 //! instruction of that step (a system call instruction, or the one that
 //! accesses memory) and has room for 16 bytes. At one of the first 8 the step
 //! is still to be done, at one of the others it is over. So after a system
-//! call `regs.pc` is 8 past its position, as the hardware saves the address
+//! call `pos.pc` is 8 past its position, as the hardware saves the address
 //! after the instruction, and after another event it is the position itself.
 //!
 //! What the kernel does with user contexts then works on the steps without
 //! KMiri hearing of it. It switches between tasks: each resumes with its own
-//! position. It forks: the kernel copies the registers of the parent, so the
+//! position. It forks: the kernel copies the position of the parent, so the
 //! child arrives at the position of the parent's fork, with the result 0. For
 //! that the step of the fork names the steps of the child (`child = "name"`,
 //! a `[[child]]` table): KMiri starts them there, with the values (`$name`)
@@ -58,7 +74,7 @@
 //! KMiri's. `ctx` is the port layer's name for the user context (any number
 //! that tells the kernel's tasks or processes apart). A context that already
 //! takes steps goes on with them: the kernel calls back into the program, as
-//! Tock does for an upcall, whose arguments (in `regs.ret`) are the results of
+//! Tock does for an upcall, whose arguments (in `pos.values`) are the results of
 //! the `yield` step. A context that is new starts a program: the first one starts the
 //! first program of the config, the next one the second (several programs
 //! are a list of files in `[user] program`; Tock loads several processes).
@@ -72,7 +88,7 @@
 //! of the one before, as it has none of its memory).
 //!
 //! A thread is a child too: the kernel creates it as it forks (`clone` with
-//! `CLONE_VM`), with the copied registers and the result 0, in the address
+//! `CLONE_VM`), with the copied position and the result 0, in the address
 //! space of the parent. Its steps know the values of the parent at the
 //! `clone`; later ones of either side the other sees only through the kernel
 //! (a pipe, the thread id that the kernel clears at the thread's exit, a
@@ -85,12 +101,12 @@
 //! where the kernel resumes a context at it, the handler starts, with the
 //! values of the program that the context ran so far, and the arguments of
 //! the kernel's call as `$arg`, `$arg.1`, `$arg.2` (the signal number, the
-//! addresses of its `siginfo` and `ucontext`), which are in `regs.args`. The
+//! addresses of its `siginfo` and `ucontext`), which are in `pos.values`. The
 //! handler returns as a function does (a `ret` step, which names where it
 //! returns to): to the code whose address the program gave the kernel for that
 //! (x86-64: `sa_restorer`), another `[[handler]]` table, whose step is the
 //! return to the kernel (`rt_sigreturn`). The return pops the return address,
-//! which the kernel pushed, so `regs.sp` goes up by a word; the port layer
+//! which the kernel pushed, so `pos.sp` goes up by a word; the port layer
 //! hears of the `rt_sigreturn` next. The kernel finds its signal frame on the
 //! user stack as the return left it, and resumes the program where the signal
 //! came, at the program counter that it saved: the program goes on with its
@@ -99,16 +115,18 @@
 //!
 //! A system call that a signal interrupted, the kernel may restart: it moves
 //! the program counter back onto the system call instruction, and the program
-//! makes the call again, with the number and the arguments of its step: what
-//! `regs.nr` and `regs.args` hold plays no part. The exception is
-//! `restart_syscall` of x86-64 (219) in `regs.nr`, by which the kernel asks for
-//! that call instead: the program makes it, and its result is that of the step.
+//! makes the call again, with the number and the arguments of its step. The
+//! kernel can ask for another call instead, by another number in `why`, as
+//! Linux does with `restart_syscall`: the program makes that one, without
+//! arguments, and its result is that of the step. As `why` says so, a kernel
+//! that runs a signal handler first has to keep `why` with `pos` in the signal
+//! frame: the handler enters the kernel for reasons of its own.
 //!
-//! `regs.ret` holds the registers in which the kernel returns to user mode: the
+//! `pos.values` is what the kernel hands to the program: the
 //! result of a system call, and up to three more for a kernel whose system
 //! calls return several values (Tock's `a1`..`a3`), else 0. The step that made
 //! the system call names them `$name`, `$name.1`, `$name.2`, `$name.3`. The
-//! registers the program starts with, in `regs.ret` at the first call, are
+//! values the program starts with, in `pos.values` at the first call, are
 //! `$start`, `$start.1`, `$start.2`, `$start.3` (Tock's process memory layout).
 //!
 //! The process, its threads, its file table and its address space are the
@@ -198,15 +216,25 @@ const USER_PC_BASE: u64 = 0x6b6d_0000;
 const USER_PC_STEP: u64 = 16;
 /// From here on in the room of a step, the step is over.
 const USER_PC_DONE: u64 = 8;
-/// `restart_syscall` of x86-64.
-const NR_RESTART_SYSCALL: u64 = 219;
 
-/// The registers in `UserRegs` that KMiri uses, by their word.
-const REG_PC: u64 = 0;
-const REG_SP: u64 = 1;
-const REG_NR: u64 = 3;
-const REG_ARGS: u64 = 4;
-const REG_RET: u64 = 10;
+/// What KMiri uses of `UserPosition`, by its word.
+const POS_PC: u64 = 0;
+const POS_SP: u64 = 1;
+const POS_VALUES: u64 = 3;
+/// `UserEntry`, by its word: the kind, and the words that it uses.
+const WHY_KIND: u64 = 0;
+const WHY_WORDS: u64 = 1;
+/// Of a system call, its number.
+const WHY_NR: u64 = WHY_WORDS;
+/// Of an access, the kernel's answer.
+const WHY_ALLOWED: u64 = WHY_WORDS + 3;
+
+/// The kinds of `UserEntry` (see the module documentation).
+const KIND_SYSCALL: u64 = 0;
+const KIND_PAGE_FAULT: u64 = 1;
+const KIND_INTERRUPT: u64 = 2;
+const KIND_ACCESS: u64 = 3;
+
 /// The address of `[[handler]]` n of program p is
 /// `USER_HANDLER_BASE + (p * USER_HANDLERS + n) * USER_PC_STEP`, below the
 /// first program position.
@@ -532,9 +560,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(words)
     }
 
-    /// `kern_miri_user_step(ctx, regs, out)`: see the module documentation.
-    /// Returns the kind of what the program does next.
-    fn kmiri_user_step(&mut self, ctx: u64, regs: Pointer, out: Pointer) -> InterpResult<'tcx, u64> {
+    /// `kern_miri_user_step(ctx, pos, why)`: see the module documentation.
+    fn kmiri_user_step(&mut self, ctx: u64, pos: Pointer, why: Pointer) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         // The kernel returns to user mode: its references to user memory end.
         this.end_user_views()?;
@@ -553,24 +580,24 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             this.machine.user_runs[cpu] = None;
         }
-        let result = this.kmiri_user_resume(&mut all, ctx, regs, out);
+        let result = this.kmiri_user_resume(&mut all, ctx, pos, why);
         *this.machine.user_script.borrow_mut() = all;
         result
     }
 
     /// Finds the cursor of the user context that the kernel resumes, or makes
     /// it (a program that starts, or the child of a fork), and takes its steps
-    /// up to one that needs the kernel. Each register is read only where the
+    /// up to one that needs the kernel. Each word is read only where the
     /// module documentation says so, as the kernel need not have set the others.
     fn kmiri_user_resume(
         &mut self,
         all: &mut UserScript,
         ctx: u64,
-        regs: Pointer,
-        out: Pointer,
-    ) -> InterpResult<'tcx, u64> {
+        pos: Pointer,
+        why: Pointer,
+    ) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
-        let pc = this.read_word(regs, REG_PC)?;
+        let pc = this.read_word(pos, POS_PC)?;
         let Some(programs) = this
             .machine
             .kmiri_toml
@@ -608,15 +635,15 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             interp_ok(())
         };
-        // The step whose system call is made again as `restart_syscall`.
+        // The step whose system call is made again under another number, and that.
         let mut restart = None;
         let mut k = match all.at(pc) {
-            // The kernel copied the registers of a context that was in a
+            // The kernel copied the position of a context that was in a
             // fork, and resumes the copy with the result 0: the child.
             Some((parent, i, true))
                 if all.cursors[parent].ctx != ctx
                     && all.cursors[parent].forks.contains_key(&i)
-                    && this.read_word(regs, REG_RET)? == 0 =>
+                    && this.read_word(pos, POS_VALUES)? == 0 =>
             {
                 let values = all.cursors[parent].forks.remove(&i).unwrap();
                 let program = all.cursors[parent].program;
@@ -625,7 +652,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let k = all.new_cursor(program, list, programs[program].steps(list).len(), ctx, values);
                 // In the child, the result of the fork is 0.
                 if let Some(name) = &step.name {
-                    let ret: [u64; 4] = this.read_words(regs, REG_RET)?;
+                    let ret: [u64; 4] = this.read_words(pos, POS_VALUES)?;
                     name_regs(&mut all.cursors[k].values, name, &ret);
                 }
                 eprintln!(
@@ -635,7 +662,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 );
                 k
             }
-            // After step `i`, a system call: its result is in the registers.
+            // After step `i`, a system call: its result is in `pos`.
             Some((k, i, true)) => {
                 if programs[all.cursors[k].program].steps(all.cursors[k].list)[i].nr.is_none() {
                     throw_unsup_format!(
@@ -661,20 +688,21 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     Some(Pending::Syscall(p)) if p == i => {
                         eprintln!("[kmiri user] {who}step {i}: the kernel restarts the system call");
                         let steps = programs[cursor.program].steps(cursor.list);
-                        if this.read_word(regs, REG_NR)? == NR_RESTART_SYSCALL
-                            && steps[i].nr != Some(NR_RESTART_SYSCALL)
-                        {
-                            restart = Some(i);
+                        if this.read_word(why, WHY_KIND)? == KIND_SYSCALL {
+                            let nr = this.read_word(why, WHY_NR)?;
+                            if steps[i].nr != Some(nr) {
+                                restart = Some((i, nr));
+                            }
                         }
                     }
-                    // The port layer says whether the program may make the access.
+                    // The kernel says whether the program may make the access.
                     Some(Pending::Access(p)) if p == i =>
-                        match this.read_word(out, 0)? {
+                        match this.read_word(why, WHY_ALLOWED)? {
                             0 => {}
                             1 => cursor.allowed = Some(i),
                             other =>
                                 throw_machine_stop!(TerminationInfo::Abort(format!(
-                                    "`kern_miri_user_step`: `out[0]` is {other:#x}, but the answer to an access of the user program (3) is 1, it is allowed, or 0, it is not"
+                                    "`kern_miri_user_step`: `words[3]` is {other:#x}, but the answer to an access of the user program (3) is 1, it is allowed, or 0, it is not"
                                 ))),
                         },
                     _ => {}
@@ -694,7 +722,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     );
                 };
                 let mut values = all.cursors[from].values.clone();
-                let args: [u64; 3] = this.read_words(regs, REG_ARGS)?;
+                let args: [u64; 3] = this.read_words(pos, POS_VALUES)?;
                 name_regs(&mut values, "arg", &args);
                 let list = programs[program].handler_list(n);
                 let k =
@@ -729,8 +757,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                             }
                         };
                         let mut values = BTreeMap::new();
-                        let ret: [u64; 4] = this.read_words(regs, REG_RET)?;
-                        name_regs(&mut values, "start", &ret);
+                        let start: [u64; 4] = this.read_words(pos, POS_VALUES)?;
+                        name_regs(&mut values, "start", &start);
                         handlers(&mut values, program)?;
                         let k = all.new_cursor(program, 0, programs[program].step.len(), ctx, values);
                         if !who(all, k).is_empty() {
@@ -742,7 +770,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
         };
         if let Some(Pending::Syscall(i)) = all.cursors[k].pending.take() {
-            let ret: [u64; 4] = this.read_words(regs, REG_RET)?;
+            let ret: [u64; 4] = this.read_words(pos, POS_VALUES)?;
             let who = who(all, k);
             let cursor = &mut all.cursors[k];
             syscall_returned(programs[cursor.program].steps(cursor.list), &who, cursor, i, ret)?;
@@ -754,36 +782,33 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let program = cursor.program;
             let steps = programs[program].steps(cursor.list);
             let (event, i) = match restart.take() {
-                Some(i) => {
-                    eprintln!("[kmiri user] {who_k}step {i}: syscall {NR_RESTART_SYSCALL}()");
+                Some((i, nr)) => {
+                    eprintln!("[kmiri user] {who_k}step {i}: syscall {nr}()");
                     cursor.pending = Some(Pending::Syscall(i));
-                    (UserEvent::Syscall([NR_RESTART_SYSCALL, 0, 0, 0, 0, 0, 0]), i)
+                    (UserEvent::Syscall([nr, 0, 0, 0, 0, 0, 0]), i)
                 }
                 None => this.kmiri_cursor_step(steps, &who_k, cursor)?,
             };
             let at = USER_PC_BASE + (cursor.base + i as u64) * USER_PC_STEP;
-            let (kind, at, outs) = match event {
+            let (kind, at, words) = match event {
                 UserEvent::Syscall(call) => {
                     if steps[i].child.is_some() {
                         cursor.forks.insert(i, cursor.values.clone());
                     }
-                    // `nr`, and `args` after it.
-                    for (n, value) in call.into_iter().enumerate() {
-                        this.write_word(regs, REG_NR + n as u64, value)?;
-                    }
-                    (0, at + USER_PC_DONE, None)
+                    (KIND_SYSCALL, at + USER_PC_DONE, call)
                 }
                 UserEvent::PageFault { addr, write, present } =>
-                    (1, at, Some([addr, write.into(), present.into()])),
+                    (KIND_PAGE_FAULT, at, [addr, write.into(), present.into(), 0, 0, 0, 0]),
                 UserEvent::Ran => {
                     let (_, left) = cursor.run.unwrap();
                     this.machine.start_user_run(k, left);
-                    (2, at, None)
+                    (KIND_INTERRUPT, at, [0; 7])
                 }
-                UserEvent::Access { addr, len, write } => (3, at, Some([addr, len, write.into()])),
+                UserEvent::Access { addr, len, write } =>
+                    (KIND_ACCESS, at, [addr, len, write.into(), 0, 0, 0, 0]),
                 UserEvent::Return(to) => {
-                    let sp = this.read_word(regs, REG_SP)?;
-                    this.write_word(regs, REG_SP, sp.wrapping_add(this.pointer_size().bytes()))?;
+                    let sp = this.read_word(pos, POS_SP)?;
+                    this.write_word(pos, POS_SP, sp.wrapping_add(this.pointer_size().bytes()))?;
                     let Some((program, n)) = handler_at(to).filter(|&(program, n)| {
                         n < programs.get(program).map_or(0, |p| p.handler.len())
                     }) else {
@@ -800,11 +825,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     continue;
                 }
             };
-            for (n, value) in outs.into_iter().flatten().enumerate() {
-                this.write_word(out, n as u64, value)?;
+            this.write_word(why, WHY_KIND, kind)?;
+            for (n, value) in words.into_iter().enumerate() {
+                this.write_word(why, WHY_WORDS + n as u64, value)?;
             }
-            this.write_word(regs, REG_PC, at)?;
-            return interp_ok(kind);
+            this.write_word(pos, POS_PC, at)?;
+            return interp_ok(());
         }
     }
 

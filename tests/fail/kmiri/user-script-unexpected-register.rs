@@ -11,9 +11,9 @@ mod user_step;
 use user_step::*;
 
 fn main() {
-    let mut regs = UserRegs::default();
-    next_syscall(0, &mut regs);
-    assert_eq!((regs.nr, regs.args[0]), (4, 1));
-    regs.ret = [128, 6, 0, 0];
-    unsafe { kern_miri_user_step(0, &mut regs, [0; 3].as_mut_ptr()) }; //~ ERROR: returned 6 in register 1, expected 7
+    let (mut pos, mut why) = (UserPosition::default(), UserEntry::default());
+    let (nr, args) = next_syscall(0, &mut pos);
+    assert_eq!((nr, args[0]), (4, 1));
+    pos.values = [128, 6, 0, 0];
+    unsafe { kern_miri_user_step(0, &mut pos, &mut why) }; //~ ERROR: returned 6 in register 1, expected 7
 }

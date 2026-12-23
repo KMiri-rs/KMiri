@@ -1,0 +1,30 @@
+# A program with a signal handler (see the user-step-signal-restart test).
+[[step]]
+# rt_sigaction(SIGUSR1, the handler, the code it returns to)
+nr = 13
+args = ["10", "@on_usr1", "@restorer"]
+
+[[step]]
+# poll(1, 2)
+nr = 7
+args = ["1", "2"]
+name = "r"
+expect = "5"
+
+[[step]]
+nr = 60
+args = ["$r"]
+
+[[handler]]
+name = "on_usr1"
+[[handler.step]]
+nr = 100
+args = ["$arg", "$arg.1", "$arg.2"]
+[[handler.step]]
+ret = "@restorer"
+
+[[handler]]
+name = "restorer"
+[[handler.step]]
+# rt_sigreturn
+nr = 15

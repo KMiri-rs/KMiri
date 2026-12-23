@@ -9,16 +9,16 @@ pub use user_step::*;
 /// Runs the program of the user context `ctx` up to its next system call and
 /// returns the number of that, which the kernel takes with the result 0.
 #[allow(dead_code)]
-pub fn user(ctx: usize, regs: &mut UserRegs) -> usize {
-    let mut out = [0; 3];
+pub fn user(ctx: usize, pos: &mut UserPosition) -> usize {
+    let mut why = UserEntry::default();
     loop {
-        match user_step(ctx, regs, &mut out) {
+        match user_step(ctx, pos, &mut why) {
             SYSCALL => {
-                regs.ret = [0; 4];
-                return regs.nr;
+                pos.values = [0; 4];
+                return why.words[0];
             }
             // The protection unit allows the access.
-            ACCESS => out[0] = 1,
+            ACCESS => why.words[3] = 1,
             event => panic!("event {event}"),
         }
     }

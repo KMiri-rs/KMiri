@@ -2,8 +2,8 @@
 error: unsupported operation: user script returns to $HEX, the address of no `[[handler]]` table
   --> tests/fail/kmiri/user-step-return-nowhere.rs:LL:CC
    |
-LL |     unsafe { kern_miri_user_step(1, &mut regs, [0; 3].as_mut_ptr()) };
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |     unsafe { kern_miri_user_step(1, &mut pos, &mut why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

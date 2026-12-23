@@ -522,8 +522,8 @@ rc=0; (cd $(PROJ)/asterinas/kernel && CARGO_TARGET_DIR=$$t/target OSDK_LOCAL_DEV
 cat "$$log"; \
 if grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr1\[[0-9]*\] returns to it" "$$log" && \
 	grep -q "^\[kmiri user\] restorer\[[0-9]*\] starts: on_usr2\[[0-9]*\] returns to it" "$$log" && \
-	grep -qF "[kmiri user] step 18: the kernel restarts the system call" "$$log" && \
-	grep -q "^\[kmiri user\] waiter\[[0-9]*\] step 1: syscall 231(0x5)" "$$log" && grep -qF "[kmiri user] step 29: syscall 231(0x0)" "$$log" && \
+	grep -qF "[kmiri user] step 21: the kernel restarts the system call" "$$log" && \
+	grep -q "^\[kmiri user\] waiter\[[0-9]*\] step 1: syscall 231(0x5)" "$$log" && grep -qF "[kmiri user] step 32: syscall 231(0x0)" "$$log" && \
 	grep -qF "The init process terminates with code 0" "$$log" && [ "$$rc" = 2 ] && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed the kernel calling both signal handlers, their return through rt_sigreturn, and the restarted read."; \
 else \

@@ -1,9 +1,9 @@
 [kmiri user] step 0: asks to write 2 bytes at $HEX
-error: abnormal termination: `kern_miri_user_step`: `out[0]` is $HEX, but the answer to an access of the user program (3) is 1, it is allowed, or 0, it is not
+error: abnormal termination: `kern_miri_user_step`: `words[3]` is 0x2, but the answer to an access of the user program (3) is 1, it is allowed, or 0, it is not
   --> tests/fail/kmiri/user-step-access-answer.rs:LL:CC
    |
-LL |     unsafe { kern_miri_user_step(1, &mut regs, out.as_mut_ptr()) };
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
+LL |     unsafe { kern_miri_user_step(1, &mut pos, &mut why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ abnormal termination occurred here
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

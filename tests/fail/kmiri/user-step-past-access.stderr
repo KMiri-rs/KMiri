@@ -2,8 +2,8 @@
 error: unsupported operation: the kernel resumes the user program at $HEX, after step 0, which is no system call and has not been taken yet
   --> tests/fail/kmiri/user-step-past-access.rs:LL:CC
    |
-LL |     unsafe { kern_miri_user_step(1, &mut regs, out.as_mut_ptr()) };
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
+LL |     unsafe { kern_miri_user_step(1, &mut pos, &mut why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported operation occurred here
    |
    = help: this is likely not a bug in the program; it indicates that the program performed an operation that Miri does not support
 

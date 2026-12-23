@@ -31,38 +31,36 @@ const CALLBACK: usize = 0x40_2000;
 
 fn main() {
     // The contexts that are ready to run, by pid. The second program starts
-    // with 7 in its first register.
-    let mut ready = VecDeque::from([(1, start_regs(ENTRY, 0))]);
+    // with 7 as its first value.
+    let mut ready = VecDeque::from([(1, start(ENTRY, 0))]);
     let second = 50;
-    ready.push_back((second, start_regs(ENTRY, 7)));
+    ready.push_back((second, start(ENTRY, 7)));
     let mut next_pid = 2;
     let mut calls = Vec::new();
-    while let Some((pid, mut regs)) = ready.pop_front() {
-        next_syscall(pid, &mut regs);
-        let nr = regs.nr;
-        let [a0, a1, a2, ..] = regs.args;
+    while let Some((pid, mut pos)) = ready.pop_front() {
+        let (nr, [a0, a1, a2, ..]) = next_syscall(pid, &mut pos);
         calls.push((pid, nr, a0, a1, a2));
         match nr {
             // exit
             60 => continue,
-            // fork: the child is a copy of the parent's registers, with the
+            // fork: the child is a copy of the parent's position, with the
             // result 0. It runs first, before the fork returns in the parent.
             57 => {
                 let child = next_pid;
                 next_pid += 1;
-                ready.push_front((child, UserRegs { ret: [0; 4], ..regs }));
-                regs.ret[0] = child;
+                ready.push_front((child, UserPosition { values: [0; 4], ..pos }));
+                pos.values[0] = child;
             }
-            100 => regs.ret[0] = 40 + calls.len(),
+            100 => pos.values[0] = 40 + calls.len(),
             // The kernel calls back into the program: it resumes at an
             // address of the kernel's choosing.
             200 => {
-                regs.ret[0] = 9;
-                regs.pc = CALLBACK;
+                pos.values[0] = 9;
+                pos.pc = CALLBACK;
             }
-            _ => regs.ret[0] = 0,
+            _ => pos.values[0] = 0,
         }
-        ready.push_back((pid, regs));
+        ready.push_back((pid, pos));
     }
     // The parent is 1; its children are 2 and 4, and theirs 3 and 5.
     let of = |pid| {

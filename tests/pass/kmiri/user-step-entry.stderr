@@ -1,0 +1,6 @@
+[kmiri user] step 0: syscall ID(0x1, 0x2, 0x3, 0x4, 0x5, 0x6)
+[kmiri user] step 0: returned 0
+[kmiri user] step 1: ran for 1000 ns
+[kmiri user] step 2: syscall ID(0x1, 0x2, 0x3, 0x4, 0x5, 0x6)
+[kmiri user] step 2: returned 0
+[kmiri user] step 3: page fault at $HEX (write, not present)
