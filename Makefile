@@ -713,6 +713,14 @@ tock: install
 		MIRI_SYSROOT="$(SYSROOT)" \
 		cargo miri run --target riscv64imac-unknown-none-elf
 
+# Run the x-kernel KMiri boot and allocator checks. Set X_KERNEL_MODE=uaf to
+# run the expected use-after-free diagnostic case instead.
+X_KERNEL_RUNNER := $(PROJ)/x-kernel/boot/kmiri/run.sh
+X_KERNEL_MODE ?= test
+.PHONY: x-kernel
+x-kernel:
+	$(X_KERNEL_RUNNER) $(X_KERNEL_MODE)
+
 MIRI_TEST_NAME := debugger_test
 MIRI_TEST_FILE := tests/pass/$(MIRI_TEST_NAME).rs
 __KMIRI_DIR_TARGET := $(PROJ)/kmiri/target
