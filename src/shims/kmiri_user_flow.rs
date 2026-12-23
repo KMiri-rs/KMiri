@@ -136,6 +136,8 @@ struct Flow {
     /// The stop it is at.
     label: u64,
     stop: Stop,
+    /// See `user_flow_arrives`.
+    arrives: bool,
     /// The function of the child of the next system call.
     child: Option<Child>,
 }
@@ -433,6 +435,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     ) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let label = this.machine.user_flows.flows[k].label;
+        this.machine.user_flows.flows[k].arrives =
+            !matches!(this.machine.user_flows.flows[k].stop, Stop::Interrupted);
         match std::mem::replace(&mut this.machine.user_flows.flows[k].stop, Stop::Running) {
             Stop::Call { ret, nr, .. } if done => {
                 let results: [u64; 4] = this.uf_read(pos, POS_VALUES)?;
@@ -545,6 +549,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             stack: start as u64..start as u64 + STACK_SIZE,
             label: 0,
             stop: Stop::Running,
+            arrives: true,
             child: None,
         });
         this.machine.user_flows.contexts.entry(ctx).or_default().push(k);
@@ -663,6 +668,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         this.uf_write(pos, POS_PC, &[label_pc(label) + after])
     }
 
+    /// Whether the running flow was entered at a point that it has not been at
+    /// yet: after a system call or an access, or at its start.
+    fn user_flow_arrives(&mut self) -> bool {
+        let this = self.eval_context_mut();
+        let k = this.machine.user_flows.entered[&this.machine.threads.active_cpu].flow;
+        std::mem::take(&mut this.machine.user_flows.flows[k].arrives)
+    }
+
     /// The flow that the running one, a handler, was called on top of.
     fn user_flow_below(&self) -> Option<usize> {
         let this = self.eval_context_ref();
@@ -698,6 +711,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let stop = std::mem::replace(&mut this.machine.user_flows.flows[below].stop, Stop::Running);
         let Stop::Call { ret, .. } = stop else { unreachable!("see `user_flow_returns`") };
         this.uf_write(ret, 0, &[0; 4])?;
+        this.machine.user_flows.flows[below].arrives = true;
         eprintln!("[kmiri user] flow {k}: returns to flow {below}");
         for flows in this.machine.user_flows.contexts.values_mut() {
             flows.retain(|&flow| flow != k);
@@ -709,14 +723,25 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         this.user_flow_enter_from(kernel, below, pos, why)
     }
 
-    /// If an interrupt is pending for CPU `cpu`, the running flow stops for it.
-    fn user_flow_interrupt(&mut self, cpu: usize) -> InterpResult<'tcx> {
+    /// The running flow is at a point of its program, which `[[irq.inject]]`
+    /// and `[[smp.switch]]` may name. The flow stops for the interrupt that is
+    /// injected there, or, if `pending`, for one that is pending.
+    fn user_flow_point(&mut self, cpu: usize, pending: bool) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
-        let Some(source) = this.machine.deliverable_irq(cpu) else { return interp_ok(()) };
-        let irq = this.machine.take_irq(cpu, source);
-        let kernel = this.machine.user_flows.entered[&cpu].kernel;
-        let source = this.user_irq_taken(irq, kernel)?;
-        this.user_flow_stop(Stop::Interrupted, Event::Interrupt(source))
+        let mut irq = mirch::irq_point_reached(this, cpu, false, /* user */ true)?;
+        mirch::smp_switch_point_reached(this, cpu, false);
+        if irq.is_none()
+            && pending
+            && let Some(source) = this.machine.deliverable_irq(cpu)
+        {
+            irq = Some(this.machine.take_irq(cpu, source));
+        }
+        if let Some(irq) = irq {
+            let kernel = this.machine.user_flows.entered[&cpu].kernel;
+            let source = this.user_irq_taken(irq, kernel)?;
+            this.user_flow_stop(Stop::Interrupted, Event::Interrupt(source))?;
+        }
+        interp_ok(())
     }
 
     /// The running flow, for an instruction of user programs.
