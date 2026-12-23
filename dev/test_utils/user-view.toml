@@ -1,15 +1,15 @@
 total_mem_size = 0x08000000
 
-# The user program of the user-view tests: it computes for a while each time
+# The user program of the user-view tests: it makes a system call each time
 # the kernel returns to it, and exits.
 [[user.step]]
-run = "1000"
+nr = 39
 
 [[user.step]]
-run = "1000"
+nr = 39
 
 [[user.step]]
-run = "1000"
+nr = 39
 
 [[user.step]]
 nr = 60

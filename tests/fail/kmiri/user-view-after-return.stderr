@@ -1,3 +1,4 @@
+[kmiri user] step 0: syscall ID()
 error: Undefined Behavior: reference not dereferenceable: ALLOC has been freed, so this pointer is dangling
   --> tests/fail/kmiri/user-view-after-return.rs:LL:CC
    |

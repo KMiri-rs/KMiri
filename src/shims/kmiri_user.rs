@@ -27,9 +27,10 @@
 //! - 1, a page fault on a user access: the address, 1 for a write, and 1 if
 //!   the page was present (a protection fault). After the kernel handled it,
 //!   the next call retries the access.
-//! - 2, an interrupt: the program ran for a while. The CPU is in user mode all
-//!   that time, with interrupts on: the port layer lets the interrupts that
-//!   became pending in (they enter the kernel from user mode) and calls again.
+//! - 2, an interrupt: what it is (0 the CPU's timer, 1 another CPU, 2 a
+//!   device), and for a device the number of its line, which are the arguments
+//!   that the interrupt entry gets for one that interrupts the kernel. The CPU
+//!   has taken it. The kernel handles it and calls again. See "Interrupts".
 //! - 3, a question whether the program may make an access: the address, the
 //!   number of bytes, and 1 for a write. Who may access what is the page
 //!   table's to say. On a machine without one the kernel says it (it sets up
@@ -37,7 +38,8 @@
 //!   access, and with a page table never. The kernel answers in the next word
 //!   (`words[3]`): it calls again with 1 there if the access is allowed, and
 //!   KMiri makes it, or with 0, as KMiri left it, and KMiri asks again. If the
-//!   kernel ends the program for that access, it just does not call again.
+//!   kernel ends the program for that access, it just does not call again. If
+//!   an interrupt arrives before the access, KMiri asks once more after it.
 //!
 //! Another reason to enter the kernel would be another kind, with its own use
 //! of the words. A user program takes no other exceptions so far (a division
@@ -46,6 +48,26 @@
 //! The kernel may change `why` too, and KMiri reads it back in two cases: the
 //! answer above, and a system call that is made again under another number
 //! (see "restart" below).
+//!
+//! # Interrupts
+//!
+//! A CPU in user mode has interrupts on, whatever the kernel does: one that is
+//! pending when the kernel returns to user mode arrives before the program
+//! does anything, and one that comes while the program computes (a `run` step)
+//! arrives then. The machine enters the kernel for it as for a system call,
+//! so it is one more reason for which `kern_miri_user_step` returns, and the
+//! CPU has taken the interrupt then: an IPI is no longer pending, a line is in
+//! service. What the sender of an IPI did before happens before the return, and
+//! so does what the devices did. The entry that the kernel registered
+//! (`kern_miri_register_irq_entry`) is only for the interrupts of kernel code.
+//!
+//! The kernel calls `kern_miri_user_step` with interrupts off, and they are off
+//! when it returns, as a CPU turns them off when it enters the kernel. Of
+//! several that are pending, one is taken; the others stay pending, and arrive
+//! where the kernel turns interrupts on or returns to user mode.
+//!
+//! A KMiri config can name user mode as the place of an interrupt
+//! (`[[irq.inject]]` with `user = true`, `mirch/irq_points.rs`).
 //!
 //! # Which program takes the step
 //!
@@ -161,10 +183,10 @@
 //!   machine's time (`clock.rs`). Its CPU stays in user mode meanwhile,
 //!   executing nothing of the kernel, while the other CPUs go on as they do
 //!   at the same time on a machine: the time it takes is the time they take
-//!   (`MiriMachine::start_user_run`). An interrupt that comes in that time
-//!   takes the CPU out of user mode (`kern_miri_user_step` returns 2 for the
-//!   kernel to let it in): the program has computed until then, and computes
-//!   the rest of the time when the kernel returns to it, on whichever CPU.
+//!   (`MiriMachine::start_user_run`), and `kern_miri_user_step` returns when
+//!   it is over. An interrupt that comes in that time takes the CPU out of
+//!   user mode: the program has computed until then, and computes the rest of
+//!   the time when the kernel returns to it, on whichever CPU.
 //!   Without such a step the program takes no time, and a timer never fires
 //!   while the CPU is in user mode.
 //!
@@ -292,6 +314,9 @@ pub struct Cursor {
     /// The `run` step under way and the nanoseconds of it that are left: an
     /// interrupt took the CPU out of user mode before its end.
     run: Option<(usize, u64)>,
+    /// The step whose system call the kernel makes again under another number,
+    /// and that number, until the program makes it.
+    restart: Option<(usize, u64)>,
 }
 
 /// A program that computes in user mode (`run`) on a CPU, which is halted
@@ -305,6 +330,17 @@ pub struct UserRun {
     pub end: u64,
     /// When it stopped: an interrupt woke the CPU, or the time was over.
     pub stopped: Option<u64>,
+    /// The arguments of the `kern_miri_user_step` that goes on then.
+    pub ctx: u64,
+    pub pos: Pointer,
+    pub why: Pointer,
+}
+
+impl VisitProvenance for UserRun {
+    fn visit_provenance(&self, visit: &mut VisitWith<'_>) {
+        self.pos.visit_provenance(visit);
+        self.why.visit_provenance(visit);
+    }
 }
 
 impl UserScript {
@@ -329,6 +365,7 @@ impl UserScript {
             allowed: None,
             forks: BTreeMap::new(),
             run: None,
+            restart: None,
         });
         self.positions += len.max(1);
         self.cursors.len() - 1
@@ -560,8 +597,42 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(words)
     }
 
-    /// `kern_miri_user_step(ctx, pos, why)`: see the module documentation.
+    /// `kern_miri_user_step(ctx, pos, why)`: see the module documentation. If
+    /// the program computes for a while, the CPU halts, and the call goes on
+    /// (`kmiri_user_step_go_on`) before the CPU's next step.
     fn kmiri_user_step(&mut self, ctx: u64, pos: Pointer, why: Pointer) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let cpu = this.machine.threads.active_cpu;
+        if this.machine.irqs.cpus[cpu].enabled {
+            throw_machine_stop!(TerminationInfo::Abort(
+                "`kern_miri_user_step`: interrupts are on; the kernel returns to user mode with interrupts off, and an interrupt that arrives there makes the call return".to_string()
+            ));
+        }
+        // The kernel is done with the last interrupt of user mode.
+        let thread = this.machine.threads.active_thread();
+        this.machine.user_irqs.remove(&thread);
+        this.kmiri_user_step_at(ctx, pos, why, true)
+    }
+
+    /// Before the next step of CPU `cpu`, the active one: goes on with a
+    /// `kern_miri_user_step` whose program computed until now. Returns whether
+    /// there was one.
+    fn kmiri_user_step_go_on(&mut self, cpu: usize) -> InterpResult<'tcx, bool> {
+        let this = self.eval_context_mut();
+        let Some(run) = this.machine.user_runs[cpu] else { return interp_ok(false) };
+        this.kmiri_user_step_at(run.ctx, run.pos, run.why, false)?;
+        interp_ok(true)
+    }
+
+    /// `returns`: the kernel returns to user mode here, rather than that the
+    /// program computed until now.
+    fn kmiri_user_step_at(
+        &mut self,
+        ctx: u64,
+        pos: Pointer,
+        why: Pointer,
+        returns: bool,
+    ) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         // The kernel returns to user mode: its references to user memory end.
         this.end_user_views()?;
@@ -580,21 +651,23 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             this.machine.user_runs[cpu] = None;
         }
-        let result = this.kmiri_user_resume(&mut all, ctx, pos, why);
+        let result = this.kmiri_user_resume(&mut all, ctx, pos, why, returns);
         *this.machine.user_script.borrow_mut() = all;
         result
     }
 
     /// Finds the cursor of the user context that the kernel resumes, or makes
     /// it (a program that starts, or the child of a fork), and takes its steps
-    /// up to one that needs the kernel. Each word is read only where the
-    /// module documentation says so, as the kernel need not have set the others.
+    /// up to one that needs the kernel, unless an interrupt arrives first. Each
+    /// word is read only where the module documentation says so, as the kernel
+    /// need not have set the others.
     fn kmiri_user_resume(
         &mut self,
         all: &mut UserScript,
         ctx: u64,
         pos: Pointer,
         why: Pointer,
+        returns: bool,
     ) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let pc = this.read_word(pos, POS_PC)?;
@@ -635,8 +708,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             interp_ok(())
         };
-        // The step whose system call is made again under another number, and that.
-        let mut restart = None;
         let mut k = match all.at(pc) {
             // The kernel copied the position of a context that was in a
             // fork, and resumes the copy with the result 0: the child.
@@ -681,6 +752,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let cursor = &mut all.cursors[k];
                 cursor.ctx = ctx;
                 cursor.next = i;
+                cursor.restart = cursor.restart.filter(|&(at, _)| at == i);
                 match cursor.pending.take() {
                     // The kernel moved the program counter back onto the system
                     // call instruction (one that a signal interrupted): the
@@ -691,7 +763,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                         if this.read_word(why, WHY_KIND)? == KIND_SYSCALL {
                             let nr = this.read_word(why, WHY_NR)?;
                             if steps[i].nr != Some(nr) {
-                                restart = Some((i, nr));
+                                cursor.restart = Some((i, nr));
                             }
                         }
                     }
@@ -775,13 +847,33 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let cursor = &mut all.cursors[k];
             syscall_returned(programs[cursor.program].steps(cursor.list), &who, cursor, i, ret)?;
         }
+        // The CPU is in user mode, with interrupts on, and the program about to
+        // take its next step: an interrupt that is pending arrives.
+        let cursor = &all.cursors[k];
+        if (cursor.next as u64) < cursor.len
+            && let Some(source) = this.take_user_irq(returns)?
+        {
+            let (irq, line) = source.entry_args();
+            let at = USER_PC_BASE + (cursor.base + cursor.next as u64) * USER_PC_STEP;
+            all.last.insert(ctx, k);
+            // The kernel may change what the program may access before that goes
+            // on: it is asked again.
+            all.cursors[k].allowed = None;
+            return this.kmiri_enter_kernel(
+                pos,
+                why,
+                at,
+                KIND_INTERRUPT,
+                [irq.into(), line.into(), 0, 0, 0, 0, 0],
+            );
+        }
         loop {
             all.last.insert(ctx, k);
             let who_k = who(all, k);
             let cursor = &mut all.cursors[k];
             let program = cursor.program;
             let steps = programs[program].steps(cursor.list);
-            let (event, i) = match restart.take() {
+            let (event, i) = match cursor.restart.take() {
                 Some((i, nr)) => {
                     eprintln!("[kmiri user] {who_k}step {i}: syscall {nr}()");
                     cursor.pending = Some(Pending::Syscall(i));
@@ -800,9 +892,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 UserEvent::PageFault { addr, write, present } =>
                     (KIND_PAGE_FAULT, at, [addr, write.into(), present.into(), 0, 0, 0, 0]),
                 UserEvent::Ran => {
+                    // The CPU halts until the run is over or an interrupt
+                    // comes; the call goes on then, from this step.
                     let (_, left) = cursor.run.unwrap();
-                    this.machine.start_user_run(k, left);
-                    (KIND_INTERRUPT, at, [0; 7])
+                    this.write_word(pos, POS_PC, at)?;
+                    this.machine.start_user_run(k, left, ctx, pos, why);
+                    return interp_ok(());
                 }
                 UserEvent::Access { addr, len, write } =>
                     (KIND_ACCESS, at, [addr, len, write.into(), 0, 0, 0, 0]),
@@ -825,13 +920,58 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     continue;
                 }
             };
-            this.write_word(why, WHY_KIND, kind)?;
-            for (n, value) in words.into_iter().enumerate() {
-                this.write_word(why, WHY_WORDS + n as u64, value)?;
-            }
-            this.write_word(pos, POS_PC, at)?;
-            return interp_ok(());
+            return this.kmiri_enter_kernel(pos, why, at, kind, words);
         }
+    }
+
+    /// The program enters the kernel, for `kind` with `words`; it goes on at
+    /// `at`.
+    fn kmiri_enter_kernel(
+        &mut self,
+        pos: Pointer,
+        why: Pointer,
+        at: u64,
+        kind: u64,
+        words: [u64; 7],
+    ) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        this.write_word(why, WHY_KIND, kind)?;
+        for (n, value) in words.into_iter().enumerate() {
+            this.write_word(why, WHY_WORDS + n as u64, value)?;
+        }
+        this.write_word(pos, POS_PC, at)
+    }
+
+    /// The active CPU is in user mode: takes the interrupt that arrives there,
+    /// if any. `returns` says that the kernel has just returned to user mode,
+    /// which is what the `[[irq.inject]]` entries with `user` count.
+    fn take_user_irq(&mut self, returns: bool) -> InterpResult<'tcx, Option<mirch::IrqSource>> {
+        let this = self.eval_context_mut();
+        let cpu = this.machine.threads.active_cpu;
+        let injected = if returns { mirch::irq_user_mode_reached(this, cpu)? } else { None };
+        let irq = match injected {
+            Some(irq) => irq,
+            None => {
+                let Some(source) = this.machine.deliverable_irq(cpu) else {
+                    return interp_ok(None);
+                };
+                this.machine.take_irq(cpu, source)
+            }
+        };
+        // As for an interrupt of the kernel (`deliver_irq`).
+        if let Some(clock) = &irq.clock {
+            this.acquire_clock(clock)?;
+        }
+        this.devices_to_thread();
+        let thread = this.machine.threads.active_thread();
+        this.machine.user_irqs.insert(thread);
+        if this.machine.irq_config.trace() {
+            eprintln!(
+                "KMiri IRQ: event={} cpu={cpu} thread={thread:?} action=delivered source={} global_block_count={} user",
+                irq.event_id, irq.source, this.machine.basic_block_count,
+            );
+        }
+        interp_ok(Some(irq.source))
     }
 
     /// The next step of one cursor: what its program does next, and which
@@ -878,7 +1018,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 };
                 if left > 0 {
                     // The caller halts the CPU until the run is over or an
-                    // interrupt comes; then the kernel resumes this step.
+                    // interrupt comes; then this step goes on.
                     st.run = Some((i, left));
                     return interp_ok((UserEvent::Ran, i));
                 }

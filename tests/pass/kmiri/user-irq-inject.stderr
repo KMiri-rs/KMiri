@@ -1,0 +1,9 @@
+[kmiri user] step 0: syscall ID()
+[kmiri user] step 0: returned 0
+[kmiri user] step 1: syscall ID(0x0)
+[kmiri user] step 1: returned 0
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer user occurrence=2 global_block_count=624
+KMiri IRQ: event=1 cpu=0 action=injected inject=1 mode=raise source=timer user occurrence=3 global_block_count=672
+KMiri IRQ: action=hold-started inject=2 source=ipi global_block_count=699
+KMiri IRQ: event=2 cpu=0 action=injected inject=2 mode=hold source=ipi user occurrence=1 global_block_count=733
+[kmiri user] step 2: syscall ID(0x1, 0x2)

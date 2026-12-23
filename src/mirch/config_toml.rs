@@ -521,7 +521,8 @@ pub enum IrqInjectMode {
 /// `within`, if given, is on the stack. Each entry counts the reaches of its
 /// point by itself; when two entries at one point are due at the same reach,
 /// the first in the config is delivered there and the other at the next reach
-/// that counts.
+/// that counts. Or, with `user = true` in place of `function` and the rest of
+/// the point, in user mode: the `occurrence`-th time the kernel returns there.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IrqInjectToml {
@@ -529,6 +530,10 @@ pub struct IrqInjectToml {
     /// the number of a device's line.
     #[serde(default = "default_source")]
     pub source: IrqSource,
+    #[serde(default)]
+    pub user: bool,
+    /// Empty with `user`.
+    #[serde(default)]
     pub function: String,
     /// The function's name is `function`, rather than containing it. The
     /// closures of a function have names that start with its name
@@ -537,7 +542,9 @@ pub struct IrqInjectToml {
     pub exact: bool,
     #[serde(default)]
     pub within: Option<String>,
-    pub block: u32,
+    /// `None` with `user` only.
+    #[serde(default)]
+    pub block: Option<u32>,
     #[serde(default)]
     pub statement: usize,
     #[serde(default = "default_occurrence")]
@@ -715,7 +722,19 @@ impl KMiriConfigToml {
             ));
         }
         for (i, inject) in config.irq.inject.iter().enumerate() {
-            if inject.function.is_empty()
+            if inject.user
+                && (!inject.function.is_empty()
+                    || inject.exact
+                    || inject.block.is_some()
+                    || inject.statement != 0)
+                || !inject.user && inject.block.is_none()
+            {
+                return Err(format!(
+                    "invalid `[[irq.inject]]` #{i} in `{}`: the place is either `function` with `block`, or `user = true`",
+                    path.display()
+                ));
+            }
+            if !inject.user && inject.function.is_empty()
                 || inject.within.as_ref().is_some_and(|w| w.is_empty())
                 || inject.occurrence == 0
             {
