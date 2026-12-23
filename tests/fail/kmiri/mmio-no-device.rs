@@ -18,6 +18,6 @@ fn main() {
         ram.write_volatile(0x1234_5678);
         assert_eq!(ram.cast::<u8>().read_volatile(), 0x78);
 
-        at(LINEAR + 0xfeb0_0000).cast::<u32>().read_volatile(); //~ ERROR: dangling pointer
+        at(LINEAR + 0xfeb0_0000).cast::<u32>().read_volatile(); //~ ERROR: neither memory that the kernel has nor a device
     }
 }

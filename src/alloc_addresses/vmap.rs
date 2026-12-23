@@ -314,7 +314,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if let Some((&base, &(size, _))) = global_state.objects.range(..frame + page).next_back()
                 && base + size > frame
             {
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "the frame at physical address {frame:#x}, mapped a second time, holds a live object of a kernel allocator (at physical address {base:#x}..{:#x})",
                     base + size
                 );
@@ -340,7 +341,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         if let Some((&base, &(len, _))) = global_state.vmaps.range(..end).next_back()
             && base + len > addr
         {
-            throw_ub_format!(
+            throw_machine_rule!(
+                Frame,
                 "the allocator handed out the block {addr:#x}..{end:#x}, which overlaps the live pool at {base:#x}..{:#x}",
                 base + len
             );
@@ -354,7 +356,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     // Reported as any block that is not in memory.
                     return interp_ok(false);
                 }
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "the allocator handed out the block {addr:#x}..{end:#x}, which is not mapped at {vaddr:#x}"
                 );
             };
@@ -392,7 +395,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         for i in 0..pages {
             let vaddr = addr + i * page;
             let Some(frame) = this.mapped_frame(vaddr) else {
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "the allocator handed out the block {addr:#x}..{end:#x}, which is not mapped at {vaddr:#x}"
                 );
             };
@@ -555,7 +559,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let vaddr = addr + i as u64 * mirch::page_size() as u64;
             let now = this.mapped_frame(vaddr);
             if now != Some(frame) {
-                throw_ub_format!(
+                throw_machine_rule!(
+                    Frame,
                     "the page table changed under the live pool at {addr:#x}: {vaddr:#x} maps {} instead of the frame at physical address {frame:#x}",
                     now.map_or("nothing".to_string(), |p| format!("{p:#x}"))
                 );
@@ -610,7 +615,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
         }
         if end > covered {
-            throw_ub_format!(
+            throw_machine_rule!(
+                Frame,
                 "the allocator handed out the block {addr:#x}..{end:#x}, which is not inside the pool at {:#x}..{covered:#x}",
                 blocks[0].0
             );

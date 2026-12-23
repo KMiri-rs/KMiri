@@ -5,7 +5,8 @@
 //!
 //!   SRC page: [ 7 | uninit ]
 //!
-//! Expected: loading the byte at SRC is fine, loading the one at SRC+1 is UB.
+//! Expected: loading the byte at SRC is fine, loading the one at SRC+1
+//! breaks a rule of the machine.
 
 #![feature(core_intrinsics)]
 #![allow(internal_features)]

@@ -1,8 +1,10 @@
-error: DMA rule violation: `kern_miri_dma_unmap`: the 4096 bytes at device address $HEX are not handed to devices (`kern_miri_dma_map`)
+error: machine rule violation (dma): `kern_miri_dma_unmap`: the 4096 bytes at device address $HEX are not handed to devices (`kern_miri_dma_map`)
   --> tests/fail/kmiri/dma-unmap-not-handed-over.rs:LL:CC
    |
 LL |         kern_miri_dma_unmap(RINGS, $HEX);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ DMA rule violation occurred here
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ machine rule violation (dma) occurred here
+   |
+   = help: this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

@@ -1,11 +1,10 @@
-error: Undefined Behavior: access through a stale TLB entry: CPU 0 translates $HEX to $HEX, in a frame that was freed after the CPU cached the translation; its page table now does not map the address
+error: machine rule violation (translation): access through a stale TLB entry: CPU 0 translates $HEX to $HEX, in a frame that was freed after the CPU cached the translation; its page table now does not map the address
   --> tests/fail/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC
    |
 LL |     let done = unsafe { kern_miri_copy(&mut byte, at(U + page * PAGE), 1, &mut fault) };
-   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ machine rule violation (translation) occurred here
    |
-   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
-   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   = help: this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules
    = note: stack backtrace:
            0: tlb::read
                at tests/fail/kmiri/../../../dev/test_utils/tlb_util.rs:LL:CC

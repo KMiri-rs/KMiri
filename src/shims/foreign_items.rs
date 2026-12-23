@@ -1325,7 +1325,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     && ecx.machine.stackless_threads.contains(&id)
                 {
                     throw_ub_format!(
-                        "switching to a thread whose stack was freed or reused (see `kern_miri_object_died`)"
+                        "switching to a thread whose stack was freed or reused (see `kern_miri_object_died`): it would go on to use its locals there, which are freed"
                     );
                 }
                 let Some(thread_id) = thread_id.filter(|id| {

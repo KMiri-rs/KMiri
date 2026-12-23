@@ -101,7 +101,7 @@ if (cd $(PROJ)/tests/frame-atomic-uninit && $(ASTERINAS_ENV_VARS) cargo osdk mir
 	cat "$$log"; rm -f "$$log"; echo "frame-atomic-uninit unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
-if grep -q "Undefined Behavior: .*memory is uninitialized" "$$log" && grep -qF "ostd::arch::mm::util::__atomic_load_fallible" "$$log"; then \
+if grep -q "machine rule violation (frame): .*memory is uninitialized" "$$log" && grep -qF "ostd::arch::mm::util::__atomic_load_fallible" "$$log"; then \
 	echo "Observed expected uninitialized read in the fallible atomic load."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "frame-atomic-uninit failed without the expected uninitialized read"; exit 1; \
@@ -174,7 +174,7 @@ if (cd $(PROJ)/tests/mmio-floating-bus && $(ASTERINAS_ENV_VARS) cargo osdk miri 
 	cat "$$log"; rm -f "$$log"; echo "mmio-floating-bus unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
-if awk '/mmio-floating-bus: reading/ { r = 1 } r && /Undefined Behavior: memory access failed:.*dangling pointer/ { found = 1 } END { exit !found }' "$$log"; then \
+if awk '/mmio-floating-bus: reading/ { r = 1 } r && /machine rule violation \(frame\): a volatile read of 4 bytes/ { found = 1 } END { exit !found }' "$$log"; then \
 	echo "Observed the expected report of a read where there is no device."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "mmio-floating-bus failed without the expected report of the read"; exit 1; \
@@ -351,7 +351,7 @@ if (cd $(PROJ)/tests/dma-stale-buffer && OSDK_LOCAL_DEV=1 MIRIFLAGS="-Zkmiri-tom
 	cat "$$log"; rm -f "$$log"; echo "dma-stale-buffer unexpectedly completed without aborting"; exit 1; \
 fi; \
 cat "$$log"; \
-if grep -qF "dma-stale-buffer: control ok" "$$log" && grep -q "DMA rule violation: a device wrote .* but the kernel has not handed the byte at .* to devices to write" "$$log" && grep -qF "dma_stale_buffer::Blk::read_sector" "$$log"; then \
+if grep -qF "dma-stale-buffer: control ok" "$$log" && grep -q "machine rule violation (dma): a device wrote .* but the kernel has not handed the byte at .* to devices to write" "$$log" && grep -qF "dma_stale_buffer::Blk::read_sector" "$$log"; then \
 	echo "Observed expected DMA write to a buffer the kernel has taken back."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "dma-stale-buffer failed without the expected DMA write to memory not handed to devices"; exit 1; \
@@ -559,7 +559,7 @@ if (cd $(PROJ)/tests/$(1) && CARGO_TARGET_DIR=$(PROJ)/tests/$(1)/target-translat
 	cat "$$log"; rm -f "$$log"; echo "$(1) unexpectedly completed with address translation for devices"; exit 1; \
 fi; \
 cat "$$log"; \
-if sed -n '/$(1): control ok/,$$p' "$$log" | grep -q "^error: device access blocked by address translation: a device tried to write" && ! grep -qF "Undefined Behavior" "$$log"; then \
+if sed -n '/$(1): control ok/,$$p' "$$log" | grep -q "^error: machine rule violation (dma): a device tried to write" && ! grep -qF "Undefined Behavior" "$$log"; then \
 	echo "Observed address translation blocking the device's write in $(1)."; rm -f "$$log"; \
 else \
 	rm -f "$$log"; echo "$(1) failed without address translation blocking the device's write"; exit 1; \

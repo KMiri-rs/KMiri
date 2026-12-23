@@ -1,11 +1,10 @@
-error: Undefined Behavior: the page table changed under the live pool at $HEX: $HEX maps $HEX instead of the frame at physical address $HEX
+error: machine rule violation (frame): the page table changed under the live pool at $HEX: $HEX maps $HEX instead of the frame at physical address $HEX
   --> tests/fail/kmiri/vmap-remapped.rs:LL:CC
    |
 LL |         kern_miri_pool_died(object, $HEX);
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ machine rule violation (frame) occurred here
    |
-   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
-   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   = help: this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules
 
 note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
 

@@ -797,7 +797,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let section_start = mirch::cpu_local_start_addr();
         let pages = mirch::cpu_local_segment_size().div_ceil(page_size);
         let Some(dst_paddr) = this.kernel_vaddr_to_paddr(dst as u64) else {
-            throw_ub_format!("copying the CPU-local section to unmapped address {dst:#x}");
+            throw_machine_rule!(Frame, "copying the CPU-local section to unmapped address {dst:#x}");
         };
         let dst_paddr = dst_paddr as usize;
         // On hardware every variable keeps its alignment in a copy at a page-aligned

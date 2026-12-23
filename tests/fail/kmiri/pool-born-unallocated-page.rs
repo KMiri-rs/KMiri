@@ -15,6 +15,6 @@ unsafe extern "Rust" {
 fn main() {
     unsafe {
         prepare_paging();
-        kern_miri_pool_born(at(LINEAR + SRC), 0x1000, 0x1000); //~ ERROR: Page state UB
+        kern_miri_pool_born(at(LINEAR + SRC), 0x1000, 0x1000); //~ ERROR: while the expected should be Untyped
     }
 }

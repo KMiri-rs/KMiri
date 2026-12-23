@@ -174,6 +174,7 @@ pub use crate::debugger::{DebuggerCommand, DebuggerState, MiriDebuggerHandle};
 pub use crate::diagnostics::{
     EvalContextExt as _, NonHaltingDiagnostic, TerminationInfo, report_result,
 };
+pub(crate) use crate::diagnostics::{err_machine_rule, throw_machine_rule};
 pub use crate::eval::{MiriConfig, MiriEntryFnType, create_ecx, entry_fn, eval_entry};
 pub use crate::helpers::{EvalContextExt as _, ToU64 as _, ToUsize as _};
 pub use crate::intrinsics::EvalContextExt as _;

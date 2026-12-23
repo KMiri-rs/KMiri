@@ -10,7 +10,7 @@
 //! goes through the TLB of the CPU that executes. An access through an entry
 //! that the page table no longer backs is a stale use ([`StaleTlbUse`]): it
 //! reaches the frame of the entry, as on hardware. If that frame was freed
-//! after the CPU cached the entry, the access is Undefined Behavior (the frame
+//! after the CPU cached the entry, the access breaks a rule of the machine (the frame
 //! is, or may at any time be, someone else's memory). Otherwise it is reported
 //! as a warning, once for each entry.
 //!
