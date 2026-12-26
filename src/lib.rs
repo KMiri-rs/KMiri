@@ -112,6 +112,7 @@ mod mirch;
 mod operator;
 mod provenance_gc;
 mod shims;
+pub mod snapshot;
 pub mod sym;
 
 // Establish a "crate-wide prelude": we often import `crate::*`.

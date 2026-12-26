@@ -26,6 +26,10 @@
 //! program takes it. Interrupts are on there, so every reach is eligible, and
 //! the interrupt arrives from user mode.
 //!
+//! With `[snapshot] each_inject` (`snapshot.rs`) an entry that is due is the
+//! only one in a new process, a branch, which delivers it. This one goes on as
+//! if there had been no such entry.
+//!
 //! A `[[smp.switch]]` point (`SmpSwitchToml`) is matched the same way, at any
 //! reach whatever the interrupt state: the CPU there lets another running CPU
 //! take the next steps.
@@ -93,6 +97,27 @@ impl<'tcx> IrqPoints<'tcx> {
     /// Whether the interrupts of `source` are held back now.
     pub fn holds(&self, source: IrqSource) -> bool {
         self.held.contains(&source)
+    }
+
+    /// The config has more `[[irq.inject]]` entries, after the ones it had.
+    pub fn injects_added(&mut self, config: &IrqConfigToml) {
+        self.states.resize_with(config.inject().len(), InjectState::default);
+        // They say which entries are about a function.
+        self.instances.clear();
+        self.update(config);
+    }
+
+    /// Of the `[[irq.inject]]` entries, only `i` takes part.
+    pub fn only_inject(&mut self, i: usize, config: &IrqConfigToml) {
+        for (j, state) in self.states.iter_mut().enumerate() {
+            state.done = j != i;
+        }
+        self.update(config);
+    }
+
+    /// The entries that were not due yet, and may still be.
+    pub fn injects_left(&self) -> Vec<usize> {
+        (0..self.states.len()).filter(|&i| !self.states[i].done).collect()
     }
 
     /// Recomputes `held` and `active` after an entry is done.
@@ -238,7 +263,8 @@ pub(crate) fn irq_point_reached<'tcx>(
     if !eligible || candidates.is_empty() {
         return interp_ok(None);
     }
-    let Some(i) = due_inject(ecx, cpu, candidates) else { return interp_ok(None) };
+    let due = due_injects(ecx, cpu, candidates);
+    let Some(i) = inject_to_deliver(ecx, due)? else { return interp_ok(None) };
     let place = format!(
         "fn={} block={} statement={}",
         ecx.machine.irq_points.instances[&instance].name,
@@ -261,22 +287,20 @@ pub(crate) fn irq_user_mode_reached<'tcx>(
     let candidates = (0..states.len())
         .filter(|&i| ecx.machine.irq_config.inject()[i].user && !states[i].done)
         .collect();
-    let Some(i) = due_inject(ecx, cpu, candidates) else { return interp_ok(None) };
+    let due = due_injects(ecx, cpu, candidates);
+    let Some(i) = inject_to_deliver(ecx, due)? else { return interp_ok(None) };
     interp_ok(Some(deliver_inject(ecx, cpu, i, "user")?))
 }
 
 /// CPU `cpu` reached the point of the entries `candidates` eligibly: counts it,
-/// and returns the entry that is due.
-///
-/// Every entry at the point counts the reach, also after one of them is
-/// due: the first entry that is due is delivered here, and another one that
-/// is due as well is delivered at the next eligible reach.
-fn due_inject<'tcx>(
+/// and returns the entries that are due. Every entry at the point counts the
+/// reach, also after one of them is due.
+fn due_injects<'tcx>(
     ecx: &mut MiriInterpCx<'tcx>,
     cpu: usize,
     candidates: Vec<usize>,
-) -> Option<usize> {
-    let mut due = None;
+) -> Vec<usize> {
+    let mut due = Vec::new();
     for i in candidates {
         let inject = ecx.machine.irq_config.inject()[i].clone();
         if let Some(within) = &inject.within {
@@ -297,11 +321,39 @@ fn due_inject<'tcx>(
         }
         let state = &mut machine.irq_points.states[i];
         state.reached += 1;
-        if state.reached >= inject.occurrence && due.is_none() {
-            due = Some(i);
+        if state.reached >= inject.occurrence {
+            due.push(i);
         }
     }
     due
+}
+
+/// Of the entries `due`, the one to deliver: the first, and another one that is
+/// due as well is delivered at the next eligible reach. With `[snapshot]
+/// each_inject`, each of them in a new process and none in this one.
+fn inject_to_deliver<'tcx>(
+    ecx: &mut MiriInterpCx<'tcx>,
+    due: Vec<usize>,
+) -> InterpResult<'tcx, Option<usize>> {
+    let each = ecx.machine.kmiri_toml.as_ref().and_then(|toml| toml.snapshot());
+    if due.is_empty() || !each.is_some_and(|snapshot| snapshot.forks_each_inject()) {
+        return interp_ok(due.first().copied());
+    }
+    for i in due {
+        if crate::snapshot::fork_inject(ecx, i)? {
+            let machine = &mut ecx.machine;
+            machine.irq_points.only_inject(i, &machine.irq_config);
+            return interp_ok(Some(i));
+        }
+        ecx.machine.irq_points.states[i].done = true;
+    }
+    let machine = &mut ecx.machine;
+    machine.irq_points.update(&machine.irq_config);
+    if machine.irq_points.injects_left().is_empty() {
+        // Nothing is left to branch off: how this run ends says nothing.
+        throw_machine_stop!(TerminationInfo::Exit { exit_code: 0, leak_check: false });
+    }
+    interp_ok(None)
 }
 
 /// CPU `cpu` takes the interrupt of entry `i` at `place`.

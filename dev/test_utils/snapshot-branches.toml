@@ -1,0 +1,18 @@
+page_table = false
+total_mem_size = 0x8000000
+
+# After `booted` is entered, two runs go on: with and without an interrupt.
+[snapshot]
+function = "booted"
+block = 0
+
+[[snapshot.branch]]
+name = "quiet"
+
+[[snapshot.branch]]
+name = "interrupted"
+
+[[snapshot.branch.inject]]
+function = "read_slot"
+block = 0
+statement = 5

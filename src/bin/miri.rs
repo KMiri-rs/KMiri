@@ -321,6 +321,18 @@ impl rustc_driver::Callbacks for MiriCompilerCalls {
             report_unknown_local_foreign_symbol_uses(tcx, config.kmiri_toml.as_ref());
             tcx.dcx().abort_if_errors();
 
+            // Runs that share their beginning.
+            let snapshot = config.kmiri_toml.as_ref().and_then(|toml| toml.snapshot());
+            if snapshot.is_some()
+                && let Some(why) = miri::snapshot::unsupported(
+                    &config,
+                    self.many_seeds.is_some(),
+                    rustc_data_structures::sync::is_dyn_thread_safe(),
+                )
+            {
+                tcx.dcx().fatal(format!("`[snapshot]` is not supported here: {why}"));
+            }
+
             // Invoke the interpreter.
             let res = if config.genmc_config.is_some() {
                 assert!(self.many_seeds.is_none());
@@ -341,6 +353,10 @@ impl rustc_driver::Callbacks for MiriCompilerCalls {
                         /* genmc_ctx */ None,
                     )
                 })
+            } else if let Some(snapshot) = snapshot {
+                miri::snapshot::run(tcx, snapshot, || {
+                    miri::eval_entry(tcx, entry_def_id, entry_type, &config, None)
+                })
             } else {
                 miri::eval_entry(tcx, entry_def_id, entry_type, &config, None)
             };
@@ -348,6 +364,10 @@ impl rustc_driver::Callbacks for MiriCompilerCalls {
             if let Err(return_code) = res {
                 tcx.dcx().abort_if_errors();
                 exit(return_code.get());
+            } else if snapshot.is_some() {
+                // Not to commit the incremental session, whose files the branches had as well.
+                tcx.sess.finish_diagnostics();
+                exit(rustc_driver::EXIT_SUCCESS);
             } else {
                 // We want to continue here so rustc can do its usual shutdown and finalize the
                 // incremental session. Our custom codegen backend ensures nothing actually happens.
@@ -892,6 +912,18 @@ fn main() -> ExitCode {
         // Clamp to 20 threads; things get a less efficient beyond that due to lock contention.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(20);
         rustc_args.push(format!("-Zthreads={threads}"));
+    }
+    // And none for runs that fork, where only the thread that forks goes on. (By default the
+    // compiler may have more; `unsupported` refuses those that were asked for.)
+    let asked = |arg: &String| {
+        arg.starts_with("-Zthreads=")
+            || arg.starts_with("threads=")
+            || arg.starts_with("--jobs-frontend")
+    };
+    if miri_config.kmiri_toml.as_ref().is_some_and(|toml| toml.snapshot().is_some())
+        && !rustc_args.iter().any(asked)
+    {
+        rustc_args.push("-Zthreads=1".to_owned());
     }
     let many_seeds =
         many_seeds.map(|seeds| ManySeedsConfig { seeds, keep_going: many_seeds_keep_going });

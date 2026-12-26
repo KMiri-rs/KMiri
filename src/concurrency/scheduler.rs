@@ -431,6 +431,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             return interp_ok(());
         }
+        crate::snapshot::snapshot_point_reached(ecx, returned.is_some())?;
         let at_point = mirch::irq_point_reached(ecx, cpu, returned.is_some(), false)?;
         mirch::smp_switch_point_reached(ecx, cpu, returned.is_some());
         if let Some(irq) = at_point {

@@ -667,6 +667,7 @@ pub fn eval_entry<'tcx>(
     // Obtain the result of the execution. This is always an `Err`, but that doesn't necessarily
     // indicate an error.
     let Err(res) = res.report_err();
+    let missed = crate::snapshot::execution_ended(&mut ecx);
 
     // Error reporting: if we survive all checks, we return the exit code the program gave us.
     'miri_error: {
@@ -674,6 +675,11 @@ pub fn eval_entry<'tcx>(
         let Some((return_code, leak_check)) = report_result(&ecx, res) else {
             break 'miri_error;
         };
+
+        if let Some(what) = missed {
+            tcx.dcx().err(what);
+            break 'miri_error;
+        }
 
         // If we get here there was no fatal error -- yet.
         // Possibly check for memory leaks.
