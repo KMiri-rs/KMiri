@@ -1,13 +1,14 @@
+KMiri IRQ: action=hold-started inject=1 source=line3 global_block_count=637
 KMiri IRQ point: fn=resume_probe block=0 statement=0 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
 KMiri IRQ point: fn=resume_probe block=0 statement=1 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
 KMiri IRQ point: fn=resume_probe block=0 statement=2 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
 KMiri IRQ point: fn=resume_probe block=0 statement=3 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
-KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer fn=resume_probe block=0 statement=3 occurrence=1 global_block_count=512
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer fn=resume_probe block=0 statement=3 occurrence=1 global_block_count=642
 KMiri IRQ point: fn=resume_probe block=0 statement=4 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
-KMiri IRQ: event=1 cpu=0 action=injected inject=1 mode=raise source=line5 fn=resume_probe block=0 statement=4 occurrence=1 global_block_count=567
+KMiri IRQ: event=1 cpu=0 action=injected inject=1 mode=hold source=line3 fn=resume_probe block=0 statement=4 occurrence=1 global_block_count=697
 KMiri IRQ point: fn=resume_probe block=0 statement=5 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
 KMiri IRQ point: fn=resume_probe block=0 statement=6 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
-KMiri IRQ: event=2 cpu=0 action=injected inject=2 mode=raise source=timer fn=resume_probe block=0 statement=6 occurrence=1 global_block_count=616
+KMiri IRQ: event=2 cpu=0 action=injected inject=2 mode=raise source=timer fn=resume_probe block=0 statement=6 occurrence=1 global_block_count=766
 KMiri IRQ point: fn=resume_probe block=0 statement=7 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
 KMiri IRQ point: fn=resume_probe block=0 statement=8 kind=statement eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC
 KMiri IRQ point: fn=resume_probe block=0 statement=9 kind=terminator eligible=true span=tests/pass/kmiri/irq-point-resume.rs:LL:CC

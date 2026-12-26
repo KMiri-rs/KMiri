@@ -4,7 +4,9 @@ total_mem_size = 0x8000000
 # Three entries at the entry of `tick`: the 1st reach, the 2nd reach, and the
 # 2nd reach again. Each counts the reaches by itself; the third is due at the
 # same reach as the second, which comes first in the config, so it arrives at
-# the next reach, the 3rd.
+# the next reach, the 3rd. The test makes both keyboards raise their lines
+# before the first call; the second entry holds line 7, so that the order of the
+# config, not of the line numbers, decides.
 [[irq.inject]]
 source = "timer"
 function = "tick"
@@ -13,23 +15,25 @@ block = 0
 occurrence = 1
 
 [[irq.inject]]
-source = 5
+source = 7
+mode = "hold"
 function = "tick"
 exact = true
 block = 0
 occurrence = 2
 
 [[irq.inject]]
-source = 6
+source = 3
+mode = "hold"
 function = "tick"
 exact = true
 block = 0
 occurrence = 2
 
-[[virtio_mmio_empty]]
-base_addr = 0x10001000
-irq = 5
-
-[[virtio_mmio_empty]]
+[[virtio_keyboard]]
 base_addr = 0x10002000
-irq = 6
+irq = 3
+
+[[virtio_keyboard]]
+base_addr = 0x10001000
+irq = 7

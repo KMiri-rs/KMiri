@@ -11,12 +11,10 @@
 //! that returns from a handler leaves the interrupted frame where the interrupt
 //! arrived, which is not reaching that point again.
 //!
-//! An entry in `raise` mode raises its interrupt source at the `occurrence`-th
-//! eligible reach of its point, and the CPU takes the interrupt there: its
-//! timer expires early, or a device line is active once though its device does
-//! not raise it. A reach at which that cannot be (the timer is off; the line
-//! has another target, is masked or in service) does not count. An entry in
-//! `hold` mode keeps back the interrupts of its source that the machine raises
+//! An entry in `raise` mode, only for the timer, makes it expire early at the
+//! `occurrence`-th eligible reach of its point, and the CPU takes the interrupt
+//! there. A reach at which the timer is off does not count. An entry in `hold`
+//! mode keeps back the interrupts of its source that the machine raises
 //! until a CPU reaches the point eligibly while one of them is pending for it,
 //! the `occurrence`-th time that happens, and delivers it there; after
 //! `max_hold_steps` steps of holding, the interrupts are let through. Either
@@ -291,7 +289,7 @@ fn due_inject<'tcx>(
         }
         let machine = &mut ecx.machine;
         let counts = match inject.mode {
-            IrqInjectMode::Raise => machine.can_raise(cpu, inject.source),
+            IrqInjectMode::Raise => machine.can_expire_timer(cpu),
             IrqInjectMode::Hold => machine.irq_source_pending(cpu, inject.source),
         };
         if !counts {
@@ -317,7 +315,7 @@ fn deliver_inject<'tcx>(
     let source = inject.source;
     ecx.machine.irq_points.states[i].done = true;
     if inject.mode == IrqInjectMode::Raise {
-        ecx.machine.raise_irq(cpu, source);
+        ecx.machine.expire_timer(cpu);
         super::advance_due_devices(ecx)?;
     }
     let irq = ecx.machine.take_irq(cpu, source);

@@ -9,19 +9,20 @@ function = "resume_probe"
 block = 0
 statement = 3
 
+# The interrupt that the test makes the keyboard raise before the call waits for
+# this point.
 [[irq.inject]]
 function = "resume_probe"
 block = 0
 statement = 4
-source = 5
+source = 3
+mode = "hold"
 
 [[irq.inject]]
 function = "resume_probe"
 block = 0
 statement = 6
 
-# A line needs a device on it: here an empty slot, which never raises it by
-# itself.
-[[virtio_mmio_empty]]
-base_addr = 0x10001000
-irq = 5
+[[virtio_keyboard]]
+base_addr = 0x10002000
+irq = 3

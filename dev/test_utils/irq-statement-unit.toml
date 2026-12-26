@@ -5,13 +5,33 @@ total_mem_size = 0x8000000
 unit = "statement"
 tick_interval_basic_blocks = 37
 random_injection_rate = 0.005
-random_sources = [5, 6]
 random_seed = 1
 
-[[virtio_mmio_empty]]
-base_addr = 0x10001000
-irq = 5
-
-[[virtio_mmio_empty]]
+[[virtio_keyboard]]
 base_addr = 0x10002000
-irq = 6
+irq = 3
+
+[[virtio_keyboard]]
+base_addr = 0x10001000
+irq = 7
+
+# The test makes both keyboards raise their lines before its loop. Each line
+# waits for a point in the middle of a basic block of `mix`, that of line 7 for
+# more calls, so that the loop also runs under the timer interrupts.
+[[irq.inject]]
+source = 3
+mode = "hold"
+function = "mix"
+exact = true
+block = 0
+statement = 5
+occurrence = 10
+
+[[irq.inject]]
+source = 7
+mode = "hold"
+function = "mix"
+exact = true
+block = 1
+statement = 4
+occurrence = 20

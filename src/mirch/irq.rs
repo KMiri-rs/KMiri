@@ -31,9 +31,10 @@
 //! takes interrupts whatever its flag, and `kern_miri_user_step` returns with
 //! them (`shims/kmiri_user.rs`).
 //!
-//! The `[irq]` section of the KMiri config can make a timer expire early and
-//! raise a line that its device does not raise (`tick_irq_knobs`), and deliver
-//! or hold back an interrupt at a program point (`irq_points.rs`).
+//! The `[irq]` section of the KMiri config can make a timer expire early
+//! (`tick_irq_knobs`), and deliver or hold back an interrupt at a program point
+//! (`irq_points.rs`). It cannot make up an IPI that no CPU sent or an interrupt
+//! that no device raised.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -130,8 +131,6 @@ struct Line {
     in_service: bool,
     /// The device's interrupt status is not 0, when it last acted.
     active: bool,
-    /// The config raised it (`random_sources`), until it is delivered.
-    injected: bool,
 }
 
 /// The interrupts of the machine.
@@ -159,13 +158,13 @@ impl Irqs {
                 CpuIrqs { enabled: false, deadline: u64::MAX, ipi: None, was_waiting: false }
             })
             .collect();
-        let line = Line { masked: true, in_service: false, active: false, injected: false };
+        let line = Line { masked: true, in_service: false, active: false };
         let lines = lines.map(|number| (number, Line { ..line })).collect();
         Irqs { cpus, lines, next_event_id: 0 }
     }
 
     fn line_pending(&self, cpu: usize, line: &Line) -> bool {
-        cpu == LINE_CPU && !line.masked && !line.in_service && (line.active || line.injected)
+        cpu == LINE_CPU && !line.masked && !line.in_service && line.active
     }
 }
 
@@ -208,9 +207,7 @@ impl<'tcx> MiriMachine<'tcx> {
             IrqSource::Timer => None,
             IrqSource::Ipi => self.irqs.cpus[cpu].ipi.take().flatten(),
             IrqSource::Line(number) => {
-                let line = self.irqs.lines.get_mut(&number).unwrap();
-                line.in_service = true;
-                line.injected = false;
+                self.irqs.lines.get_mut(&number).unwrap().in_service = true;
                 None
             }
         };
@@ -268,39 +265,23 @@ impl<'tcx> MiriMachine<'tcx> {
         }
     }
 
-    /// Whether an interrupt that a config names can arrive at CPU `cpu` now,
-    /// raised by the config rather than by the machine: its timer, which
-    /// expires early, if it is on; a line if it could be delivered to the CPU
-    /// were it active. An IPI that nobody sent never arrives.
-    pub(crate) fn can_raise(&self, cpu: usize, source: IrqSource) -> bool {
-        match source {
-            IrqSource::Timer => self.irqs.cpus[cpu].deadline != u64::MAX,
-            IrqSource::Ipi => false,
-            IrqSource::Line(number) =>
-                self.irqs.lines.get(&number).is_some_and(|line| {
-                    cpu == LINE_CPU && !line.masked && !line.in_service
-                }),
-        }
+    /// Whether the config can make the timer of CPU `cpu` expire early: if it
+    /// is on.
+    pub(crate) fn can_expire_timer(&self, cpu: usize) -> bool {
+        self.irqs.cpus[cpu].deadline != u64::MAX
     }
 
-    /// Raises the interrupt `source` of CPU `cpu` for the config
-    /// (`can_raise`), which makes it pending: time moves on to the deadline of
-    /// the timer if that has not come yet; a line is raised until it is
-    /// delivered. The devices are not brought up to the new time.
-    pub(crate) fn raise_irq(&mut self, cpu: usize, source: IrqSource) {
-        match source {
-            IrqSource::Timer => {
-                let deadline = self.irqs.cpus[cpu].deadline;
-                if deadline > self.time_now() {
-                    self.clock.set(deadline, self.basic_block_count);
-                }
-            }
-            IrqSource::Ipi => unreachable!("the config cannot raise an IPI"),
-            IrqSource::Line(number) => self.irqs.lines.get_mut(&number).unwrap().injected = true,
+    /// Makes the timer of CPU `cpu` expire for the config (`can_expire_timer`),
+    /// which makes its interrupt pending: time moves on to the deadline if that
+    /// has not come yet. The devices are not brought up to the new time.
+    pub(crate) fn expire_timer(&mut self, cpu: usize) {
+        let deadline = self.irqs.cpus[cpu].deadline;
+        if deadline > self.time_now() {
+            self.clock.set(deadline, self.basic_block_count);
         }
         if self.irq_config.trace() {
             eprintln!(
-                "KMiri IRQ: cpu={cpu} action=raised source={source} time={} block={}{}",
+                "KMiri IRQ: cpu={cpu} action=raised source=timer time={} block={}{}",
                 self.time_now(),
                 self.basic_block_count,
                 if self.irq_config.unit() == IrqUnit::Statement {
@@ -320,16 +301,15 @@ impl<'tcx> MiriMachine<'tcx> {
         }
     }
 
-    /// The interrupt that the injection counters of `[irq]` raise for CPU `cpu`
-    /// now, if any: its timer, or for a random injection one of
-    /// `random_sources` if given.
-    fn knob_irq(&mut self, cpu: usize) -> Option<IrqSource> {
+    /// Whether the injection counters of `[irq]` make the timer of CPU `cpu`
+    /// expire now.
+    fn knob_fires(&mut self, cpu: usize) -> bool {
         // A tick while a handler runs with interrupts off is dropped, not kept
         // pending until the handler returns; else a tick every few blocks would
         // leave the interrupted code or user program no step. A handler that turns interrupts
         // on can take the tick there (a nested interrupt).
         if (self.cpu_in_irq(cpu) || self.cpu_in_user_irq(cpu)) && !self.irqs.cpus[cpu].enabled {
-            return None;
+            return false;
         }
         let count = self.irq_count();
         let interval = self.irq_config.tick_interval_basic_blocks();
@@ -338,31 +318,21 @@ impl<'tcx> MiriMachine<'tcx> {
         let fixed = self.irq_config.inject_at_basic_blocks().contains(&count);
         let random = self.irq_config.random_injection_rate() > 0.0
             && self.irq_rng.random_bool(self.irq_config.random_injection_rate());
-        if !(periodic || fixed || random) {
-            return None;
-        }
-        self.irq_entry?;
-        let sources = self.irq_config.random_sources();
-        let source = if periodic || fixed || sources.is_empty() {
-            IrqSource::Timer
-        } else {
-            sources[self.irq_rng.random_range(0..sources.len())]
-        };
-        self.can_raise(cpu, source).then_some(source)
+        (periodic || fixed || random) && self.irq_entry.is_some() && self.can_expire_timer(cpu)
     }
 }
 
-/// Raises what the injection counters of `[irq]` give the active CPU and the
-/// CPUs that wait for an interrupt. This runs before every terminator, or with
-/// `unit = "statement"` after every step.
+/// Makes the timers of the active CPU and of the CPUs that wait for an interrupt
+/// expire when an injection counter of `[irq]` says so. This runs before every
+/// terminator, or with `unit = "statement"` after every step.
 pub fn tick_irq_knobs<'tcx>(this: &mut MiriInterpCx<'tcx>) -> InterpResult<'tcx> {
     let active_cpu = this.machine.threads.active_cpu;
     for cpu in 0..this.machine.threads.num_cpus() {
         if (cpu == active_cpu || this.machine.threads.is_cpu_halted(cpu))
             && !this.machine.threads.is_cpu_halted_for_good(cpu)
-            && let Some(source) = this.machine.knob_irq(cpu)
+            && this.machine.knob_fires(cpu)
         {
-            this.machine.raise_irq(cpu, source);
+            this.machine.expire_timer(cpu);
         }
     }
     // Time may have moved on.

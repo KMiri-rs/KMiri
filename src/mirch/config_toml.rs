@@ -503,7 +503,7 @@ pub enum IrqUnit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IrqInjectMode {
-    /// Raise the interrupt at the point.
+    /// Make the timer expire at the point. Only for `"timer"`.
     #[default]
     Raise,
     /// Hold back the interrupts of the source that the machine raises until
@@ -526,8 +526,8 @@ pub enum IrqInjectMode {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IrqInjectToml {
-    /// The interrupt: `"timer"` (the default), `"ipi"` (only to hold back) or
-    /// the number of a device's line.
+    /// The interrupt: `"timer"` (the default), `"ipi"` or the number of a
+    /// device's line, the last two only to hold back.
     #[serde(default = "default_source")]
     pub source: IrqSource,
     #[serde(default)]
@@ -573,15 +573,11 @@ fn default_max_hold_steps() -> u64 {
 pub struct IrqConfigToml {
     /// What the three injection counters below count. Each gives the CPU a
     /// timer interrupt: its timer expires early, with time moving on to its
-    /// deadline, if it is on (`MiriMachine::raise_irq`).
+    /// deadline, if it is on (`MiriMachine::expire_timer`).
     unit: IrqUnit,
     tick_interval_basic_blocks: u64,
     inject_at_basic_blocks: Vec<u64>,
     random_injection_rate: f64,
-    /// The interrupts a random injection picks from, uniformly: `"timer"` or
-    /// the number of a device's line, which is raised once if the CPU could
-    /// take it. Empty means the timer.
-    random_sources: Vec<IrqSource>,
     random_seed: u64,
     /// Interrupts delivered at program points.
     inject: Vec<IrqInjectToml>,
@@ -611,10 +607,6 @@ impl IrqConfigToml {
 
     pub fn unit(&self) -> IrqUnit {
         self.unit
-    }
-
-    pub fn random_sources(&self) -> &[IrqSource] {
-        &self.random_sources
     }
 
     pub fn inject(&self) -> &[IrqInjectToml] {
@@ -744,17 +736,20 @@ impl KMiriConfigToml {
                 ));
             }
         }
-        let raised = config
+        let refused = config
             .irq
             .inject
             .iter()
             .filter(|inject| inject.mode == IrqInjectMode::Raise)
-            .map(|inject| inject.source);
-        if raised.chain(config.irq.random_sources.iter().copied()).any(|s| s == IrqSource::Ipi) {
-            return Err(format!(
-                "invalid `[irq]` in `{}`: an inter-processor interrupt that no CPU sent cannot arrive, so `source = \"ipi\"` needs `mode = \"hold\"`, and `random_sources` cannot have it",
-                path.display()
-            ));
+            .find_map(|inject| match inject.source {
+                IrqSource::Timer => None,
+                IrqSource::Ipi => Some("an inter-processor interrupt that no CPU sent cannot arrive, so `source = \"ipi\"` needs `mode = \"hold\"`".to_string()),
+                IrqSource::Line(line) => Some(format!(
+                    "an interrupt that no device raised cannot arrive, so `source = {line}` needs `mode = \"hold\"`, which delays the one that the device raises"
+                )),
+            });
+        if let Some(why) = refused {
+            return Err(format!("invalid `[irq]` in `{}`: {why}", path.display()));
         }
         if config.clock.nanos_per_basic_block() == 0 {
             return Err(format!(
@@ -859,9 +854,8 @@ impl KMiriConfigToml {
                 }
             }
         }
-        let injected = config.irq.inject.iter().map(|inject| inject.source);
-        for source in injected.chain(config.irq.random_sources.iter().copied()) {
-            if let IrqSource::Line(line) = source
+        for inject in &config.irq.inject {
+            if let IrqSource::Line(line) = inject.source
                 && !devices.iter().any(|&(_, irq, _)| irq == line)
             {
                 return Err(format!(
@@ -1266,7 +1260,6 @@ tick_interval_basic_blocks = 8
 inject_at_basic_blocks = [12, 20]
 random_injection_rate = 0.25
 random_seed = 7
-random_sources = ["timer", 5]
 trace = true
 
 [[irq.inject]]
@@ -1286,7 +1279,6 @@ block = 0
     assert_eq!(config.irq().inject_at_basic_blocks(), [12, 20]);
     assert_eq!(config.irq().random_injection_rate(), 0.25);
     assert_eq!(config.irq().random_seed(), 7);
-    assert_eq!(config.irq().random_sources(), [IrqSource::Timer, IrqSource::Line(5)]);
     assert_eq!(config.irq().inject()[0].source, IrqSource::Timer);
     assert_eq!(config.irq().inject()[1].source, IrqSource::Ipi);
     assert!(config.irq().trace());
@@ -1295,4 +1287,33 @@ block = 0
     for text in ["[irq]\nenabled = true\n", "[clint]\nbase_addr = 0x2000000\n"] {
         assert!(parse(text).unwrap_err().to_string().contains("unknown field"));
     }
+}
+
+/// Only the timer is raised by the config: a line or an IPI can only be held
+/// back.
+#[test]
+fn irq_raises_only_the_timer() {
+    let dir = std::env::temp_dir().join(format!("kmiri-irq-raise-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let config = |text: &str| {
+        let path = dir.join("kmiri.toml");
+        let device = "[[virtio_mmio_empty]]\nbase_addr = 0x10001000\nirq = 5\n";
+        fs::write(&path, format!("total_mem_size = 0x1000000\n{text}{device}")).unwrap();
+        KMiriConfigToml::new(&path)
+    };
+    let entry = "[[irq.inject]]\nfunction = \"f\"\nblock = 0\n";
+    let line =
+        "an interrupt that no device raised cannot arrive, so `source = 5` needs `mode = \"hold\"`";
+    for text in [format!("{entry}source = 5\n"), format!("{entry}source = 5\nmode = \"raise\"\n")] {
+        let err = config(&text).unwrap_err();
+        assert!(err.contains(line), "{err}");
+    }
+    let ipi = "so `source = \"ipi\"` needs `mode = \"hold\"`";
+    let err = config(&format!("{entry}source = \"ipi\"\n")).unwrap_err();
+    assert!(err.contains(ipi), "{err}");
+    // Nor can random injections be of anything else.
+    assert!(config("[irq]\nrandom_sources = [5]\n").unwrap_err().contains("unknown field"));
+    let held = config(&format!("{entry}source = 5\nmode = \"hold\"\n")).unwrap();
+    assert_eq!(held.irq().inject()[0].source, IrqSource::Line(5));
+    fs::remove_dir_all(&dir).unwrap();
 }
