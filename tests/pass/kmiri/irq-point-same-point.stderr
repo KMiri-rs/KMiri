@@ -1,3 +1,5 @@
-KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer fn=tick block=0 statement=0 occurrence=1 global_block_count=560
-KMiri IRQ: event=1 cpu=0 action=injected inject=1 mode=raise source=line5 fn=tick block=0 statement=0 occurrence=2 global_block_count=645
-KMiri IRQ: event=2 cpu=0 action=injected inject=2 mode=raise source=line6 fn=tick block=0 statement=0 occurrence=2 global_block_count=721
+KMiri IRQ: action=hold-started inject=2 source=line3 global_block_count=698
+KMiri IRQ: action=hold-started inject=1 source=line7 global_block_count=898
+KMiri IRQ: event=0 cpu=0 action=injected inject=0 mode=raise source=timer fn=tick block=0 statement=0 occurrence=1 global_block_count=996
+KMiri IRQ: event=1 cpu=0 action=injected inject=1 mode=hold source=line7 fn=tick block=0 statement=0 occurrence=2 global_block_count=1081
+KMiri IRQ: event=2 cpu=0 action=injected inject=2 mode=hold source=line3 fn=tick block=0 statement=0 occurrence=2 global_block_count=1182
