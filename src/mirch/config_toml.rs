@@ -16,6 +16,7 @@ use super::virtio_mmio::VIRTIO_MMIO_WINDOW;
 use super::virtio_mmio_empty::VirtioMmioEmptyConfigToml;
 use super::virtio_net::{VirtioNetConfigToml, parse_mac};
 use super::virtio_rng::VirtioRngConfigToml;
+use crate::snapshot::SnapshotToml;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +124,9 @@ pub struct KMiriConfigToml {
     /// (`shims/kmiri_user.rs`).
     #[serde(default)]
     user: Option<UserToml>,
+    /// Runs that share their beginning (`snapshot.rs`).
+    #[serde(default)]
+    snapshot: Option<SnapshotToml>,
 }
 
 /// `[initrd]`: a file that the boot loader puts in memory for the kernel.
@@ -613,6 +617,11 @@ impl IrqConfigToml {
         &self.inject
     }
 
+    /// Adds the entries of a branch (`snapshot.rs`).
+    pub fn add_injects(&mut self, injects: &[IrqInjectToml]) {
+        self.inject.extend_from_slice(injects);
+    }
+
     pub fn list_points(&self) -> &[String] {
         &self.list_points
     }
@@ -713,7 +722,34 @@ impl KMiriConfigToml {
                 path.display()
             ));
         }
-        for (i, inject) in config.irq.inject.iter().enumerate() {
+        if let Some(snapshot) = &mut config.snapshot {
+            snapshot
+                .check(&config.irq.inject, config.smp.num_cpus, rate > 0.0)
+                .map_err(|err| format!("invalid `[snapshot]` in `{}`: {err}", path.display()))?;
+            if config.virtio_gpu.iter().any(|gpu| gpu.screendump.is_some()) {
+                return Err(format!(
+                    "invalid `[snapshot]` in `{}`: the branches would write one `screendump` file of `[[virtio_gpu]]`",
+                    path.display()
+                ));
+            }
+            if let Some(dir) = &mut snapshot.dir {
+                // The interpreter runs in another directory than the compiler.
+                *dir = std::path::absolute(path.parent().unwrap_or(Path::new("")).join(&*dir))
+                    .map_err(|err| format!("the `dir` of `[snapshot]`: {err}"))?;
+            }
+        }
+        // Those of the branches of a `[snapshot]` as well.
+        let injects: Vec<&IrqInjectToml> = config
+            .irq
+            .inject
+            .iter()
+            .chain(config.snapshot.iter().flat_map(|snapshot| snapshot.injects()))
+            .collect();
+        for (i, inject) in injects.iter().enumerate() {
+            let entry = match i.checked_sub(config.irq.inject.len()) {
+                None => format!("`[[irq.inject]]` #{i}"),
+                Some(i) => format!("`[[snapshot.branch.inject]]` #{i}"),
+            };
             if inject.user
                 && (!inject.function.is_empty()
                     || inject.exact
@@ -722,7 +758,7 @@ impl KMiriConfigToml {
                 || !inject.user && inject.block.is_none()
             {
                 return Err(format!(
-                    "invalid `[[irq.inject]]` #{i} in `{}`: the place is either `function` with `block`, or `user = true`",
+                    "invalid {entry} in `{}`: the place is either `function` with `block`, or `user = true`",
                     path.display()
                 ));
             }
@@ -731,14 +767,12 @@ impl KMiriConfigToml {
                 || inject.occurrence == 0
             {
                 return Err(format!(
-                    "invalid `[[irq.inject]]` #{i} in `{}`: `function` and `within` must not be empty, and `occurrence` counts from 1",
+                    "invalid {entry} in `{}`: `function` and `within` must not be empty, and `occurrence` counts from 1",
                     path.display()
                 ));
             }
         }
-        let refused = config
-            .irq
-            .inject
+        let refused = injects
             .iter()
             .filter(|inject| inject.mode == IrqInjectMode::Raise)
             .find_map(|inject| match inject.source {
@@ -854,7 +888,7 @@ impl KMiriConfigToml {
                 }
             }
         }
-        for inject in &config.irq.inject {
+        for inject in &injects {
             if let IrqSource::Line(line) = inject.source
                 && !devices.iter().any(|&(_, irq, _)| irq == line)
             {
@@ -1052,6 +1086,10 @@ impl KMiriConfigToml {
 
     pub fn user(&self) -> Option<&UserToml> {
         self.user.as_ref()
+    }
+
+    pub fn snapshot(&self) -> Option<&SnapshotToml> {
+        self.snapshot.as_ref()
     }
 
     pub fn tlb_enabled(&self) -> bool {

@@ -129,11 +129,15 @@ pub fn is_in_physical_mem(ptr: *const ()) -> bool {
     #[allow(clippy::as_conversions)]
     let addr = ptr as usize;
     (physical_mem.mem as usize..physical_mem.mem as usize + total_mem_size()).contains(&addr)
-        || FRAME_MAPPINGS.lock().unwrap().iter().any(|&(base, len)| (base..base + len).contains(&addr))
+        || FRAME_MAPPINGS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(base, frames)| (*base..base + frames.len() * page_size()).contains(&addr))
 }
 
-/// The host ranges of `map_frames`: start and length.
-static FRAME_MAPPINGS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+/// The host ranges of `map_frames`: where each starts, and its frames.
+static FRAME_MAPPINGS: std::sync::Mutex<Vec<(usize, Vec<u64>)>> = std::sync::Mutex::new(Vec::new());
 
 /// Maps the frames at the physical addresses `frames` once more on the host,
 /// one after the other, and returns where: the bytes there are the bytes of
@@ -179,11 +183,102 @@ pub fn map_frames(frames: &[u64]) -> Option<*mut u8> {
                 return None;
             }
         }
-        FRAME_MAPPINGS.lock().unwrap().push((base as usize, len));
+        FRAME_MAPPINGS.lock().unwrap().push((base as usize, frames.to_vec()));
         return Some(base.cast());
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// In a process that was forked: gives it simulated physical memory of its
+/// own, with the bytes that the other process had, at the same host addresses,
+/// also where frames are mapped once more (`map_frames`). The other process must
+/// not write to its memory until this returns.
+#[cfg(target_os = "linux")]
+pub fn own_physical_mem() -> std::io::Result<()> {
+    let mem = physical_mem_mut();
+    let (old, len) = (mem.mem_fd, total_mem_size());
+    if old < 0 {
+        // Plain memory of the process, which the fork copied.
+        return Ok(());
+    }
+    let failed = |ok: bool| if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    // SAFETY: a fresh file of the same size and with the same bytes replaces
+    // the old one in every mapping, page by page at the same address, so what
+    // points there stays valid. This process has one thread.
+    unsafe {
+        let new = libc::memfd_create(c"kmiri-physical-memory".as_ptr(), libc::MFD_CLOEXEC);
+        failed(new >= 0)?;
+        failed(libc::ftruncate(new, len as libc::off_t) == 0)?;
+        for range in used_ranges(old, len) {
+            let mut at = range.start;
+            while at < range.end {
+                let n =
+                    libc::pwrite(new, mem.mem.add(at).cast(), range.end - at, at as libc::off_t);
+                failed(n > 0)?;
+                at += n as usize;
+            }
+        }
+        let map = |at: *mut u8, len: usize, offset: usize| {
+            let prot = libc::PROT_READ | libc::PROT_WRITE;
+            let flags = libc::MAP_SHARED | libc::MAP_FIXED;
+            failed(
+                libc::mmap(at.cast(), len, prot, flags, new, offset as libc::off_t)
+                    != libc::MAP_FAILED,
+            )
+        };
+        map(mem.mem, len, 0)?;
+        for (base, frames) in FRAME_MAPPINGS.lock().unwrap().iter() {
+            for (i, &frame) in frames.iter().enumerate() {
+                map((*base as *mut u8).add(i * page_size()), page_size(), frame as usize)?;
+            }
+        }
+        libc::close(old);
+        mem.mem_fd = new;
+    }
+    Ok(())
+}
+
+/// The parts of the simulated physical memory file `fd`, `len` bytes long, that
+/// were ever written. The rest is zero, and reading it would make the host
+/// allocate it.
+#[cfg(target_os = "linux")]
+fn used_ranges(fd: i32, len: usize) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    // SAFETY: the calls only move the position of the file, which nothing uses.
+    unsafe {
+        loop {
+            let start = libc::lseek(fd, at, libc::SEEK_DATA);
+            if start < 0 || start as usize >= len {
+                return ranges;
+            }
+            at = libc::lseek(fd, start, libc::SEEK_HOLE);
+            ranges.push(start as usize..at as usize);
+        }
+    }
+}
+
+/// Calls `f` with the physical address and the words of each page of the
+/// simulated physical memory that is not all zero.
+pub fn for_each_used_page(mut f: impl FnMut(u64, &[u64])) {
+    let (fd, len) = (physical_mem().mem_fd, total_mem_size());
+    #[cfg(target_os = "linux")]
+    let ranges = if fd >= 0 { used_ranges(fd, len) } else { vec![0..len] };
+    #[cfg(not(target_os = "linux"))]
+    let ranges = {
+        let _ = fd;
+        vec![0..len]
+    };
+    for paddr in ranges.into_iter().flat_map(|range| range.step_by(page_size())) {
+        // SAFETY: the page lies in the memory, which is mapped and aligned.
+        let words = unsafe {
+            std::slice::from_raw_parts(paddr_to_mem(paddr).cast::<u64>(), page_size() / 8)
+        };
+        if words.iter().any(|&word| word != 0) {
+            f(paddr as u64, words);
+        }
+    }
 }
 
 /// Undoes `map_frames` for the `pages` frames mapped at `base`.
@@ -192,7 +287,7 @@ pub fn map_frames(frames: &[u64]) -> Option<*mut u8> {
 /// Nothing uses the bytes at `base` any more.
 pub unsafe fn unmap_frames(base: *mut u8, pages: usize) {
     let len = pages * page_size();
-    FRAME_MAPPINGS.lock().unwrap().retain(|&(b, _)| b != base as usize);
+    FRAME_MAPPINGS.lock().unwrap().retain(|(b, _)| *b != base as usize);
     #[cfg(unix)]
     unsafe {
         libc::munmap(base.cast(), len);

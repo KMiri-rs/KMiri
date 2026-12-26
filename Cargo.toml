@@ -87,6 +87,11 @@ tempfile = "3"
 # See https://github.com/rust-analyzer/rust-analyzer/pull/7891
 rustc_private = true
 
+# Before `ui`: a failure there would keep it from running.
+[[test]]
+name = "snapshot"
+harness = false
+
 [[test]]
 name = "ui"
 harness = false

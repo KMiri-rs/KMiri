@@ -1183,6 +1183,7 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let ctx = ecx.read_target_usize(ctx)?;
                 let pos = ecx.read_pointer(pos)?;
                 let why = ecx.read_pointer(why)?;
+                crate::snapshot::snapshot_user_mode_reached(ecx)?;
                 if ecx.machine.user_flows.in_use() {
                     ecx.user_flow_step(ctx, pos, why)?;
                     return interp_ok(EmulateItemResult::NeedsReturn);

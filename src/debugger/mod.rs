@@ -266,9 +266,20 @@ fn frame_terminator_reached<'tcx>(
     reached_terminator(ecx)
 }
 
+static LOG_OFF: AtomicBool = AtomicBool::new(false);
+
+/// This process does not write `miri_debugger.log`: another one does (`snapshot.rs`).
+pub fn debugger_log_off() {
+    LOG_OFF.store(true, Ordering::Relaxed);
+}
+
 pub fn debugger_log(s: impl std::fmt::Display) {
     use std::fs::{File, OpenOptions};
     use std::io::Write;
+
+    if LOG_OFF.load(Ordering::Relaxed) {
+        return;
+    }
 
     static OPENED: AtomicBool = AtomicBool::new(false);
 

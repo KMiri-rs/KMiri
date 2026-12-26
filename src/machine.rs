@@ -736,6 +736,8 @@ pub struct MiriMachine<'tcx> {
     pub(crate) irq_rng: StdRng,
     /// The state of the interrupts at program points (`mirch/irq_points.rs`).
     pub(crate) irq_points: mirch::IrqPoints<'tcx>,
+    /// `[snapshot]` of the KMiri config.
+    pub(crate) snapshot: Option<Box<crate::snapshot::Snapshot<'tcx>>>,
     /// Configuration of the simulated CPUs.
     pub(crate) smp_config: SmpConfigToml,
     /// Random choices about which CPU runs next.
@@ -1045,7 +1047,11 @@ impl<'tcx> MiriMachine<'tcx> {
         let irq_rng = StdRng::seed_from_u64(irq_config.random_seed());
         let smp_config =
             config.kmiri_toml.as_ref().map(|toml| toml.smp().clone()).unwrap_or_default();
-        let irq_points = mirch::IrqPoints::new(&irq_config, &smp_config);
+        let snapshot = config.kmiri_toml.as_ref().and_then(|toml| toml.snapshot());
+        let mut irq_points = mirch::IrqPoints::new(&irq_config, &smp_config);
+        if let Some(i) = snapshot.and_then(|snapshot| snapshot.only_inject()) {
+            irq_points.only_inject(i, &irq_config);
+        }
         let devices = config
             .kmiri_toml
             .as_ref()
@@ -1208,6 +1214,8 @@ impl<'tcx> MiriMachine<'tcx> {
             irq_active: FxHashMap::default(),
             irq_rng,
             irq_points,
+            snapshot: snapshot
+                .map(|snapshot| Box::new(crate::snapshot::Snapshot::new(snapshot))),
             smp_config,
             smp_rng,
             irq_entry: None,
@@ -2642,6 +2650,7 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         ecx.machine.basic_block_count += 1u64; // a u64 that is only incremented by 1 will "never" overflow
+        crate::snapshot::record_step(ecx);
         mirch::advance_due_devices(ecx)?;
         ecx.machine.wake_user_runs();
         ecx.machine.since_gc += 1;

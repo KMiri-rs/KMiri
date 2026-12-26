@@ -50,6 +50,7 @@ use std::ops::Range;
 use rustc_abi::{Align, ExternAbi, Size};
 use rustc_data_structures::fx::FxHashSet;
 use rustc_middle::query::TyCtxtAt;
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
@@ -89,6 +90,11 @@ const ACCESS: u64 = 3;
 pub struct UserFlows {
     /// The functions with an address in user mode.
     functions: Vec<Function>,
+    /// Of the programs that may start anywhere (`Function::any`), the one that
+    /// does is that whose name contains this (`start_program`).
+    program: Option<String>,
+    /// It did.
+    program_started: bool,
     flows: Vec<Flow>,
     /// The flows of each user context: the program, and the handlers on top of
     /// it, the one that runs last.
@@ -196,6 +202,18 @@ impl UserFlows {
     /// Whether a program of this machine is a Rust function.
     pub(crate) fn in_use(&self) -> bool {
         !self.functions.is_empty()
+    }
+
+    /// Of the programs that may start anywhere, the one whose name contains
+    /// `program` does from now on.
+    pub(crate) fn start_program(&mut self, program: &str) {
+        self.program = Some(program.to_owned());
+        self.program_started = false;
+    }
+
+    /// Whether `start_program` had no effect: no such program started.
+    pub(crate) fn program_missed(&self) -> bool {
+        self.program.is_some() && !self.program_started
     }
 
     /// The flow that CPU `cpu` runs, if `thread`, which runs on it, is one.
@@ -357,17 +375,23 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
         let flows = &this.machine.user_flows;
         let known = flows.contexts.contains_key(&ctx);
-        let function = flows
-            .functions
-            .iter()
-            .find(|f| !f.any && f.addr == pc)
-            .or_else(|| flows.functions.iter().find(|f| f.any && !known));
+        let mut function = flows.functions.iter().find(|f| !f.any && f.addr == pc);
+        if function.is_none() && !known {
+            function = match &flows.program {
+                Some(program) => {
+                    let i = this.user_program_called(program)?;
+                    Some(&flows.functions[i])
+                }
+                None => flows.functions.iter().find(|f| f.any),
+            };
+        }
         let Some(&Function { func, entry, any, .. }) = function else {
             throw_machine_stop!(TerminationInfo::Abort(format!(
                 "the kernel resumes a user context ({ctx:#x}) at {pc:#x}, which is no stop of a program and the address of no function"
             )));
         };
         let handler = known && !entry && !any;
+        this.machine.user_flows.program_started |= any;
         // The arguments of a handler, or what the kernel starts a program with.
         let words: [u64; 4] = this.uf_read(pos, POS_VALUES)?;
         let word = this.pointer_size();
@@ -400,6 +424,27 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         };
         eprintln!("[kmiri user] flow {}: starts, {what}", this.machine.user_flows.flows.len());
         this.user_flow_start(ctx, Child { func, data }, pos, why)
+    }
+
+    /// The program that may start anywhere whose name contains `program`: its
+    /// place in `functions`.
+    fn user_program_called(&self, program: &str) -> InterpResult<'tcx, usize> {
+        let this = self.eval_context_ref();
+        let mut found = Vec::new();
+        for (i, f) in this.machine.user_flows.functions.iter().enumerate().filter(|(_, f)| f.any) {
+            let name = with_no_trimmed_paths!(this.get_ptr_fn(f.func)?.as_instance()?.to_string());
+            if name.contains(program) {
+                found.push(i);
+            }
+        }
+        match found[..] {
+            [i] => interp_ok(i),
+            _ =>
+                throw_machine_stop!(TerminationInfo::Abort(format!(
+                    "`[snapshot]`: {} of the programs that may start anywhere have a name that contains `{program}`, not one",
+                    found.len()
+                ))),
+        }
     }
 
     /// The flows `over`, which are stopped, never run again.
@@ -728,6 +773,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// injected there, or, if `pending`, for one that is pending.
     fn user_flow_point(&mut self, cpu: usize, pending: bool) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
+        crate::snapshot::snapshot_point_reached(this, false)?;
         let mut irq = mirch::irq_point_reached(this, cpu, false, /* user */ true)?;
         mirch::smp_switch_point_reached(this, cpu, false);
         if irq.is_none()
