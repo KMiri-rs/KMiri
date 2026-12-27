@@ -721,6 +721,19 @@ X_KERNEL_MODE ?= test
 x-kernel:
 	$(X_KERNEL_RUNNER) $(X_KERNEL_MODE)
 
+# Boot ArceOS or select a single boot check with ARCEOS_MODE.
+ARCEOS_BOARD := $(PROJ)/tgoskits/os/arceos/kmiri
+.PHONY: arceos
+arceos: export ARCEOS_MODE ?= run
+arceos:
+	@cd "$(ARCEOS_BOARD)" || exit 1; \
+	case "$$ARCEOS_MODE" in \
+		run) ./run.sh ;; \
+		check) ./run.sh check ;; \
+		stacked|tree|uaf) ./test-boot.sh "$$ARCEOS_MODE" ;; \
+		*) echo "ARCEOS_MODE must be run, check, stacked, tree or uaf" >&2; exit 2 ;; \
+	esac
+
 MIRI_TEST_NAME := debugger_test
 MIRI_TEST_FILE := tests/pass/$(MIRI_TEST_NAME).rs
 __KMIRI_DIR_TARGET := $(PROJ)/kmiri/target
