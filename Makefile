@@ -737,6 +737,11 @@ arceos:
 		*) echo "ARCEOS_MODE must be run, check, stacked, tree or uaf" >&2; exit 2 ;; \
 	esac
 
+# Run one initramfs case through the StarryOS kernel and the KMiri user ABI.
+.PHONY: starryos
+starryos:
+	@cd "$(PROJ)/tgoskits/os/StarryOS/kmiri" && ./run.sh "$${TEST:-pid1-fault}"
+
 MIRI_TEST_NAME := debugger_test
 MIRI_TEST_FILE := tests/pass/$(MIRI_TEST_NAME).rs
 __KMIRI_DIR_TARGET := $(PROJ)/kmiri/target
