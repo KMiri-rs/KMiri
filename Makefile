@@ -721,12 +721,15 @@ X_KERNEL_MODE ?= test
 x-kernel:
 	$(X_KERNEL_RUNNER) $(X_KERNEL_MODE)
 
-# Boot ArceOS or select a single boot check with ARCEOS_MODE.
+# Boot ArceOS, or use TEST=list / TEST=task-sleep to select kernel tests.
 ARCEOS_BOARD := $(PROJ)/tgoskits/os/arceos/kmiri
 .PHONY: arceos
 arceos: export ARCEOS_MODE ?= run
 arceos:
 	@cd "$(ARCEOS_BOARD)" || exit 1; \
+	if [ -n "$$TEST" ]; then \
+		exec ./suite.sh "$$TEST"; \
+	fi; \
 	case "$$ARCEOS_MODE" in \
 		run) ./run.sh ;; \
 		check) ./run.sh check ;; \
