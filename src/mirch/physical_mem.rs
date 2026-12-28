@@ -402,26 +402,7 @@ pub fn dealloc_pages<'tcx>(
     let (start, end) = (paddr as u64, (paddr + page_size() * count) as u64);
     this.unjoin_blocks_on(start, end)?;
     this.no_mapped_block_on(start, end)?;
-    let ended: Vec<(u64, AllocId, u64)> = {
-        let global_state = this.machine.alloc_addresses.borrow();
-        global_state
-            .objects
-            .range(..end)
-            .rev()
-            // Objects do not overlap: none before the first one that ends
-            // before `start` reaches the pages.
-            .take_while(|(base, (len, _))| **base + (*len).max(1) > start)
-            .map(|(&base, &(len, id))| (base, id, len))
-            .collect()
-    };
-    for (base, alloc_id, len) in ended {
-        let addr = {
-            let mut global_state = this.machine.alloc_addresses.borrow_mut();
-            global_state.objects.remove(&base);
-            global_state.object_addrs[&alloc_id]
-        };
-        this.free_object(Pointer::new(None, Size::from_bytes(addr)), alloc_id, len)?;
-    }
+    this.end_objects_on(start, end)?;
 
     // So does what is on the freed pages of a pool of `kern_miri_pool_born`.
     this.end_dyn_pool_range(start, end)?;
