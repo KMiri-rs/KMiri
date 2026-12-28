@@ -808,6 +808,8 @@ pub struct MiriMachine<'tcx> {
     /// Whether Miri artificially introduces short reads/writes on file descriptors.
     pub short_fd_operations: bool,
 
+    /// Set before the debugger handle is installed, including during startup.
+    pub(crate) collect_debugger_history: bool,
     /// Optional interactive debugger handle.
     pub debugger: Option<crate::debugger::MiriDebuggerHandle<'tcx>>,
 
@@ -1271,6 +1273,7 @@ impl<'tcx> MiriMachine<'tcx> {
             stack_frames: Default::default(),
             ended_thread_local: Default::default(),
             pt_checker: None,
+            collect_debugger_history: config.debugger,
             debugger: None,
             debugger_output: RefCell::new(Vec::new()),
             exit_called: false,
