@@ -80,9 +80,13 @@ pub struct SnapshotToml {
     #[serde(default)]
     each_inject: bool,
     /// Where the output of each branch goes: `<dir>/<branch>.log`, and a line
-    /// for each in `<dir>/results.tsv`: how it ended, how long it ran and the
+    /// for each in `<dir>/results.tsv`: how it ended, `collected_ms`, and the
     /// basic block at which it started. The last line is the base run's, whose exit
-    /// status there does not count the branches'. A relative path is taken from the
+    /// status there does not count the branches'. `collected_ms` is not how long
+    /// the branch ran: it is the time from its start until the base run found that
+    /// it had ended, which it looks for only while it waits: when `jobs`
+    /// branches run, and when its own run is over. In the base run's line it is how long that
+    /// ran, with the waits for branches meanwhile. A relative path is taken from the
     /// directory of the configuration file. Without it, the base run prints
     /// the output of a branch, both streams on standard error, when the branch ends.
     #[serde(default)]
@@ -694,7 +698,7 @@ pub fn run<'tcx>(
             std::fs::create_dir_all(dir)?;
             if config.only.is_none() {
                 let mut results = File::create(dir.join("results.tsv"))?;
-                writeln!(results, "branch\texit\tms\tblock")?;
+                writeln!(results, "branch\texit\tcollected_ms\tblock")?;
                 process(|p| p.results = Some(results));
             }
             std::io::Result::Ok(())
