@@ -228,6 +228,7 @@ use std::collections::BTreeMap;
 
 use rustc_abi::Size;
 
+use crate::concurrency::data_race::UserAccess;
 use crate::*;
 
 /// The first program position KMiri gives out (see the module documentation):
@@ -1183,29 +1184,39 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 if write {
                     match at {
                         UserBytes::Allocation(ptr) => {
-                            this.set_user_act(true);
+                            this.set_user_act(Some(UserAccess::Plain));
                             let written =
                                 this.write_bytes_ptr(ptr, data[off..off + n].iter().copied());
-                            this.set_user_act(false);
+                            this.set_user_act(None);
                             written?
                         }
-                        UserBytes::Physical(paddr) =>
-                            mirch::physical_write_bytes(paddr, &data[off..off + n], this)?,
+                        UserBytes::Physical(paddr) => {
+                            this.set_user_act(Some(UserAccess::Plain));
+                            let written =
+                                mirch::physical_write_bytes(paddr, &data[off..off + n], this);
+                            this.set_user_act(None);
+                            written?
+                        }
                     }
                 } else {
                     let got = match at {
                         UserBytes::Allocation(ptr) => {
-                            this.set_user_act(true);
+                            this.set_user_act(Some(UserAccess::Plain));
                             let read = this
                                 .read_bytes_ptr_strip_provenance(ptr, Size::from_bytes(n))
                                 .map(|bytes| bytes.to_vec());
-                            this.set_user_act(false);
+                            this.set_user_act(None);
                             read?
                         }
-                        // SAFETY: `untyped_paddr` checked that the bytes lie in
-                        // the simulated physical memory.
-                        UserBytes::Physical(paddr) =>
-                            unsafe { std::slice::from_raw_parts(mirch::paddr_to_mem(paddr), n) }.to_vec(),
+                        UserBytes::Physical(paddr) => {
+                            this.set_user_act(Some(UserAccess::Plain));
+                            mirch::raw_read(this, paddr, n);
+                            this.set_user_act(None);
+                            // SAFETY: `untyped_paddr` checked that the bytes lie in
+                            // the simulated physical memory.
+                            unsafe { std::slice::from_raw_parts(mirch::paddr_to_mem(paddr), n) }
+                                .to_vec()
+                        }
                     };
                     if load {
                         loaded.extend_from_slice(&got);

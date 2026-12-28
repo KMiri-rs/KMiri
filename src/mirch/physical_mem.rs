@@ -5,10 +5,9 @@ use rustc_abi::{Align, Size};
 use rustc_middle::mir::interpret::{CheckInAllocMsg, alloc_range};
 use rustc_middle::ty::{self, Mutability, Ty};
 
-use super::{PageFaultCause, PageTable, StaleTlbUse, TlbState};
+use super::{PageFaultCause, PageTable, RawClocks, StaleTlbUse, TlbState};
 use super::config::*;
 use crate::alloc::MiriAllocParams;
-use crate::concurrency::VClock;
 use crate::mirch::config;
 use crate::*;
 
@@ -309,6 +308,9 @@ pub fn create_allocation_at(
     params: MiriAllocParams,
 ) -> Allocation<Provenance, (), MiriAllocBytes> {
     unsafe {
+        // From now on the race detector has the clocks of these bytes with the allocation,
+        // where they start anew.
+        physical_mem_mut().raw_clocks.clear(paddr as u64..(paddr + layout.size()) as u64);
         let start = paddr_to_mem(paddr);
         let buffer = std::slice::from_raw_parts(start, layout.size());
         let mut allocation = Allocation::<Provenance, (), MiriAllocBytes>::from_bytes(
@@ -423,7 +425,10 @@ pub fn dealloc_pages<'tcx>(
         this.free_object(Pointer::new(None, Size::from_bytes(addr)), alloc_id, len)?;
     }
 
-    // So does what is on the freed pages of a pool of `kern_miri_pool_born`.
+    // So do the user views of them: what a view holds goes back to its frames.
+    this.end_user_views_on(start, end)?;
+
+    // And what is on the freed pages of a pool of `kern_miri_pool_born`.
     this.end_dyn_pool_range(start, end)?;
 
     // And a thread whose stack is on the freed pages.
@@ -674,6 +679,7 @@ pub fn kernel_copy<'tcx>(
             (alloc.get_bytes_unchecked(range).to_vec(), alloc.init_mask().prepare_copy(range))
         } else {
             let paddr = untyped_paddr(this, s, n, false)?;
+            mirch::raw_read(this, paddr, n);
             let offset = paddr % page_size;
             let mask = &physical_mem().init_masks[&(paddr - offset)];
             let range = (offset..offset + n).into();
@@ -702,6 +708,7 @@ pub fn kernel_copy<'tcx>(
                 );
             }
             mask.init_mask_apply_copy(init, (offset..offset + n).into(), 1);
+            mirch::raw_written(this, paddr, n);
         }
     }
     interp_ok(())
@@ -856,6 +863,7 @@ pub fn physical_write_bytes<'tcx>(
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), actual_ptr, bytes.len());
     }
+    mirch::raw_written(ecx, paddr, bytes.len());
     // Mark the touched bytes initialized in their pages' init-mask
     // shadows; a range may span several pages.
     let page_size = mirch::page_size();
@@ -904,8 +912,7 @@ pub fn check_page_state<'tcx>(paddr: usize, page_state: PageState) -> InterpResu
 
 /// Sets the page state of the page at `paddr`.
 pub fn set_page_state(paddr: usize, page_state: PageState) {
-    let index = paddr / page_size();
-    physical_mem_mut().page_states[index] = page_state;
+    physical_mem_mut().set_page_state(paddr, page_state);
 }
 
 /// Sets the root page table of the CPU that executes.
@@ -1042,10 +1049,8 @@ pub struct PhysicalMemory {
     cpu: usize,
     /// The TLBs of the CPUs, if they have one (`enable_tlb`).
     tlb: Option<std::cell::RefCell<TlbState>>,
-    /// For each physical address of untyped memory that an atomic access
-    /// (`kernel_atomic_u32`) has written, the clock its writers released, so
-    /// that later atomic accesses there synchronize with them as on hardware.
-    pub untyped_atomic_clocks: BTreeMap<u64, VClock>,
+    /// What atomic accesses to untyped memory released.
+    pub raw_clocks: RawClocks,
 }
 
 impl PhysicalMemory {
@@ -1059,7 +1064,7 @@ impl PhysicalMemory {
             page_tables: BTreeMap::new(),
             cpu: 0,
             tlb: None,
-            untyped_atomic_clocks: BTreeMap::new(),
+            raw_clocks: RawClocks::new(),
         }
     }
 
@@ -1157,7 +1162,7 @@ impl PhysicalMemory {
             page_tables: BTreeMap::new(),
             cpu: 0,
             tlb: None,
-            untyped_atomic_clocks: BTreeMap::new(),
+            raw_clocks: RawClocks::new(),
         }
     }
 }
@@ -1185,6 +1190,9 @@ impl PhysicalMemory {
     pub fn set_page_state(&mut self, paddr: usize, page_state: PageState) {
         let index = paddr / page_size();
         self.page_states[index] = page_state;
+        // The page starts a new life, and nothing in it synchronizes with the last one.
+        let page = (index * page_size()) as u64;
+        self.raw_clocks.clear(page..page + page_size() as u64);
     }
 }
 
@@ -1401,12 +1409,10 @@ pub fn volatile_on_untyped<'tcx>(
 /// Otherwise, if the four bytes lie on untyped pages, they are read (and
 /// possibly written) through `kernel_copy`, like a volatile access there: the
 /// value must be initialized, and no data race is checked on raw bytes, as for
-/// any other access to untyped pages. The access still synchronizes like a
-/// sequentially consistent one: it acquires what earlier successful
-/// compare-exchanges of that physical address released, and a successful
-/// compare-exchange releases into it. Clocks are kept when a page is freed, so a
-/// reused page may synchronize more than on hardware; that can hide a data race
-/// but never report one that is not there.
+/// any other access to untyped pages. The access still synchronizes: it acquires
+/// what the atomic writes of these bytes released, those of user programs
+/// among them, and a successful compare-exchange releases into them
+/// (`raw_clocks.rs`).
 pub fn kernel_atomic_u32<'tcx>(
     this: &mut MiriInterpCx<'tcx>,
     ptr: Pointer,
@@ -1415,10 +1421,8 @@ pub fn kernel_atomic_u32<'tcx>(
     let layout = this.machine.layouts.u32;
     if on_untyped_page(this, ptr, 4) {
         this.check_ptr_align(ptr, layout.align)?;
-        let paddr = this.kernel_vaddr_to_paddr(ptr.addr().bytes()).unwrap();
-        if let Some(clock) = physical_mem().untyped_atomic_clocks.get(&paddr).cloned() {
-            this.acquire_clock(&clock)?;
-        }
+        let paddr = this.kernel_vaddr_to_paddr(ptr.addr().bytes()).unwrap() as usize;
+        mirch::raw_load_acquire(this, paddr, 4)?;
         let kind = MiriMemoryKind::Machine.into();
         let tmp = this.allocate(layout, kind)?;
         kernel_copy(this, tmp.ptr(), ptr, 4)?;
@@ -1430,11 +1434,9 @@ pub fn kernel_atomic_u32<'tcx>(
             && current == expected
         {
             this.write_scalar(Scalar::from_u32(new), &tmp)?;
+            let before = physical_mem().raw_clocks.within(paddr as u64..paddr as u64 + 4);
             kernel_copy(this, ptr, tmp.ptr(), 4)?;
-            // A read-modify-write continues the release sequence: join, not replace.
-            this.release_clock(|clock| {
-                physical_mem_mut().untyped_atomic_clocks.entry(paddr).or_default().join(clock)
-            })?;
+            mirch::raw_rmw_release(this, paddr, 4, before)?;
         }
         this.deallocate_ptr(tmp.ptr(), None, kind)?;
         return interp_ok(current);

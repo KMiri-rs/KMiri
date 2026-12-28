@@ -2395,13 +2395,18 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
             GlobalDataRaceHandler::None => {}
             GlobalDataRaceHandler::Genmc(genmc_ctx) =>
                 genmc_ctx.memory_load(machine, ptr.addr(), range.size)?,
-            GlobalDataRaceHandler::Vclocks(_data_race) => {
+            GlobalDataRaceHandler::Vclocks(global) => {
                 let _trace = enter_trace_span!(data_race::before_memory_read);
-                let AllocDataRaceHandler::Vclocks(data_race, _weak_memory) = &alloc_extra.data_race
+                let AllocDataRaceHandler::Vclocks(data_race, weak_memory) = &alloc_extra.data_race
                 else {
                     unreachable!();
                 };
                 data_race.read_non_atomic(alloc_id, range, NaReadType::Read, None, machine)?;
+                if let Some(weak_memory) = weak_memory
+                    && global.outside_act()
+                {
+                    weak_memory.outside_load(range, global, &machine.threads);
+                }
             }
         }
         if let Some(borrow_tracker) = &alloc_extra.borrow_tracker {

@@ -1,0 +1,32 @@
+[kmiri user] flow 0: starts, a program
+[kmiri user] flow 0: syscall ID(0x0, 0x7, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 2 returned 0
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: starts, a program
+[kmiri user] flow 1: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+error: Undefined Behavior: Data race detected between (1) non-atomic write on thread `unnamed-ID` and (2) non-atomic read on thread `main` at ALLOC
+  --> tests/fail/kmiri/../../../dev/test_utils/user_flow_paging.rs:LL:CC
+   |
+LL |     unsafe { DATA[i] }
+   |              ^^^^^^^ (2) just happened here
+   |
+help: and (1) occurred earlier here
+  --> tests/fail/kmiri/../../../dev/test_utils/user_flow_paging.rs:LL:CC
+   |
+LL |     unsafe { DATA[i] = value };
+   |              ^^^^^^^^^^^^^^^
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   = note: this is on thread `main`
+   = note: stack backtrace:
+           0: user_flow_paging::get
+               at tests/fail/kmiri/../../../dev/test_utils/user_flow_paging.rs:LL:CC
+           1: user_flow_paging::run
+               at tests/fail/kmiri/../../../dev/test_utils/user_flow_paging.rs:LL:CC
+           2: main
+               at tests/fail/kmiri/user-flow-race-untyped.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
