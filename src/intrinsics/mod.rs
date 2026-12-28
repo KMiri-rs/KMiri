@@ -69,7 +69,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         }
 
         // See if the core engine can handle this intrinsic.
-        if ecx.eval_intrinsic(instance, args, dest, ret)? {
+        ecx.machine.materializing_caller_location = ecx.machine.kmiri_toml.is_some()
+            && ecx.tcx.item_name(instance.def_id()) == sym::caller_location;
+        let handled = ecx.eval_intrinsic(instance, args, dest, ret);
+        ecx.machine.materializing_caller_location = false;
+        if handled? {
             if handed_over {
                 ecx.thread_to_devices(false);
             }

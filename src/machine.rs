@@ -817,6 +817,8 @@ pub struct MiriMachine<'tcx> {
     pub debugger_output: RefCell<Vec<(bool, String)>>,
 
     pub kmiri_toml: Option<Box<KMiriConfigToml>>,
+    /// Set only while rustc materializes the result of the caller_location intrinsic.
+    pub(crate) materializing_caller_location: bool,
 
     /// The devices of the KMiri config on the device bus (`mirch/bus.rs`), by
     /// the address of their registers. A slot is empty while its device acts.
@@ -1173,6 +1175,7 @@ impl<'tcx> MiriMachine<'tcx> {
                 }
                 map
             },
+            materializing_caller_location: false,
             kmiri_toml: config.kmiri_toml.as_ref().map(|val | Box::new( val.clone())),
             devices,
             console: None,
@@ -2144,6 +2147,20 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         kind: Option<MemoryKind>,
     ) -> InterpResult<'tcx, interpret::Pointer<Provenance>> {
         let kind = kind.expect("we set our GLOBAL_KIND so this cannot be None");
+        // rustc creates a fresh immutable Location for each evaluation, even
+        // in a loop at a single call site. Reuse equal constants in the fixed
+        // kernel image before assigning addresses or creating root tags.
+        let ptr = if ecx.machine.materializing_caller_location
+            && kind == MiriMemoryKind::Global.into()
+            && let Some(GlobalAlloc::Memory(mem)) =
+                ecx.tcx.try_get_global_alloc(ptr.provenance.alloc_id())
+            && !mem.inner().mutability.is_mut()
+        {
+            let id = ecx.tcx.reserve_and_set_memory_dedup(mem, CTFE_ALLOC_SALT);
+            ptr.map_provenance(|p| CtfeProvenance::from_parts((id, p.immutable(), p.shared_ref())))
+        } else {
+            ptr
+        };
         let alloc_id = ptr.provenance.alloc_id();
 
         if let Some(&elem) = ecx.machine.link_section_statics.get(&alloc_id) {
