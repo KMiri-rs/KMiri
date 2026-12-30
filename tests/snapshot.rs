@@ -6,7 +6,7 @@
 //! agree in the hashes, the output and the exit status. The programs are in
 //! `tests/snapshot/`.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -264,7 +264,7 @@ fn run_case(case: &Case, dir: &Path) -> Result<(), String> {
     let forked = dir.join("forked");
     let results = read(forked.join("results.tsv")).map_err(context)?;
     let base_steps = read(forked.join("base.steps")).map_err(context)?;
-    let mut memories = HashSet::new();
+    let mut memories = BTreeSet::new();
     let mut failed = false;
     for (i, (branch, end)) in case.ends.iter().enumerate() {
         let err = |err: String| Err(context(format!("branch {branch}: {err}")));
