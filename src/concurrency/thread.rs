@@ -798,6 +798,13 @@ impl<'tcx> ThreadManager<'tcx> {
         self.thread_local_allocs.get(&(def_id, self.active_thread)).cloned()
     }
 
+    /// Only the interpreter thread running this user flow may use its TLS.
+    pub(crate) fn tls_owner(&self, id: AllocId) -> Option<ThreadId> {
+        self.thread_local_allocs.iter().find_map(|(&(_, tid), ptr)| {
+            (ptr.provenance.get_alloc_id() == Some(id)).then_some(tid)
+        })
+    }
+
     /// Set the pointer for the allocation of the given thread local
     /// static for the active thread.
     ///

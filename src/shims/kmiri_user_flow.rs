@@ -283,6 +283,14 @@ pub fn check_user_flow_memory<'tcx>(
     {
         return interp_ok(());
     }
+    if let Some(owner) = threads.tls_owner(alloc_id) {
+        if owner == threads.active_thread() {
+            return interp_ok(());
+        }
+        throw_machine_stop!(TerminationInfo::UserProgram(
+            "access to thread-local storage of another thread".into()
+        ));
+    }
     if flows.flows.iter().any(|flow| flow.heap.contains(&alloc_id)) {
         throw_machine_stop!(TerminationInfo::UserProgram(
             "access to the private heap of another user flow".into()
