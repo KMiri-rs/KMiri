@@ -1042,6 +1042,9 @@ impl<'tcx> MiriMachine<'tcx> {
 
     /// For debugger: fetch the function name.
     pub fn debugger_fn_name(&self) -> String {
+        if !self.collect_debugger_history {
+            return String::new();
+        }
         self.threads
             .active_thread_ref()
             .last_frame()

@@ -721,6 +721,27 @@ X_KERNEL_MODE ?= test
 x-kernel:
 	$(X_KERNEL_RUNNER) $(X_KERNEL_MODE)
 
+# Boot ArceOS, or use TEST=list / TEST=task-sleep to select kernel tests.
+ARCEOS_BOARD := $(PROJ)/tgoskits/os/arceos/kmiri
+.PHONY: arceos
+arceos: export ARCEOS_MODE ?= run
+arceos:
+	@cd "$(ARCEOS_BOARD)" || exit 1; \
+	if [ -n "$$TEST" ]; then \
+		exec ./suite.sh "$$TEST"; \
+	fi; \
+	case "$$ARCEOS_MODE" in \
+		run) ./run.sh ;; \
+		check) ./run.sh check ;; \
+		stacked|tree|uaf) ./test-boot.sh "$$ARCEOS_MODE" ;; \
+		*) echo "ARCEOS_MODE must be run, check, stacked, tree or uaf" >&2; exit 2 ;; \
+	esac
+
+# Run one initramfs case through the StarryOS kernel and the KMiri user ABI.
+.PHONY: starryos
+starryos:
+	@cd "$(PROJ)/tgoskits/os/StarryOS/kmiri" && ./run.sh "$${TEST:-pid1-fault}"
+
 MIRI_TEST_NAME := debugger_test
 MIRI_TEST_FILE := tests/pass/$(MIRI_TEST_NAME).rs
 __KMIRI_DIR_TARGET := $(PROJ)/kmiri/target
