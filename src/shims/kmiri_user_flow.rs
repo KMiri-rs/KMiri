@@ -32,7 +32,7 @@
 //!
 //! # What is whose
 //!
-//! The locals of a flow are no user memory: no page table maps them. User
+//! No user page table maps a flow’s private stack or Rust heap. Shared user
 //! memory is reached with `kern_miri_u_load`, `kern_miri_u_store` and
 //! `kern_miri_u_cas` alone, which look the address up with the rights of user
 //! mode. An error of the program (a failed assertion, undefined behavior, an
@@ -259,7 +259,7 @@ impl VisitProvenance for UserFlows {
 }
 
 /// The active thread accesses `alloc_id`, at `addr`. A flow may only do so to
-/// its own locals and to constants: what else there is, is the kernel's.
+/// its own stack and heap, interpreter-provided inputs, and constants.
 pub fn check_user_flow_memory<'tcx>(
     tcx: TyCtxtAt<'tcx>,
     machine: &MiriMachine<'tcx>,
@@ -282,6 +282,11 @@ pub fn check_user_flow_memory<'tcx>(
         })
     {
         return interp_ok(());
+    }
+    if flows.flows.iter().any(|flow| flow.heap.contains(&alloc_id)) {
+        throw_machine_stop!(TerminationInfo::UserProgram(
+            "access to the private heap of another user flow".into()
+        ));
     }
     throw_machine_stop!(TerminationInfo::UserProgram(format!(
         "it accesses {addr:#x}, which is memory of the kernel"
