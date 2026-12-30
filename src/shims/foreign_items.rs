@@ -1191,6 +1191,24 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 ecx.kmiri_user_step(ctx, pos, why)?;
             }
             // User programs that are Rust functions: `kmiri_user_flow.rs`.
+            "kern_miri_u_active" => {
+                let [] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                ecx.write_scalar(Scalar::from_bool(ecx.in_user_flow()), dest)?;
+            }
+            "kern_miri_u_alloc" => {
+                let [size, align] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let size = ecx.read_target_usize(size)?;
+                let align = ecx.read_target_usize(align)?;
+                let ptr = ecx.user_alloc(size, align)?;
+                ecx.write_pointer(ptr, dest)?;
+            }
+            "kern_miri_u_dealloc" => {
+                let [ptr, size, align] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ptr = ecx.read_pointer(ptr)?;
+                let size = ecx.read_target_usize(size)?;
+                let align = ecx.read_target_usize(align)?;
+                ecx.user_dealloc(ptr, size, align)?;
+            }
             "kern_miri_u_call" => {
                 let [nr, args, ret] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
