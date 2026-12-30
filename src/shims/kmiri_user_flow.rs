@@ -54,6 +54,7 @@ use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
+use crate::shims::alloc::EvalContextExt as _;
 use crate::concurrency::VClock;
 use crate::concurrency::thread::Stack;
 use crate::*;
@@ -139,6 +140,8 @@ struct Flow {
     /// Its stack, and the addresses of that.
     stack_ptr: Pointer,
     stack: Range<u64>,
+    /// Interpreter-side Rust buffers. Unlike UPtr memory these are never shared.
+    heap: FxHashSet<AllocId>,
     /// The stop it is at.
     label: u64,
     stop: Stop,
@@ -272,6 +275,7 @@ pub fn check_user_flow_memory<'tcx>(
         return interp_ok(());
     };
     if flows.flows[k].stack.contains(&addr)
+        || flows.flows[k].heap.contains(&alloc_id)
         || flows.own.contains(&alloc_id)
         || tcx.try_get_global_alloc(alloc_id).is_some_and(|alloc| {
             alloc.mutability(*tcx, ty::TypingEnv::fully_monomorphized()).is_not()
@@ -555,12 +559,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let this = self.eval_context_mut();
         // Among the objects that the interpreter makes itself: memory that no
         // kernel hands out.
+        let stack_size = this.machine.kmiri_toml.as_ref()
+            .and_then(|t| t.user_stack_size).unwrap_or(STACK_SIZE);
         let stack = match this.machine.user_flows.free_stacks.pop() {
             Some(stack) => stack,
             None => {
                 let new = this
                     .allocate_ptr(
-                        Size::from_bytes(STACK_SIZE),
+                        Size::from_bytes(stack_size),
                         Align::from_bytes(0x1000).unwrap(),
                         MiriMemoryKind::Machine.into(),
                         AllocInit::Uninit,
@@ -569,7 +575,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let Ok(new) = new else {
                     let live = this.machine.user_flows.contexts.values().flatten().count();
                     throw_unsup_format!(
-                        "KMiri: the configuration leaves no room for the stack ({STACK_SIZE:#x} bytes) of another user program, with {live} programs, threads and handlers there: reserve more at the top of memory with `[[memory_map]]`"
+                        "KMiri: the configuration leaves no room for the stack ({stack_size:#x} bytes) of another user program, with {live} programs, threads and handlers there: reserve more at the top of memory with `[[memory_map]]`"
                     );
                 };
                 new.into()
@@ -584,14 +590,15 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             ExternAbi::Rust,
             data,
             this.machine.layouts.unit,
-            Some(Stack::Range { start, end: start + STACK_SIZE as usize }),
+            Some(Stack::Range { start, end: start + stack_size as usize }),
         )?;
         let k = this.machine.user_flows.flows.len();
         this.machine.threads.set_thread_name(thread, format!("user flow {k}").into_bytes());
         this.machine.user_flows.flows.push(Flow {
             thread,
             stack_ptr: stack,
-            stack: start as u64..start as u64 + STACK_SIZE,
+            heap: FxHashSet::default(),
+            stack: start as u64..start as u64 + stack_size,
             label: 0,
             stop: Stop::Running,
             arrives: true,
@@ -798,6 +805,35 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             Some(k) => interp_ok(k),
             None => throw_unsup_format!("`{name}` is for user programs, but the kernel calls it"),
         }
+    }
+
+    fn user_alloc(&mut self, size: u64, align: u64) -> InterpResult<'tcx, Pointer> {
+        let this = self.eval_context_mut();
+        let k = this.user_flow_of("kern_miri_u_alloc")?;
+        this.check_rust_alloc_request(size, align)?;
+        let ptr: Pointer = this.allocate_ptr(
+            Size::from_bytes(size),
+            Align::from_bytes(align).unwrap(),
+            MiriMemoryKind::Rust.into(),
+            AllocInit::Uninit,
+        )?.into();
+        let id = ptr.provenance.unwrap().get_alloc_id().unwrap();
+        this.machine.user_flows.flows[k].heap.insert(id);
+        interp_ok(ptr)
+    }
+
+    fn user_dealloc(&mut self, ptr: Pointer, size: u64, align: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let k = this.user_flow_of("kern_miri_u_dealloc")?;
+        this.check_rust_alloc_request(size, align)?;
+        let Some(id) = ptr.provenance.and_then(|p| p.get_alloc_id())
+            .filter(|id| this.machine.user_flows.flows[k].heap.contains(id))
+        else {
+            throw_machine_stop!(TerminationInfo::UserProgram("free of memory outside the active user heap".into()));
+        };
+        this.deallocate_ptr(ptr, Some((Size::from_bytes(size), Align::from_bytes(align).unwrap())), MiriMemoryKind::Rust.into())?;
+        this.machine.user_flows.flows[k].heap.remove(&id);
+        interp_ok(())
     }
 
     /// `kern_miri_u_call(nr, args, ret)`: a system call.
