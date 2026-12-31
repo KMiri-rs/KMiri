@@ -109,6 +109,12 @@ pub struct SnapshotToml {
 #[serde(deny_unknown_fields)]
 pub struct BranchToml {
     name: String,
+    /// The random choices of the interpreter itself start anew from this seed
+    /// (`-Zmiri-seed`): whether a weak compare-exchange fails, which store a
+    /// weak atomic load reads, whether an address is used again, and so on.
+    /// Those of the next CPU and of the interrupts have seeds of their own.
+    #[serde(default)]
+    seed: Option<u64>,
     /// The random choices of the next CPU start anew from this seed
     /// (`[smp] seed`).
     #[serde(default)]
@@ -501,6 +507,9 @@ trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// The run goes on as `branch`.
     fn take_settings(&mut self, branch: &BranchToml) -> InterpResult<'tcx> {
         let machine = &mut self.eval_context_mut().machine;
+        if let Some(seed) = branch.seed {
+            *machine.rng.get_mut() = StdRng::seed_from_u64(seed);
+        }
         if let Some(seed) = branch.smp_seed {
             machine.smp_rng = StdRng::seed_from_u64(seed);
         }
