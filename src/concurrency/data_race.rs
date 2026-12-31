@@ -69,6 +69,13 @@ pub struct MadeAt {
     timestamp: VTimestamp,
 }
 
+impl MadeAt {
+    /// Before everything that any thread did.
+    pub fn before_all() -> Self {
+        MadeAt { index: VectorIdx::from(0), timestamp: VTimestamp::ZERO }
+    }
+}
+
 /// Valid atomic read-write orderings, alias of atomic::Ordering (not non-exhaustive).
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum AtomicRwOrd {
@@ -265,6 +272,11 @@ struct AtomicMemoryCellClocks {
     /// access of the kernel that may fault (`GlobalState::set_fallible_act`).
     fallible_read: VClock,
     fallible_write: VClock,
+
+    /// KMiri: whether a user program or an access that may fault wrote the value,
+    /// or it was written elsewhere (`set_sync_clock`, `move_accesses`), with no atomic store of the
+    /// kernel after that. Then no store buffer has it, and `sync_vector` is its clock.
+    left_from_outside: bool,
 }
 
 /// KMiri: who makes an access that is not one of the kernel's Rust code
@@ -272,10 +284,22 @@ struct AtomicMemoryCellClocks {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Outside {
     /// A user program (`shims/kmiri_user.rs`).
-    User,
+    User(UserAccess),
     /// An access of the kernel that may fault: natively an assembly routine
     /// with an exception table entry.
     Fallible,
+}
+
+/// KMiri: how an access of a user program orders the accesses around it.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum UserAccess {
+    /// Not at all, as a relaxed atomic access.
+    Plain,
+    /// A load acquires, a store releases.
+    Atomic,
+    /// The write of a read-modify-write: it releases, and goes on with the
+    /// release sequence of the location.
+    Rmw,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -546,6 +570,7 @@ impl AtomicMemoryCellClocks {
             user_write: Default::default(),
             fallible_read: Default::default(),
             fallible_write: Default::default(),
+            left_from_outside: false,
         }
     }
 
@@ -561,6 +586,7 @@ impl AtomicMemoryCellClocks {
             user_write: Default::default(),
             fallible_read: Default::default(),
             fallible_write: Default::default(),
+            left_from_outside: false,
         }
     }
 }
@@ -762,6 +788,7 @@ impl MemoryCellClocks {
         trace!("Atomic write with vectors: {:#?} :: {:#?}", self, thread_clocks);
         let atomic = self.atomic_access(thread_clocks, access_size, /*write*/ true)?;
         atomic.write_vector.set_at_index(&thread_clocks.clock, index);
+        atomic.left_from_outside = false;
         // Make sure the last non-atomic write and all non-atomic reads were before this access.
         if self.write_was_before(&thread_clocks.clock) && self.read <= thread_clocks.clock {
             Ok(())
@@ -825,15 +852,28 @@ impl MemoryCellClocks {
         let atomic =
             self.atomic_ops.get_or_insert_with(|| Box::new(AtomicMemoryCellClocks::of_outside()));
         let (read_vector, write_vector) = match who {
-            Outside::User => (&mut atomic.user_read, &mut atomic.user_write),
+            Outside::User(_) => (&mut atomic.user_read, &mut atomic.user_write),
             Outside::Fallible => (&mut atomic.fallible_read, &mut atomic.fallible_write),
         };
         if write {
             write_vector.set_at_index(&thread_clocks.clock, index);
-            // As a relaxed store, it ends the release sequence of the location.
-            atomic.sync_vector.clone_from(&thread_clocks.fence_release);
+            atomic.left_from_outside = true;
+            match who {
+                Outside::User(UserAccess::Atomic) =>
+                    atomic.sync_vector.clone_from(&thread_clocks.clock),
+                Outside::User(UserAccess::Rmw) => atomic.sync_vector.join(&thread_clocks.clock),
+                // As a relaxed store, it ends the release sequence of the location.
+                Outside::User(UserAccess::Plain) | Outside::Fallible =>
+                    atomic.sync_vector.clone_from(&thread_clocks.fence_release),
+            }
         } else {
             read_vector.set_at_index(&thread_clocks.clock, index);
+            if matches!(who, Outside::User(UserAccess::Atomic)) {
+                thread_clocks.clock.join(&atomic.sync_vector);
+            } else {
+                // As a relaxed load.
+                thread_clocks.fence_acquire.join(&atomic.sync_vector);
+            }
         }
         Ok(())
     }
@@ -965,8 +1005,9 @@ pub trait EvalContextExt<'tcx>: MiriInterpCxExt<'tcx> {
         trace!("write_scalar_atomic({:?}, {} bytes)", dest.ptr(), dest.layout.size.bytes());
 
         ecx.allow_data_races_mut(move |ecx| ecx.write_scalar(val, dest))?;
+        let old_clock = ecx.first_store_clock(dest)?;
         ecx.validate_atomic_store(dest, atomic)?;
-        ecx.buffered_atomic_write(val, dest, atomic, old_val)
+        ecx.buffered_atomic_write(val, dest, atomic, old_val, old_clock)
     }
 
     /// Perform an atomic RMW operation on a memory location.
@@ -1005,8 +1046,9 @@ pub trait EvalContextExt<'tcx>: MiriInterpCxExt<'tcx> {
         let val = ecx.atomic_rmw_op(atomic_op, &old, rhs)?;
 
         ecx.allow_data_races_mut(|ecx| ecx.write_immediate(*val, place))?;
+        let old_clock = ecx.first_store_clock(place)?;
         ecx.validate_atomic_rmw(place, ord)?;
-        ecx.buffered_atomic_rmw(val.to_scalar(), place, ord, old.to_scalar())?;
+        ecx.buffered_atomic_rmw(val.to_scalar(), place, ord, old.to_scalar(), old_clock)?;
         interp_ok(old.to_scalar())
     }
 
@@ -1077,8 +1119,9 @@ pub trait EvalContextExt<'tcx>: MiriInterpCxExt<'tcx> {
         // otherwise treat this as an atomic load with the fail ordering.
         if cmpxchg_success {
             ecx.allow_data_races_mut(|ecx| ecx.write_scalar(new, place))?;
+            let old_clock = ecx.first_store_clock(place)?;
             ecx.validate_atomic_rmw(place, success)?;
-            ecx.buffered_atomic_rmw(new, place, success, old.to_scalar())?;
+            ecx.buffered_atomic_rmw(new, place, success, old.to_scalar(), old_clock)?;
         } else {
             ecx.validate_atomic_load(place, fail, /* can use latest sync clock */ None)?;
             // A failed compare exchange is equivalent to a load, reading from the latest store
@@ -1112,10 +1155,35 @@ pub trait EvalContextExt<'tcx>: MiriInterpCxExt<'tcx> {
     }
 
     /// KMiri: `GlobalState::set_user_act`, if data races are detected.
-    fn set_user_act(&self, act: bool) {
+    fn set_user_act(&self, act: Option<UserAccess>) {
         let ecx = self.eval_context_ref();
         if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref() {
             data_race.set_user_act(act);
+        }
+    }
+
+    /// KMiri: what a write from outside the kernel's Rust code releases now,
+    /// without an ordering of its own: what the last release fence of the
+    /// active thread did. `None` if that is nothing, or the thread is not
+    /// outside.
+    fn outside_write_clock(&self) -> Option<VClock> {
+        let ecx = self.eval_context_ref();
+        let data_race = ecx.machine.data_race.as_vclocks_ref()?;
+        data_race.outside_act.get()?;
+        let (_, clocks) = data_race.active_thread_state(&ecx.machine.threads);
+        (clocks.fence_release != VClock::default()).then(|| clocks.fence_release.clone())
+    }
+
+    /// KMiri: a read from outside the kernel's Rust code found what a write left
+    /// that released `clock`: as after a relaxed load, the next acquire fence of
+    /// the active thread acquires it.
+    fn outside_read_clock(&self, clock: &VClock) {
+        let ecx = self.eval_context_ref();
+        if let Some(data_race) = ecx.machine.data_race.as_vclocks_ref()
+            && data_race.outside_act()
+        {
+            let (_, mut clocks) = data_race.active_thread_state_mut(&ecx.machine.threads);
+            clocks.fence_acquire.join(clock);
         }
     }
 
@@ -1421,6 +1489,67 @@ impl VClockAlloc {
         clock
     }
 
+    /// KMiri: `AtomicMemoryCellClocks::left_from_outside` of some byte in `access_range`.
+    pub(super) fn left_from_outside(&self, access_range: AllocRange) -> bool {
+        self.alloc_ranges
+            .borrow()
+            .iter(access_range.start, access_range.size)
+            .any(|(_, mem_clocks)| mem_clocks.atomic().is_some_and(|a| a.left_from_outside))
+    }
+
+    /// KMiri: what atomic loads in `access_range` acquire, for each part of it
+    /// where they acquire something.
+    pub fn sync_clocks(&self, access_range: AllocRange) -> Vec<(std::ops::Range<u64>, VClock)> {
+        let (start, end) = (access_range.start.bytes(), access_range.end().bytes());
+        self.alloc_ranges
+            .borrow()
+            .iter(access_range.start, access_range.size)
+            .filter_map(|(part, mem_clocks)| {
+                let clock = &mem_clocks.atomic()?.sync_vector;
+                (*clock != VClock::default())
+                    .then(|| (part.start.max(start)..part.end.min(end), clock.clone()))
+            })
+            .collect()
+    }
+
+    /// KMiri: `len` bytes at `to_start` of `to` hold what was at `start` here so far. The
+    /// accesses made here count as made there, and atomic loads there acquire what they
+    /// did here. `to` is another allocation.
+    pub fn move_accesses(&self, start: Size, len: Size, to: &VClockAlloc, to_start: Size) {
+        let end = start + len;
+        let mut to_ranges = to.alloc_ranges.borrow_mut();
+        for (part, mem_clocks) in self.alloc_ranges.borrow().iter(start, len) {
+            let part_start = Size::from_bytes(part.start).max(start);
+            let part_end = Size::from_bytes(part.end).min(end);
+            let mut moved = mem_clocks.clone();
+            if let Some(atomic) = &mut moved.atomic_ops {
+                // The store buffers stay behind.
+                atomic.left_from_outside = true;
+            }
+            let at = to_start + (part_start - start);
+            for (_, to_clocks) in to_ranges.iter_mut(at, part_end - part_start) {
+                to_clocks.clone_from(&moved);
+            }
+        }
+    }
+
+    /// KMiri: `access_range` holds what was elsewhere so far, and atomic loads
+    /// there acquire `clock`, as they did where it was.
+    pub fn set_sync_clock(&self, access_range: AllocRange, clock: &VClock) {
+        for (_, mem_clocks) in
+            self.alloc_ranges.borrow_mut().iter_mut(access_range.start, access_range.size)
+        {
+            if *clock == VClock::default() && mem_clocks.atomic().is_none() {
+                continue;
+            }
+            let atomic = mem_clocks
+                .atomic_ops
+                .get_or_insert_with(|| Box::new(AtomicMemoryCellClocks::of_outside()));
+            atomic.sync_vector.clone_from(clock);
+            atomic.left_from_outside = true;
+        }
+    }
+
     /// Detect data-races for an unsynchronized read operation. It will not perform
     /// data-race detection if `race_detecting()` is false, either due to no threads
     /// being created or if it is temporarily disabled during a racy read or write
@@ -1457,7 +1586,7 @@ impl VClockAlloc {
                         current_span,
                     ),
                     match who {
-                        Outside::User => AccessType::UserRead,
+                        Outside::User(_) => AccessType::UserRead,
                         Outside::Fallible => AccessType::FallibleRead,
                     },
                 )
@@ -1523,7 +1652,7 @@ impl VClockAlloc {
                         current_span,
                     ),
                     match who {
-                        Outside::User => AccessType::UserWrite,
+                        Outside::User(_) => AccessType::UserWrite,
                         Outside::Fallible => AccessType::FallibleWrite,
                     },
                 )
@@ -2336,8 +2465,16 @@ impl GlobalState {
     /// CPU would be a data race: the kernel reads with an atomic load what a
     /// program may write at any time, and that is no race. To the detector
     /// they are what a relaxed atomic access of each byte would be.
-    pub fn set_user_act(&self, act: bool) {
-        self.outside_act.set(act.then_some(Outside::User));
+    ///
+    /// An atomic access of a program synchronizes as one of the kernel does,
+    /// through the same clock of the location (`UserAccess`).
+    pub fn set_user_act(&self, act: Option<UserAccess>) {
+        self.outside_act.set(act.map(Outside::User));
+    }
+
+    /// KMiri: whether the accesses now are from outside the kernel's Rust code.
+    pub fn outside_act(&self) -> bool {
+        self.outside_act.get().is_some()
     }
 
     /// KMiri: whether the accesses to memory that follow are those of an

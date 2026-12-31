@@ -1,0 +1,35 @@
+[kmiri user] flow 0: starts, a program
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 1 returned 7
+[kmiri user] flow 0: syscall ID(0x1, 0x8, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 2 returned 7
+[kmiri user] flow 1: starts, a program
+[kmiri user] flow 0: syscall ID(0x2, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: 1 returned 9
+[kmiri user] flow 1: syscall ID(0x3, 0xa, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 0: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 2: starts, a program
+warning: access through a stale TLB entry: CPU 0 translates $HEX to $HEX, but its page table now maps the address to $HEX
+  --> tests/pass/kmiri/user-flow-sync-untyped.rs:LL:CC
+   |
+LL |     while user_word(0, 3).atomic_load() == 0 {}
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the TLB entry was not flushed before this access
+   |
+   = note: this is on thread `user flow 2`
+note: the current function got called indirectly due to this code
+  --> tests/pass/kmiri/../../../dev/test_utils/user_step.rs:LL:CC
+   |
+LL |     unsafe { kern_miri_user_step(ctx, pos, why) };
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+[kmiri user] flow 1: 2 returned 0
+[kmiri user] flow 1: syscall ID(0x4, 0xb, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 1: 2 returned 0
+[kmiri user] flow 1: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 2: syscall ID(0x3, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 2: 1 returned 10
+[kmiri user] flow 2: syscall ID(0x4, 0x0, 0x0, 0x0, 0x0, 0x0)
+[kmiri user] flow 2: 1 returned 11
+[kmiri user] flow 2: syscall ID(0x0, 0x0, 0x0, 0x0, 0x0, 0x0)
+warning: 1 warning emitted
+
