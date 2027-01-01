@@ -23,6 +23,7 @@ fn err_sb_ub<'tcx>(
 
 #[derive(Clone, Debug)]
 pub struct AllocHistory {
+    keep_debugger_history: bool,
     id: AllocId,
     root: (Item, Span, String, Span), // (_, highlighted_span, fn_name, body_span)
     creations: smallvec::SmallVec<[Creation; 1]>,
@@ -260,6 +261,7 @@ impl AllocHistory {
     pub fn new(id: AllocId, item: Item, machine: &MiriMachine<'_>) -> Self {
         Self {
             id,
+            keep_debugger_history: machine.collect_debugger_history,
             root: (
                 item,
                 machine.debugger_current_span(),
@@ -272,8 +274,11 @@ impl AllocHistory {
         }
     }
 
-    #[expect(dead_code)]
     pub fn retain(&mut self, live_tags: &FxHashSet<BorTag>) {
+        // The interactive view also shows the ancestors of live tags.
+        if self.keep_debugger_history {
+            return;
+        }
         self.invalidations.retain(|event| live_tags.contains(&event.tag));
         self.creations.retain(|event| live_tags.contains(&event.retag.new_tag));
         self.protectors.retain(|event| live_tags.contains(&event.tag));

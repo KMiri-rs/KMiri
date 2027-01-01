@@ -6,7 +6,7 @@
 //! agree in the hashes, the output and the exit status. The programs are in
 //! `tests/snapshot/`.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -122,6 +122,27 @@ fn cases() -> Vec<Case> {
                 .collect(),
             ends: (0..8).map(|i| (format!("seed-{i}"), Any)).collect(),
             different: 4,
+            ..Default::default()
+        },
+        Case {
+            // The seeds of the interpreter: other compare-exchanges fail. Without
+            // one, a branch goes on with the choices of the base run, also if it
+            // has a seed for the next CPU.
+            name: "seeds",
+            program: "random",
+            config: SMP.into(),
+            snapshot: "function = \"booted\"\nblock = 0\njobs = 3\n",
+            branches: (0..4)
+                .map(|i| format!("[[snapshot.branch]]\nname = \"seed-{i}\"\nseed = {i}\n"))
+                .chain((0..2).map(|i| {
+                    format!("[[snapshot.branch]]\nname = \"smp-{i}\"\nsmp_seed = {i}\n")
+                }))
+                .collect(),
+            ends: (0..4)
+                .map(|i| (format!("seed-{i}"), Passes))
+                .chain((0..2).map(|i| (format!("smp-{i}"), Passes)))
+                .collect(),
+            different: 5,
             ..Default::default()
         },
         Case {
@@ -264,7 +285,7 @@ fn run_case(case: &Case, dir: &Path) -> Result<(), String> {
     let forked = dir.join("forked");
     let results = read(forked.join("results.tsv")).map_err(context)?;
     let base_steps = read(forked.join("base.steps")).map_err(context)?;
-    let mut memories = HashSet::new();
+    let mut memories = BTreeSet::new();
     let mut failed = false;
     for (i, (branch, end)) in case.ends.iter().enumerate() {
         let err = |err: String| Err(context(format!("branch {branch}: {err}")));

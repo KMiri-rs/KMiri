@@ -404,26 +404,7 @@ pub fn dealloc_pages<'tcx>(
     let (start, end) = (paddr as u64, (paddr + page_size() * count) as u64);
     this.unjoin_blocks_on(start, end)?;
     this.no_mapped_block_on(start, end)?;
-    let ended: Vec<(u64, AllocId, u64)> = {
-        let global_state = this.machine.alloc_addresses.borrow();
-        global_state
-            .objects
-            .range(..end)
-            .rev()
-            // Objects do not overlap: none before the first one that ends
-            // before `start` reaches the pages.
-            .take_while(|(base, (len, _))| **base + (*len).max(1) > start)
-            .map(|(&base, &(len, id))| (base, id, len))
-            .collect()
-    };
-    for (base, alloc_id, len) in ended {
-        let addr = {
-            let mut global_state = this.machine.alloc_addresses.borrow_mut();
-            global_state.objects.remove(&base);
-            global_state.object_addrs[&alloc_id]
-        };
-        this.free_object(Pointer::new(None, Size::from_bytes(addr)), alloc_id, len)?;
-    }
+    this.end_objects_on(start, end)?;
 
     // So do the user views of them: what a view holds goes back to its frames.
     this.end_user_views_on(start, end)?;
@@ -779,17 +760,38 @@ pub fn kernel_copy_fallible<'tcx>(
     src: Pointer,
     len: usize,
 ) -> InterpResult<'tcx, (usize, Option<PageFault>)> {
-    let offset = |fault: &PageFault, ptr: Pointer| fault.vaddr - ptr.addr().bytes() as usize;
-    let fault = match (first_page_fault(src, len, false), first_page_fault(dst, len, true)) {
+    let (dst_addr, src_addr) = (dst.addr().bytes() as usize, src.addr().bytes() as usize);
+    // What `first_page_fault` finds no fault for at once. (An overflowing range
+    // is reported by the access itself.)
+    let may_fault = |ptr: Pointer| {
+        !matches!(ptr.provenance, Some(Provenance::Concrete { .. }))
+            && ptr.addr().bytes().checked_add(len as u64).is_some()
+            && physical_mem().page_table().is_some()
+    };
+    let (dst_may, src_may) = (may_fault(dst), may_fault(src));
+    let page_size = page_size();
+    let mut done = if dst_may || src_may { 0 } else { len };
+    let mut fault = None;
+    // Page by page, as far as the copy gets: a translation has effects of its
+    // own (it fills the TLB, and tells of a stale entry), which one that the
+    // copy does not reach must not have.
+    while done < len && fault.is_none() {
+        let (s, d) = (src_addr.wrapping_add(done), dst_addr.wrapping_add(done));
+        let n = (page_size - s % page_size).min(page_size - d % page_size).min(len - done);
+        // The first bytes of a side in a page: the rest of them do not fault.
+        let enters = |addr: usize| done == 0 || addr.is_multiple_of(page_size);
+        let at = |ptr: Pointer| ptr.wrapping_offset(Size::from_bytes(done as u64), this);
         // At the same byte the read comes first.
-        (Some(read), Some(write)) =>
-            Some(if offset(&read, src) <= offset(&write, dst) { read } else { write }),
-        (read, write) => read.or(write),
-    };
-    let done = match &fault {
-        Some(fault) => offset(fault, if fault.write { dst } else { src }),
-        None => len,
-    };
+        if src_may && enters(s) {
+            fault = first_page_fault(at(src), n, false);
+        }
+        if fault.is_none() && dst_may && enters(d) {
+            fault = first_page_fault(at(dst), n, true);
+        }
+        if fault.is_none() {
+            done += n;
+        }
+    }
     kernel_copy(this, dst, src, done)?;
     interp_ok((done, fault))
 }

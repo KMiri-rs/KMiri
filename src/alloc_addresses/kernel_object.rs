@@ -500,23 +500,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let (size, pool_id, addr) =
             this.machine.alloc_addresses.borrow_mut().dyn_pools.remove(&paddr).unwrap();
         // An object still in the pool ends with it, as if freed: a later
-        // access through it is a use-after-free, a later free a double free.
-        let ended: Vec<(u64, AllocId, u64)> = {
-            let global_state = this.machine.alloc_addresses.borrow();
-            global_state
-                .objects
-                .range(paddr..paddr + size)
-                .map(|(&base, &(len, id))| (base, id, len))
-                .collect()
-        };
-        for (base, alloc_id, len) in ended {
-            let object_addr = {
-                let mut global_state = this.machine.alloc_addresses.borrow_mut();
-                global_state.objects.remove(&base);
-                global_state.object_addrs[&alloc_id]
-            };
-            this.free_object(Pointer::new(None, Size::from_bytes(object_addr)), alloc_id, len)?;
-        }
+        // access through it is a use-after-free, a later free a double free. If
+        // this is a part of a block, that includes an object that starts in an
+        // earlier part.
+        this.end_objects_on(paddr, paddr + size)?;
         this.end_threads_on_stack(addr..addr + size)?;
         // Page frames that the ended bytes cover entirely are raw memory
         // again, with nothing written to them.
@@ -1083,6 +1070,41 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             Some((Size::from_bytes(size), align)),
             MemoryKind::Machine(MiriMemoryKind::Kernel),
         )
+    }
+
+    /// Ends every live object that has a byte in the physical range `start..end`, as if it was
+    /// freed. It may start before the range, or run over its end.
+    fn end_objects_on(&mut self, start: u64, end: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let ended: Vec<(u64, AllocId, u64)> = {
+            let global_state = this.machine.alloc_addresses.borrow();
+            global_state
+                .objects
+                .range(..end)
+                .rev()
+                // Objects do not overlap: none before the first one that ends
+                // before `start` reaches the range.
+                .take_while(|(base, (len, _))| **base + (*len).max(1) > start)
+                .map(|(&base, &(len, id))| (base, id, len))
+                .collect()
+        };
+        for (base, alloc_id, len) in ended {
+            let addr = {
+                let mut global_state = this.machine.alloc_addresses.borrow_mut();
+                global_state.objects.remove(&base);
+                global_state.object_addrs[&alloc_id]
+            };
+            // What of it is outside the range lies in memory that lives on: that is as it
+            // is after `kern_miri_object_died`.
+            for (from, to) in [(base, start), (end, base + len)] {
+                if from < to {
+                    this.end_threads_on_stack(addr + (from - base)..addr + (to - base))?;
+                    this.mark_pool_uninit(from, to - from)?;
+                }
+            }
+            this.free_object(Pointer::new(None, Size::from_bytes(addr)), alloc_id, len)?;
+        }
+        interp_ok(())
     }
 
     /// Copies the initialization state and provenance of the object `alloc_id`

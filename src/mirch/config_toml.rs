@@ -33,6 +33,9 @@ pub struct KMiriConfigToml {
     /// The upper limit of a spawned non-main thread.
     #[serde(default = "config_stack_mem_size")]
     stack_mem_size: u64,
+    /// Private interpreter stack of each Rust user flow, not a mapped user stack.
+    #[serde(default)]
+    pub(crate) user_stack_size: Option<u64>,
     /// The size of the CPU-local section, in bytes: a multiple of the page size.
     /// The kernel code section grows with it, so the kernel stack section keeps its size.
     #[serde(default)]
@@ -803,6 +806,11 @@ impl KMiriConfigToml {
                 "invalid `[[smp.switch]]` in `{}`: `occurrence` counts from 1",
                 path.display()
             ));
+        }
+        if config.user_stack_size.is_some_and(|size| {
+            size == 0 || size > config.total_mem_size || !size.is_multiple_of(page_size() as u64)
+        }) {
+            return Err(format!("invalid user_stack_size in {}: expected whole pages within memory", path.display()));
         }
         if config.smp.num_cpus == 0 {
             return Err(format!(

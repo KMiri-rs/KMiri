@@ -80,9 +80,13 @@ pub struct SnapshotToml {
     #[serde(default)]
     each_inject: bool,
     /// Where the output of each branch goes: `<dir>/<branch>.log`, and a line
-    /// for each in `<dir>/results.tsv`: how it ended, how long it ran and the
+    /// for each in `<dir>/results.tsv`: how it ended, `collected_ms`, and the
     /// basic block at which it started. The last line is the base run's, whose exit
-    /// status there does not count the branches'. A relative path is taken from the
+    /// status there does not count the branches'. `collected_ms` is not how long
+    /// the branch ran: it is the time from its start until the base run found that
+    /// it had ended, which it looks for only while it waits: when `jobs`
+    /// branches run, and when its own run is over. In the base run's line it is how long that
+    /// ran, with the waits for branches meanwhile. A relative path is taken from the
     /// directory of the configuration file. Without it, the base run prints
     /// the output of a branch, both streams on standard error, when the branch ends.
     #[serde(default)]
@@ -109,6 +113,12 @@ pub struct SnapshotToml {
 #[serde(deny_unknown_fields)]
 pub struct BranchToml {
     name: String,
+    /// The random choices of the interpreter itself start anew from this seed
+    /// (`-Zmiri-seed`): whether a weak compare-exchange fails, which store a
+    /// weak atomic load reads, whether an address is used again, and so on.
+    /// Those of the next CPU and of the interrupts have seeds of their own.
+    #[serde(default)]
+    seed: Option<u64>,
     /// The random choices of the next CPU start anew from this seed
     /// (`[smp] seed`).
     #[serde(default)]
@@ -501,6 +511,9 @@ trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     /// The run goes on as `branch`.
     fn take_settings(&mut self, branch: &BranchToml) -> InterpResult<'tcx> {
         let machine = &mut self.eval_context_mut().machine;
+        if let Some(seed) = branch.seed {
+            *machine.rng.get_mut() = StdRng::seed_from_u64(seed);
+        }
         if let Some(seed) = branch.smp_seed {
             machine.smp_rng = StdRng::seed_from_u64(seed);
         }
@@ -694,7 +707,7 @@ pub fn run<'tcx>(
             std::fs::create_dir_all(dir)?;
             if config.only.is_none() {
                 let mut results = File::create(dir.join("results.tsv"))?;
-                writeln!(results, "branch\texit\tms\tblock")?;
+                writeln!(results, "branch\texit\tcollected_ms\tblock")?;
                 process(|p| p.results = Some(results));
             }
             std::io::Result::Ok(())
