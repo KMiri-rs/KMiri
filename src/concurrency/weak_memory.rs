@@ -188,20 +188,40 @@ impl StoreBufferAlloc {
     /// any weak memory behaviours until further atomic writes.
     pub fn non_atomic_write(&self, range: AllocRange, global: &DataRaceState) {
         if !global.ongoing_action_data_race_free() {
-            let mut buffers = self.store_buffers.borrow_mut();
-            let access_type = buffers.access_type(range);
-            match access_type {
-                AccessType::PerfectlyOverlapping(pos) => {
-                    buffers.remove_from_pos(pos);
-                }
-                AccessType::ImperfectlyOverlapping(pos_range) => {
-                    // We rely on the data-race check making sure this is synchronized.
-                    // Therefore we can forget about the old data here.
-                    buffers.remove_pos_range(pos_range);
-                }
-                AccessType::Empty(_) => {
-                    // The range had no weak behaviours attached, do nothing
-                }
+            self.forget(range);
+        }
+    }
+
+    /// KMiri: a user program, or an access of the kernel that may fault, read the
+    /// latest values in `range`: the thread loads no older ones from now on.
+    pub fn outside_load(
+        &self,
+        range: AllocRange,
+        global: &DataRaceState,
+        threads: &ThreadManager<'_>,
+    ) {
+        if global.race_detecting() {
+            for buffer in self.store_buffers.borrow().range(range) {
+                buffer.read_from_last_store(global, threads, false);
+            }
+        }
+    }
+
+    /// Something that is not an atomic store left what `range` holds now.
+    pub fn forget(&self, range: AllocRange) {
+        let mut buffers = self.store_buffers.borrow_mut();
+        let access_type = buffers.access_type(range);
+        match access_type {
+            AccessType::PerfectlyOverlapping(pos) => {
+                buffers.remove_from_pos(pos);
+            }
+            AccessType::ImperfectlyOverlapping(pos_range) => {
+                // We rely on the data-race check making sure this is synchronized.
+                // Therefore we can forget about the old data here.
+                buffers.remove_pos_range(pos_range);
+            }
+            AccessType::Empty(_) => {
+                // The range had no weak behaviours attached, do nothing
             }
         }
     }
@@ -225,26 +245,28 @@ impl StoreBufferAlloc {
 
     /// Gets a mutable store buffer associated with an atomic object in this allocation,
     /// or creates one with the specified initial value if no atomic object exists yet.
+    /// KMiri: `init_clock` is what a load of that value acquires (`first_store_clock`).
     fn get_or_create_store_buffer_mut<'tcx>(
         &mut self,
         range: AllocRange,
         init: Option<Scalar>,
+        init_clock: VClock,
     ) -> InterpResult<'tcx, &mut StoreBuffer> {
         let buffers = self.store_buffers.get_mut();
         let access_type = buffers.access_type(range);
         let pos = match access_type {
             AccessType::PerfectlyOverlapping(pos) => pos,
             AccessType::Empty(pos) => {
-                // We can use `init` for a new store buffer (with a default `sync_clock` that
-                // acquires nothing) because there was no data race and no previous atomic write
-                // either.
-                buffers.insert_at_pos(pos, range, StoreBuffer::new(init));
+                // We can use `init` for a new store buffer (with a `sync_clock` that acquires
+                // nothing but `init_clock`) because there was no data race and no previous atomic
+                // write either.
+                buffers.insert_at_pos(pos, range, StoreBuffer::new(init, init_clock));
                 pos
             }
             AccessType::ImperfectlyOverlapping(pos_range) => {
-                // We can use `init` for a new store buffer (with a default `sync_clock` that
-                // acquires nothing) because there was no data race and all previous atomic writes
-                // are fully synchronized (as otherwise the imperfect overlap would be UB).
+                // We can use `init` for a new store buffer (with a `sync_clock` that acquires
+                // nothing but `init_clock`) because there was no data race and all previous atomic
+                // writes are fully synchronized (as otherwise the imperfect overlap would be UB).
                 // It is tempting to try to sanity-check this against the data race clock view of
                 // whether there was any overlap, but that is very tricky: because we are skipping
                 // clock tracking until the first thread is spawned, we don't actually have a good
@@ -252,7 +274,7 @@ impl StoreBufferAlloc {
                 // A sanity check would require is to always track clocks for atomic accesses, which
                 // does show up in benchmarks so we don't do it.
                 buffers.remove_pos_range(pos_range.clone());
-                buffers.insert_at_pos(pos_range.start, range, StoreBuffer::new(init));
+                buffers.insert_at_pos(pos_range.start, range, StoreBuffer::new(init, init_clock));
                 pos_range.start
             }
         };
@@ -261,15 +283,16 @@ impl StoreBufferAlloc {
 }
 
 impl<'tcx> StoreBuffer {
-    fn new(init: Option<Scalar>) -> Self {
+    fn new(init: Option<Scalar>, sync_clock: VClock) -> Self {
         let mut buffer = VecDeque::new();
         let store_elem = StoreElement {
             // The thread index and timestamp of the initialisation write
             // are never meaningfully used, so it's fine to leave them as 0
             store_thread: VectorIdx::from(0),
             store_timestamp: VTimestamp::ZERO,
-            // The initialization write is non-atomic so nothing can be acquired.
-            sync_clock: VClock::default(),
+            // The initialization write is non-atomic so nothing can be acquired, unless it is
+            // one from outside the kernel's Rust code.
+            sync_clock,
             val: init,
             is_seqcst: false,
             load_info: RefCell::new(LoadInfo::default()),
@@ -493,6 +516,28 @@ impl StoreElement {
 
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
 pub(super) trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
+    /// KMiri: what a load of the value that `place` holds now acquires, if the
+    /// atomic store that comes next makes the store buffer: that starts with
+    /// this value (`StoreBuffer::new`). Must be called before the race detector
+    /// sees the store, which replaces the clock.
+    fn first_store_clock(&self, place: &MPlaceTy<'tcx>) -> InterpResult<'tcx, VClock> {
+        let ecx = self.eval_context_ref();
+        if !ecx.machine.data_race.as_vclocks_ref().is_some_and(|global| global.race_detecting()) {
+            return interp_ok(VClock::default());
+        }
+        let (alloc_id, base_offset, ..) = ecx.ptr_get_alloc_id(place.ptr(), 0)?;
+        let AllocDataRaceHandler::Vclocks(clocks, Some(buffers)) =
+            &ecx.get_alloc_extra(alloc_id)?.data_race
+        else {
+            return interp_ok(VClock::default());
+        };
+        let range = alloc_range(base_offset, place.layout.size);
+        // As in Rust programs, nothing is acquired from an atomic store of the kernel of
+        // another size, whose buffer the store that comes next replaces.
+        let first = buffers.get_store_buffer(range)?.is_none() && clocks.left_from_outside(range);
+        interp_ok(if first { clocks.sync_clock(range) } else { VClock::default() })
+    }
+
     /// Update the store buffer after an RMW.
     /// Does nothing if we are currently not detecting races (e.g. single-threaded mode).
     fn buffered_atomic_rmw(
@@ -501,6 +546,7 @@ pub(super) trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         place: &MPlaceTy<'tcx>,
         atomic: AtomicRwOrd,
         init: Scalar,
+        init_clock: VClock,
     ) -> InterpResult<'tcx> {
         let ecx = self.eval_context_mut();
         let (alloc_id, base_offset, ..) = ecx.ptr_get_alloc_id(place.ptr(), 0)?;
@@ -521,7 +567,8 @@ pub(super) trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
             let range = alloc_range(base_offset, place.layout.size);
             let sync_clock = data_race_clocks.sync_clock(range);
-            let buffer = alloc_buffers.get_or_create_store_buffer_mut(range, Some(init))?;
+            let buffer =
+                alloc_buffers.get_or_create_store_buffer_mut(range, Some(init), init_clock)?;
             // The RMW always reads from the most recent store.
             buffer.read_from_last_store(global, threads, atomic == AtomicRwOrd::SeqCst);
             buffer.buffered_write(
@@ -605,6 +652,7 @@ pub(super) trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         dest: &MPlaceTy<'tcx>,
         atomic: AtomicWriteOrd,
         init: Option<Scalar>,
+        init_clock: VClock,
     ) -> InterpResult<'tcx> {
         let ecx = self.eval_context_mut();
         let (alloc_id, base_offset, ..) = ecx.ptr_get_alloc_id(dest.ptr(), 0)?;
@@ -627,7 +675,7 @@ pub(super) trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // It's a bit annoying that we have to go back to the data race part to get the clock...
             // but it does make things a lot simpler.
             let sync_clock = data_race_clocks.sync_clock(range);
-            let buffer = alloc_buffers.get_or_create_store_buffer_mut(range, init)?;
+            let buffer = alloc_buffers.get_or_create_store_buffer_mut(range, init, init_clock)?;
             buffer.buffered_write(
                 val,
                 global,

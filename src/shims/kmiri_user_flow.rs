@@ -42,7 +42,10 @@
 //! To the race detector the accesses of a program are those of
 //! `kmiri_user.rs`: they race with non-atomic accesses of the kernel. Two
 //! programs that synchronize through atomic accesses to user memory (`atomic`,
-//! `kern_miri_u_cas`) are synchronized for what the kernel does for them too.
+//! `kern_miri_u_cas`) are synchronized for what the kernel does for them too,
+//! and so are a program and the kernel: their atomic accesses share the clocks
+//! of the memory, those of the detector in an object of the kernel, and
+//! `mirch/raw_clocks.rs` on untyped pages.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -54,9 +57,9 @@ use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, Ty};
 use rustc_target::spec::Arch;
 
-use crate::shims::alloc::EvalContextExt as _;
-use crate::concurrency::VClock;
+use crate::concurrency::data_race::UserAccess;
 use crate::concurrency::thread::Stack;
+use crate::shims::alloc::EvalContextExt as _;
 use crate::*;
 
 /// The first address of a stop, in the user half of every machine, below the
@@ -109,8 +112,6 @@ pub struct UserFlows {
     entered: BTreeMap<usize, Entered>,
     /// KMiri accesses user memory for the program.
     pub(crate) accessing: bool,
-    /// What the atomic stores of the programs released, by physical address.
-    clocks: BTreeMap<u64, VClock>,
     /// The stacks of flows that are over.
     free_stacks: Vec<Pointer>,
     /// The memory from which flows start.
@@ -937,69 +938,42 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return interp_ok(Some(Event::Access { addr, len, write }));
         }
         let page = mirch::page_size() as u64;
-        // Where the memory is, whatever address the program has it at.
-        let mut place = addr;
         let mut chunks = Vec::new();
         let mut done = 0;
         while done < len {
             let vaddr = addr.wrapping_add(done);
             let n = (page - vaddr % page).min(len - done);
             if let Some(pt) = mirch::physical_mem().page_table() {
-                match pt.user_walk(vaddr as usize, write) {
-                    Ok(paddr) if done == 0 => place = paddr as u64,
-                    Ok(_) => {}
-                    Err(present) => {
-                        eprintln!(
-                            "[kmiri user] page fault at {vaddr:#x} (write {write}, present {present})"
-                        );
-                        return interp_ok(Some(Event::PageFault { addr: vaddr, write, present }));
-                    }
+                if let Err(present) = pt.user_walk(vaddr as usize, write) {
+                    eprintln!(
+                        "[kmiri user] page fault at {vaddr:#x} (write {write}, present {present})"
+                    );
+                    return interp_ok(Some(Event::PageFault { addr: vaddr, write, present }));
                 }
             }
             chunks.push((vaddr, done as usize..(done + n) as usize));
             done += n;
         }
         this.machine.user_flows.accessing = true;
-        if atomic
-            && !matches!(what, What::Store(_))
-            && let Some(clock) = this.machine.user_flows.clocks.get(&place)
-        {
-            this.acquire_clock(clock)?;
-        }
-        let mut wrote = true;
+        // An atomic access is aligned, so in one page.
+        let kind = if atomic { UserAccess::Atomic } else { UserAccess::Plain };
         match what {
             What::Store(bytes) =>
                 for (vaddr, range) in chunks {
-                    this.user_memory_write(vaddr, &bytes[range])?;
+                    this.user_memory_write(vaddr, &bytes[range], kind)?;
                 },
-            What::Load(dst) => {
-                wrote = false;
+            What::Load(dst) =>
                 for (vaddr, range) in chunks {
                     let off = Size::from_bytes(range.start);
-                    let bytes = this.user_memory_read(vaddr, range.len())?;
+                    let bytes = this.user_memory_read(vaddr, range.len(), kind)?;
                     this.write_bytes_ptr(dst.wrapping_offset(off, this), bytes)?;
-                }
-            }
+                },
             What::Cas { old, new, found } => {
-                // Aligned, so in one page.
-                let bytes = this.user_memory_read(addr, len as usize)?;
-                wrote = bytes == *old;
-                if wrote {
-                    this.user_memory_write(addr, new)?;
+                let bytes = this.user_memory_read(addr, len as usize, kind)?;
+                if bytes == *old {
+                    this.user_memory_write(addr, new, UserAccess::Rmw)?;
                 }
                 this.write_bytes_ptr(*found, bytes)?;
-            }
-        }
-        if atomic
-            && wrote
-            && let Some(clock) = this.release_clock(|clock| clock.clone())?
-        {
-            let clocks = &mut this.machine.user_flows.clocks;
-            match what {
-                What::Cas { .. } => clocks.entry(place).or_default().join(&clock),
-                _ => {
-                    clocks.insert(place, clock);
-                }
             }
         }
         this.machine.user_flows.accessing = false;
@@ -1019,33 +993,66 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     }
 
     /// Reads user memory, in one page.
-    fn user_memory_read(&mut self, vaddr: u64, len: usize) -> InterpResult<'tcx, Vec<u8>> {
+    fn user_memory_read(
+        &mut self,
+        vaddr: u64,
+        len: usize,
+        kind: UserAccess,
+    ) -> InterpResult<'tcx, Vec<u8>> {
         let this = self.eval_context_mut();
         if let Some(ptr) = this.user_memory_object(vaddr, len)? {
-            this.set_user_act(true);
+            this.set_user_act(Some(kind));
             let bytes = this
                 .read_bytes_ptr_strip_provenance(ptr, Size::from_bytes(len))
                 .map(|bytes| bytes.to_vec());
-            this.set_user_act(false);
+            this.set_user_act(None);
             return bytes;
         }
         let paddr = mirch::untyped_paddr(this, vaddr as usize, len, false)?;
+        if kind == UserAccess::Atomic {
+            mirch::raw_load_acquire(this, paddr, len)?;
+        } else {
+            this.set_user_act(Some(kind));
+            mirch::raw_read(this, paddr, len);
+            this.set_user_act(None);
+        }
         // SAFETY: `untyped_paddr` checked that the bytes lie in the simulated
         // physical memory.
         interp_ok(unsafe { std::slice::from_raw_parts(mirch::paddr_to_mem(paddr), len) }.to_vec())
     }
 
     /// Writes user memory, in one page.
-    fn user_memory_write(&mut self, vaddr: u64, bytes: &[u8]) -> InterpResult<'tcx> {
+    fn user_memory_write(
+        &mut self,
+        vaddr: u64,
+        bytes: &[u8],
+        kind: UserAccess,
+    ) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
+        if kind != UserAccess::Plain && this.machine.data_race.as_genmc_ref().is_some() {
+            throw_unsup_format!("atomic stores of user programs are not supported in GenMC mode");
+        }
         if let Some(ptr) = this.user_memory_object(vaddr, bytes.len())? {
-            this.set_user_act(true);
+            this.set_user_act(Some(kind));
             let written = this.write_bytes_ptr(ptr, bytes.iter().copied());
-            this.set_user_act(false);
+            this.set_user_act(None);
             return written;
         }
         let paddr = mirch::untyped_paddr(this, vaddr as usize, bytes.len(), true)?;
-        mirch::physical_write_bytes(paddr, bytes, this)
+        let range = paddr as u64..(paddr + bytes.len()) as u64;
+        let before = match kind {
+            UserAccess::Rmw => mirch::physical_mem().raw_clocks.within(range),
+            _ => Vec::new(),
+        };
+        this.set_user_act(Some(kind));
+        let written = mirch::physical_write_bytes(paddr, bytes, this);
+        this.set_user_act(None);
+        written?;
+        match kind {
+            UserAccess::Plain => interp_ok(()),
+            UserAccess::Atomic => mirch::raw_store_release(this, paddr, bytes.len()),
+            UserAccess::Rmw => mirch::raw_rmw_release(this, paddr, bytes.len(), before),
+        }
     }
 
     /// The panic machinery is about to run `instance` in a flow: the program

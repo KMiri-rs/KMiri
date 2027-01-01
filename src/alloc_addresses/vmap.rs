@@ -76,7 +76,8 @@
 //! return to user mode of any task of the address space ends its views, which
 //! is right while one task runs the user program (the user script of
 //! `kmiri_user` is one sequence of steps). It also ends when one of its frames goes
-//! back to the page allocator. While it lives, an access through it to a page
+//! back to the page allocator, or when that hands one out. While it lives, an
+//! access through it to a page
 //! that the page table no longer maps to the frame the view holds (the kernel
 //! remapped the page, or another address space is current), and an access to
 //! one of its frames through a pointer made before the view (whose allocation
@@ -93,8 +94,21 @@ use rustc_middle::mir::interpret::alloc_range;
 use rustc_middle::ty::Mutability;
 
 use super::expose_tag;
-use crate::concurrency::{AllocDataRaceHandler, GlobalDataRaceHandler, data_race};
+use crate::concurrency::{AllocDataRaceHandler, GlobalDataRaceHandler, VClock, data_race};
 use crate::*;
+
+/// The memory of a user view was there before it and is there after it. That the view
+/// is made, or ends, is no write that an access of another CPU to these bytes races with.
+/// The accesses themselves are kept where races on them are checked: those to a pool come
+/// along when the view is made, and go back to the pool when it ends (`move_accesses_in`).
+fn view_is_no_access(extra: &mut AllocExtra<'_>, size: u64) {
+    if let AllocDataRaceHandler::Vclocks(clocks, _) = &mut extra.data_race {
+        *clocks = data_race::AllocState::new_allocation_made_at(
+            Size::from_bytes(size),
+            data_race::MadeAt::before_all(),
+        );
+    }
+}
 
 /// A mapped block or a user view (live, or dead and not yet freed).
 #[derive(Debug, Clone)]
@@ -423,7 +437,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             frames.push(frame);
         }
         let alloc_id = this.new_vmap_object(addr, size, frames, &homes, None)?;
-        // The block exists from now on, as any block.
+        // The block exists from now on, as any block. As its bytes, what atomic
+        // stores to them released stays.
+        let released = this.sync_clocks_in(alloc_id, 0, size)?;
         if let GlobalDataRaceHandler::Vclocks(data_race) = &this.machine.data_race {
             let now = data_race.active_thread_now(&this.machine.threads);
             let state = data_race::AllocState::new_allocation_made_at(Size::from_bytes(size), now);
@@ -431,6 +447,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if let AllocDataRaceHandler::Vclocks(clocks, _) = &mut extra.data_race {
                 *clocks = state;
             }
+        }
+        for (part, clock) in released {
+            this.set_sync_clock_in(alloc_id, part, &clock)?;
         }
         interp_ok(())
     }
@@ -484,11 +503,35 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     },
             }
         }
+        // So does what the last atomic stores to them released, and for a user view of a
+        // pool every access to it.
+        let mut released = Vec::new();
+        let mut accessed = Vec::new();
+        for (i, (home, &frame)) in homes.iter().zip(&frames).enumerate() {
+            let at = i as u64 * page;
+            let len = page.min(size - at);
+            let (start, clocks) = match *home {
+                FrameHome::Allocation(id, off) if root.is_some() => {
+                    accessed.push((id, off.bytes(), at, len));
+                    continue;
+                }
+                FrameHome::Allocation(id, off) =>
+                    (off.bytes(), this.sync_clocks_in(id, off.bytes(), len)?),
+                FrameHome::Raw =>
+                    (frame, mirch::physical_mem().raw_clocks.within(frame..frame + len)),
+            };
+            for (part, clock) in clocks {
+                released.push((at + (part.start - start)..at + (part.end - start), clock));
+            }
+        }
         let alloc_id = this.tcx.reserve_alloc_id();
         let kind = MemoryKind::Machine(MiriMemoryKind::Kernel);
-        let extra =
+        let mut extra =
             MiriMachine::init_allocation(this, alloc_id, kind, allocation.size(), allocation.align)
                 .unwrap();
+        if root.is_some() {
+            view_is_no_access(&mut extra, size);
+        }
         this.memory.alloc_map().insert(alloc_id, (kind, allocation.with_extra(extra)));
         {
             let mut global_state = this.machine.alloc_addresses.borrow_mut();
@@ -507,8 +550,64 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 .vmap_objects
                 .insert(alloc_id, Vmap { addr, size, host: Some((host as usize, frames.len())), frames, root, objects: Default::default() });
         }
+        for (part, clock) in released {
+            this.set_sync_clock_in(alloc_id, part, &clock)?;
+        }
+        for (id, off, at, len) in accessed {
+            this.move_accesses_in(id, off, len, alloc_id, at)?;
+        }
         expose_tag(addr as usize, alloc_id, this);
         interp_ok(alloc_id)
+    }
+
+    /// What atomic loads of the `len` bytes at `start` of the allocation `id` acquire.
+    fn sync_clocks_in(
+        &self,
+        id: AllocId,
+        start: u64,
+        len: u64,
+    ) -> InterpResult<'tcx, Vec<(std::ops::Range<u64>, VClock)>> {
+        let this = self.eval_context_ref();
+        let range = alloc_range(Size::from_bytes(start), Size::from_bytes(len));
+        interp_ok(match this.get_alloc_extra(id)?.data_race.as_vclocks_ref() {
+            Some(clocks) => clocks.sync_clocks(range),
+            None => Vec::new(),
+        })
+    }
+
+    /// The `len` bytes at `to_start` of the allocation `to` hold what was at `start` of the
+    /// allocation `from`: the accesses that were made there count as made here.
+    fn move_accesses_in(
+        &self,
+        from: AllocId,
+        start: u64,
+        len: u64,
+        to: AllocId,
+        to_start: u64,
+    ) -> InterpResult<'tcx> {
+        let this = self.eval_context_ref();
+        let from = this.get_alloc_extra(from)?.data_race.as_vclocks_ref();
+        let to = this.get_alloc_extra(to)?.data_race.as_vclocks_ref();
+        if let (Some(from), Some(to)) = (from, to) {
+            let [start, len, to_start] = [start, len, to_start].map(Size::from_bytes);
+            from.move_accesses(start, len, to, to_start);
+        }
+        interp_ok(())
+    }
+
+    /// Atomic loads of `range` of the allocation `id` acquire `clock` from now on.
+    fn set_sync_clock_in(
+        &self,
+        id: AllocId,
+        range: std::ops::Range<u64>,
+        clock: &VClock,
+    ) -> InterpResult<'tcx> {
+        let this = self.eval_context_ref();
+        if let Some(clocks) = this.get_alloc_extra(id)?.data_race.as_vclocks_ref() {
+            let len = Size::from_bytes(range.end - range.start);
+            clocks.set_sync_clock(alloc_range(Size::from_bytes(range.start), len), clock);
+        }
+        interp_ok(())
     }
 
     /// `kern_miri_pool_died` for the mapped block `block..block + len`, as part of
@@ -910,18 +1009,48 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let range = alloc_range(at, len);
                 (object.init_mask().prepare_copy(range), object.provenance_prepare_copy(range, this))
             };
+            // And what the last atomic stores to it released.
+            let clocks = this.sync_clocks_in(alloc_id, at.bytes(), len.bytes())?;
+            let back = |part: std::ops::Range<u64>, start: u64| {
+                start + (part.start - at.bytes())..start + (part.end - at.bytes())
+            };
             match this.vmap_frame_home(frame)? {
                 FrameHome::Allocation(id, off) => {
                     let (dst, _) = this.get_alloc_raw_mut(id)?;
                     dst.init_mask_apply_copy(init, alloc_range(off, len), 1);
                     dst.provenance_apply_copy(provenance, alloc_range(off, len), 1);
-                }
-                FrameHome::Raw =>
-                    if let Some(mask) =
-                        mirch::physical_mem_mut().init_masks.get_mut(&(frame as usize))
+                    let all = alloc_range(off, len);
+                    // The stores to the frames from before are not the last ones any more.
+                    if let Some(buffers) = this.get_alloc_extra(id)?.data_race.as_weak_memory_ref()
                     {
+                        buffers.forget(all);
+                    }
+                    if vmap.root.is_some() {
+                        // The pool goes on, and later accesses to it, or its end, can race
+                        // with those that were made through the view. Those that the pool
+                        // had when the view was made are among them. Not among them is a
+                        // reference that was made since then from an older pointer to the
+                        // pool: `check_user_view_access` stops accesses through such a
+                        // pointer, but not a retag alone, and a race with it is missed.
+                        this.move_accesses_in(alloc_id, at.bytes(), len.bytes(), id, off.bytes())?;
+                    } else {
+                        let bytes = all.start.bytes()..all.end().bytes();
+                        this.set_sync_clock_in(id, bytes, &VClock::default())?;
+                        for (part, clock) in clocks {
+                            this.set_sync_clock_in(id, back(part, off.bytes()), &clock)?;
+                        }
+                    }
+                }
+                FrameHome::Raw => {
+                    let mem = mirch::physical_mem_mut();
+                    if let Some(mask) = mem.init_masks.get_mut(&(frame as usize)) {
                         mask.init_mask_apply_copy(init, alloc_range(Size::ZERO, len), 1);
-                    },
+                    }
+                    mem.raw_clocks.clear(frame..frame + len.bytes());
+                    for (part, clock) in clocks {
+                        mem.raw_clocks.set(back(part, frame), clock);
+                    }
+                }
             }
         }
         {
@@ -933,6 +1062,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             for frame in &vmap.frames {
                 global_state.vmap_frames.remove(frame);
             }
+        }
+        if vmap.root.is_some() {
+            view_is_no_access(this.get_alloc_extra_mut(alloc_id)?.0, size);
         }
         let tag = this.object_root_tag(alloc_id);
         this.deallocate_ptr(

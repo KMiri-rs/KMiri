@@ -330,6 +330,13 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
         }
         this.check_new_object(addr, paddr, size, align)?;
+        if on_frames {
+            // A user view that still holds one of the frames ends here, not later: what it
+            // gives back is what was there before the pool, and not an access to the pool.
+            // An untyped frame keeps what atomic stores released, but no accesses: a race of
+            // one through the view with the birth of the pool is not found.
+            this.end_user_views_on(paddr, paddr + size)?;
+        }
         let allocation = if on_frames {
             // The frames become the pool as they are: the pool holds their
             // bytes, initialized where the frames were written (a page
@@ -465,24 +472,30 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(())
     }
 
+    /// A user view ends with a frame it holds (`vmap.rs`): ends those that hold one in
+    /// `start..end` of physical memory, which goes back to its allocator.
+    fn end_user_views_on(&mut self, start: u64, end: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        loop {
+            let view = {
+                let global_state = this.machine.alloc_addresses.borrow();
+                global_state.vmap_frame_in(start, end).and_then(|(frame, _)| {
+                    let id = global_state.vmap_frames[&frame].0;
+                    global_state.vmap_objects[&id].root.is_some().then_some(id)
+                })
+            };
+            let Some(id) = view else { return interp_ok(()) };
+            this.end_vmap_object(id)?;
+        }
+    }
+
     /// Ends the live pool that starts at `paddr`, and every object still in it.
     /// The pool can be what is left of a block that went back in parts: the
     /// allocation of the block ends with the last of them.
     fn end_dyn_pool(&mut self, paddr: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let size = this.machine.alloc_addresses.borrow().dyn_pools[&paddr].0;
-        // A user view ends with a frame it holds (`vmap.rs`).
-        loop {
-            let view = {
-                let global_state = this.machine.alloc_addresses.borrow();
-                global_state.vmap_frame_in(paddr, paddr + size).and_then(|(frame, _)| {
-                    let id = global_state.vmap_frames[&frame].0;
-                    global_state.vmap_objects[&id].root.is_some().then_some(id)
-                })
-            };
-            let Some(id) = view else { break };
-            this.end_vmap_object(id)?;
-        }
+        this.end_user_views_on(paddr, paddr + size)?;
         this.no_mapped_block_on(paddr, paddr + size)?;
         let (size, pool_id, addr) =
             this.machine.alloc_addresses.borrow_mut().dyn_pools.remove(&paddr).unwrap();
