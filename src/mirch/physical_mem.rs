@@ -402,6 +402,7 @@ pub fn dealloc_pages<'tcx>(
     // double free. Freeing the pages is not itself reported. An object may
     // start on an earlier page.
     let (start, end) = (paddr as u64, (paddr + page_size() * count) as u64);
+    super::check_freed(this, start, end - start, super::Freed::Pages)?;
     this.unjoin_blocks_on(start, end)?;
     this.no_mapped_block_on(start, end)?;
     this.end_objects_on(start, end)?;

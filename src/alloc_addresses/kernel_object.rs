@@ -393,6 +393,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         if size == 0 {
             throw_unsup_format!("KMiri: freeing 0 bytes of a pool at {addr:#x}");
         }
+        mirch::check_freed_at(this, addr, size, mirch::Freed::Pool)?;
         let end = addr.saturating_add(size);
         if !this.machine.alloc_addresses.borrow().mapped_blocks_in(addr, end).is_empty() {
             return this.pools_died_one_by_one(addr, end);
@@ -626,6 +627,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 );
             }
         }
+        mirch::check_freed_at(this, addr, size, mirch::Freed::Object)?;
         this.end_threads_on_stack(addr..addr + size)?;
         if block.is_some() {
             this.end_mapped_object(ptr, addr, size, alloc_id)?;
@@ -727,6 +729,16 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             global_state.set_exposed_kernel_padd(old_id, old_paddr as usize);
             global_state.objects.insert(old_paddr, (old_size, old_id));
             return interp_ok(Pointer::null());
+        }
+
+        // What the new object does not cover of the old one is freed.
+        let old_paddr_end = old_paddr + old_size;
+        for (start, end) in
+            [(old_paddr, old_paddr_end.min(now)), (old_paddr.max(now + size), old_paddr_end)]
+        {
+            if start < end {
+                mirch::check_freed(this, start, end - start, mirch::Freed::Object)?;
+            }
         }
 
         // A stack in the part of the old block that the new one does not

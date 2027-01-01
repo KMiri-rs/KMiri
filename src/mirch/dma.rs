@@ -36,6 +36,12 @@
 //! error of the kernel, but Rust does not define it, so it is reported as
 //! `machine rule violation (dma)`.
 //!
+//! Memory that is handed over stays so until it is taken back, whoever owns it
+//! then. So giving it back to an allocator before that is reported the same
+//! way, when it happens (`check_freed`): pages, memory of a pool, and a kernel
+//! object. Once it had a new owner, nothing would tell a device's access to it
+//! from a good one.
+//!
 //! # Data races
 //!
 //! The devices are a party to data races, apart from every thread (all devices are one party). What
@@ -47,8 +53,9 @@
 //!   DMA: what the thread did before happens before what the devices do from
 //!   then on;
 //! - taking memory back, a load from a register of such a device, and an
-//!   interrupt that the CPU takes: what the devices did before happens before
-//!   what the thread does from then on;
+//!   interrupt of a device that the CPU takes: what the devices did before
+//!   happens before what the thread does from then on. A timer or an IPI says
+//!   nothing about the devices;
 //! - a volatile or an atomic access to memory that is handed over: both, the
 //!   second after the access. Memory that a device may change is accessed
 //!   this way, so such an access never races with the devices; an access of
@@ -331,6 +338,102 @@ impl DmaMappings {
     }
 }
 
+/// The addresses `vaddr..end` of the kernel, split at the page bounds: the
+/// start, the physical address (`None` if none is mapped there) and the length
+/// of each piece.
+fn frames_of(vaddr: u64, end: u64) -> impl Iterator<Item = (u64, Option<u64>, u64)> {
+    let page = super::page_size() as u64;
+    let mut at = vaddr;
+    std::iter::from_fn(move || {
+        if at >= end {
+            return None;
+        }
+        let start = at;
+        at = (start - start % page).saturating_add(page).min(end);
+        let v = start as usize;
+        let linear = || {
+            super::try_kernel_code_vaddr_to_paddr(v)
+                .or_else(|| super::try_boot_pt_vaddr_to_paddr(v))
+        };
+        // Not through the TLB: the CPU accesses nothing here.
+        let paddr = match super::physical_mem().page_table() {
+            Some(table) => table.page_walk(v).or_else(linear),
+            None => Some(linear().unwrap_or(v)),
+        };
+        Some((start, paddr.map(|paddr| paddr as u64), at - start))
+    })
+}
+
+/// What the kernel gives back to an allocator, for `check_freed`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Freed {
+    Pages,
+    Pool,
+    Object,
+}
+
+/// The kernel gives the `len` bytes at physical address `paddr` back to an
+/// allocator. If they are still handed to devices, that is reported: a device
+/// may go on using them when they belong to someone else.
+///
+/// An object may lie in memory that is handed over for longer than the object
+/// lives (a pool of buffers that the kernel maps once), so for an object only
+/// a mapping that lies within it counts.
+pub fn check_freed<'tcx>(
+    this: &MiriInterpCx<'tcx>,
+    paddr: u64,
+    len: u64,
+    freed: Freed,
+) -> InterpResult<'tcx> {
+    let end = paddr.saturating_add(len);
+    let inside = |segment: &Segment| paddr <= segment.paddr && segment.paddr + segment.len <= end;
+    let found = this
+        .machine
+        .dma_mappings
+        .live
+        .iter()
+        .filter(|mapping| freed != Freed::Object || mapping.segments.iter().all(inside))
+        .flat_map(|mapping| &mapping.segments)
+        .find(|segment| segment.paddr < end && paddr < segment.paddr + segment.len);
+    if let Some(segment) = found {
+        let what = match freed {
+            Freed::Pages => "pages",
+            Freed::Pool => "memory of a pool",
+            Freed::Object => "an object",
+        };
+        throw_machine_rule!(
+            Dma,
+            "the kernel frees {what}, {len} bytes at physical address {paddr:#x}, but the byte at {:#x} is still handed to devices: it was not taken back (`kern_miri_dma_unmap`)",
+            segment.paddr.max(paddr)
+        );
+    }
+    interp_ok(())
+}
+
+/// `check_freed` for the `len` bytes at address `vaddr` of the kernel.
+pub fn check_freed_at<'tcx>(
+    this: &MiriInterpCx<'tcx>,
+    vaddr: u64,
+    len: u64,
+    freed: Freed,
+) -> InterpResult<'tcx> {
+    if this.machine.dma_mappings.live.is_empty() {
+        return interp_ok(());
+    }
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for (_, paddr, len) in frames_of(vaddr, vaddr.saturating_add(len)) {
+        let Some(paddr) = paddr else { continue };
+        match runs.last_mut() {
+            Some((start, run)) if *start + *run == paddr => *run += len,
+            _ => runs.push((paddr, len)),
+        }
+    }
+    for (paddr, len) in runs {
+        check_freed(this, paddr, len, freed)?;
+    }
+    interp_ok(())
+}
+
 /// `kern_miri_dma_map(daddr, ptr, len, direction)`: the kernel hands the `len`
 /// bytes at `ptr` to devices, which reach them at device address `daddr`, to
 /// read (`direction` 0), to write (1) or both (2).
@@ -362,33 +465,18 @@ pub fn dma_map<'tcx>(
             "`kern_miri_dma_map`: {len} bytes at device address {daddr:#x} wrap around"
         )));
     }
-    let page = super::page_size() as u64;
     let mut segments: Vec<Segment> = Vec::new();
-    let mut at = vaddr;
-    while at < end {
-        let next = (at - at % page + page).min(end);
-        let v = at as usize;
-        let linear = || {
-            super::try_kernel_code_vaddr_to_paddr(v)
-                .or_else(|| super::try_boot_pt_vaddr_to_paddr(v))
-        };
-        // Not through the TLB: the CPU accesses nothing here.
-        let paddr = match super::physical_mem().page_table() {
-            Some(table) => table.page_walk(v).or_else(linear),
-            None => Some(linear().unwrap_or(v)),
-        };
+    for (at, paddr, len) in frames_of(vaddr, end) {
         let Some(paddr) = paddr else {
             throw_machine_rule!(
                 Dma,
                 "`kern_miri_dma_map`: no physical memory is mapped at {at:#x}"
             );
         };
-        let paddr = paddr as u64;
         match segments.last_mut() {
-            Some(last) if last.paddr + last.len == paddr => last.len += next - at,
-            _ => segments.push(Segment { daddr: daddr + (at - vaddr), paddr, len: next - at }),
+            Some(last) if last.paddr + last.len == paddr => last.len += len,
+            _ => segments.push(Segment { daddr: daddr + (at - vaddr), paddr, len }),
         }
-        at = next;
     }
     let mappings = &this.machine.dma_mappings;
     if mappings.translation {
