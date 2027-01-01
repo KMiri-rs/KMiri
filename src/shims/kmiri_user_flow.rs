@@ -517,6 +517,39 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         interp_ok(())
     }
 
+    /// Drop stopped frames before reclaiming TLS and process memory. A leader
+    /// may exit while its process globals are still used by a worker.
+    fn user_context_end(&mut self, ctx: u64) -> InterpResult<'tcx> {
+        let this = self.eval_context_mut();
+        let flows = &mut this.machine.user_flows;
+        let Some(over) = flows.contexts.remove(&ctx) else {
+            throw_unsup_format!("exit of an unknown user context");
+        };
+        let owners: FxHashSet<_> = over.iter().map(|&k| flows.flows[k].process).collect();
+        let tids: Vec<_> = over.iter().map(|&k| flows.flows[k].thread).collect();
+        this.user_flows_end(over)?;
+        for owner in owners {
+            let flows = &mut this.machine.user_flows;
+            let last = !flows.contexts.values().flatten().any(|&k| flows.flows[k].process == owner);
+            let leader = &mut flows.flows[owner];
+            let tls = this.machine.threads.take_user_tls(&tids, &leader.process_globals, last);
+            for ptr in tls {
+                this.deallocate_ptr(ptr.into(), None, MiriMemoryKind::Tls.into())?;
+            }
+            if last {
+                let leader = &mut this.machine.user_flows.flows[owner];
+                leader.process_globals.clear();
+                for id in std::mem::take(&mut leader.heap) {
+                    let tag = this.object_root_tag(id);
+                    let addr = this.addr_from_alloc_id(id, None)?;
+                    let ptr = Pointer::new(Some(Provenance::Concrete { alloc_id: id, tag }), Size::from_bytes(addr));
+                    this.deallocate_ptr(ptr, None, MiriMemoryKind::Rust.into())?;
+                }
+            }
+        }
+        interp_ok(())
+    }
+
     /// The machine powers off: the programs, wherever they stopped, are gone.
     fn end_user_flows(&mut self) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();

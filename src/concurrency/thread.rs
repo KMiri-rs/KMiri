@@ -844,6 +844,26 @@ impl<'tcx> ThreadManager<'tcx> {
         Ok(thread.stack.len())
     }
 
+    pub(crate) fn take_user_tls(
+        &mut self,
+        exiting: &[ThreadId],
+        globals: &rustc_data_structures::fx::FxHashSet<AllocId>,
+        last: bool,
+    ) -> Vec<StrictPointer> {
+        let mut removed = Vec::new();
+        self.thread_local_allocs.retain(|&(_, tid), ptr| {
+            let global = globals.contains(&ptr.provenance.get_alloc_id().unwrap());
+            let remove = if global { last } else { exiting.contains(&tid) };
+            if remove {
+                removed.push(*ptr);
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
+
     #[cfg(kmiri_snapshot)]
     pub(crate) fn fork_tls(&self, id: ThreadId) -> Vec<(DefId, StrictPointer)> {
         self.thread_local_allocs.iter().filter_map(|(&(def, owner), &ptr)| {
