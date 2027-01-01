@@ -125,6 +125,27 @@ fn cases() -> Vec<Case> {
             ..Default::default()
         },
         Case {
+            // The seeds of the interpreter: other compare-exchanges fail. Without
+            // one, a branch goes on with the choices of the base run, also if it
+            // has a seed for the next CPU.
+            name: "seeds",
+            program: "random",
+            config: SMP.into(),
+            snapshot: "function = \"booted\"\nblock = 0\njobs = 3\n",
+            branches: (0..4)
+                .map(|i| format!("[[snapshot.branch]]\nname = \"seed-{i}\"\nseed = {i}\n"))
+                .chain((0..2).map(|i| {
+                    format!("[[snapshot.branch]]\nname = \"smp-{i}\"\nsmp_seed = {i}\n")
+                }))
+                .collect(),
+            ends: (0..4)
+                .map(|i| (format!("seed-{i}"), Passes))
+                .chain((0..2).map(|i| (format!("smp-{i}"), Passes)))
+                .collect(),
+            different: 5,
+            ..Default::default()
+        },
+        Case {
             // The seeds of the random interrupts: they come at other times.
             name: "irq-seeds",
             program: "each_inject",
