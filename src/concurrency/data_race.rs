@@ -1573,6 +1573,10 @@ pub struct FrameState {
 /// be accessed from the thread its stack frame belongs to, and cannot be access atomically.
 #[derive(Clone, Debug)]
 struct LocalClocks {
+    // A fork can move an immediate local to a different thread before its
+    // address is taken. Keep the origin of each access until materialization.
+    writer: Option<VectorIdx>,
+    reader: Option<VectorIdx>,
     write: VTimestamp,
     write_type: NaWriteType,
     read: VTimestamp,
@@ -1580,7 +1584,13 @@ struct LocalClocks {
 
 impl Default for LocalClocks {
     fn default() -> Self {
-        Self { write: VTimestamp::ZERO, write_type: NaWriteType::Allocate, read: VTimestamp::ZERO }
+        Self {
+            writer: None,
+            reader: None,
+            write: VTimestamp::ZERO,
+            write_type: NaWriteType::Allocate,
+            read: VTimestamp::ZERO,
+        }
     }
 }
 
@@ -1599,6 +1609,8 @@ impl FrameState {
         let mut clocks = self.local_clocks.borrow_mut();
         if storage_live {
             let new_clocks = LocalClocks {
+                writer: Some(index),
+                reader: None,
                 write: thread_clocks.clock[index],
                 write_type: NaWriteType::Allocate,
                 read: VTimestamp::ZERO,
@@ -1610,6 +1622,7 @@ impl FrameState {
             // This can fail to exist if `race_detecting` was false when the allocation
             // occurred, in which case we can backdate this to the beginning of time.
             let clocks = clocks.entry(local).or_default();
+            clocks.writer = Some(index);
             clocks.write = thread_clocks.clock[index];
             clocks.write_type = NaWriteType::Write;
         }
@@ -1631,6 +1644,7 @@ impl FrameState {
         // occurred, in which case we can backdate this to the beginning of time.
         let mut clocks = self.local_clocks.borrow_mut();
         let clocks = clocks.entry(local).or_default();
+        clocks.reader = Some(index);
         clocks.read = thread_clocks.clock[index];
     }
 
@@ -1654,9 +1668,10 @@ impl FrameState {
             // Check that the thread index matches what we expect.
             assert_eq!(mem_clocks.write.0, index);
             // Convert the local's clocks into memory clocks.
-            mem_clocks.write = (index, local_clocks.write);
+            mem_clocks.write = (local_clocks.writer.unwrap_or(index), local_clocks.write);
             mem_clocks.write_type = local_clocks.write_type;
-            mem_clocks.read = VClock::new_with_index(index, local_clocks.read);
+            mem_clocks.read =
+                VClock::new_with_index(local_clocks.reader.unwrap_or(index), local_clocks.read);
         }
     }
 }
