@@ -254,7 +254,7 @@ impl GlobalStateInner {
     }
 
     /// Add the info of exposed paddr and AllocId to the interpreter, like int_to_ptr_map.
-    fn set_exposed_kernel_padd(&mut self, alloc_id: AllocId, paddr: usize) {
+    pub(crate) fn set_exposed_kernel_padd(&mut self, alloc_id: AllocId, paddr: usize) {
         let paddr = paddr as u64;
         // An allocation may start where another one starts that it lies in
         // (e.g. a kernel object at the start of a thread's stack). It goes

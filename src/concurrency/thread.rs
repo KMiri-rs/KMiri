@@ -1224,6 +1224,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             // thread-local static.
             interp_ok(old_alloc)
         } else {
+            if let Some(ptr) = crate::shims::kmiri_user_flow::image::static_ptr(ecx, def_id)? {
+                ecx.machine.threads.set_thread_local_alloc(def_id, tid, ptr);
+                return interp_ok(ptr);
+            }
             // We need to allocate a thread-specific allocation id for this
             // thread-local static.
             // First, we compute the initial value for this static.

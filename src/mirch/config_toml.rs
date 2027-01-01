@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+use object::Object;
 use serde::Deserialize;
 
 use super::clock::ClockConfigToml;
@@ -170,9 +171,50 @@ pub struct UserToml {
     child: Vec<UserChildToml>,
     #[serde(default)]
     handler: Vec<UserChildToml>,
+    /// Independently linked native images, selected by GNU build ID.
+    #[serde(default)]
+    pub binary: Vec<UserBinaryToml>,
     /// The programs, read when the configuration is loaded.
     #[serde(skip)]
     pub programs: Vec<UserProgramToml>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserBinaryToml {
+    pub name: String,
+    pub build_id: String,
+    pub rlib_crate: String,
+    pub elf_path: String,
+    #[serde(skip)]
+    pub(crate) elf: std::sync::Arc<[u8]>,
+}
+
+fn load_user_binaries(path: &Path, binaries: &mut [UserBinaryToml]) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    let mut crates = HashSet::new();
+    for binary in binaries {
+        let file = path.parent().unwrap_or(Path::new(".")).join(&binary.elf_path);
+        binary.elf = fs::read(&file)
+            .map_err(|e| format!("cannot read user ELF {}: {e}", file.display()))?
+            .into();
+        let elf = object::read::elf::ElfFile64::<object::LittleEndian>::parse(&*binary.elf)
+            .map_err(|e| format!("invalid ELF {}: {e}", file.display()))?;
+        let id = elf.build_id().map_err(|e| e.to_string())?
+            .filter(|id| !id.is_empty()).ok_or("missing ELF build ID")?;
+        binary.build_id.make_ascii_lowercase();
+        if binary.build_id != id.iter().map(|b| format!("{b:02x}")).collect::<String>() {
+            return Err(format!("ELF build ID mismatch for {}", binary.name));
+        }
+        if binary.name.is_empty() || binary.rlib_crate.is_empty()
+            || !ids.insert(&binary.build_id) || !names.insert(&binary.name)
+            || !crates.insert(&binary.rlib_crate)
+        {
+            return Err(format!("invalid or duplicate [[user.binary]]: {}", binary.name));
+        }
+    }
+    Ok(())
 }
 
 /// `[user] program`: one file, or a list of files.
@@ -662,7 +704,14 @@ impl KMiriConfigToml {
                 handler: std::mem::take(&mut user.handler),
                 entry: None,
             };
-            if let Some(program) = &user.program {
+            if !user.binary.is_empty() {
+                if user.program.is_some() || !inline.step.is_empty() || !inline.child.is_empty()
+                    || !inline.handler.is_empty()
+                {
+                    return Err("cannot mix [[user.binary]] with user scripts".into());
+                }
+                load_user_binaries(path, &mut user.binary)?;
+            } else if let Some(program) = &user.program {
                 if !inline.step.is_empty() || !inline.child.is_empty() || !inline.handler.is_empty()
                 {
                     return Err(format!(

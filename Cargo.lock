@@ -1513,6 +1513,7 @@ dependencies = [
  "measureme",
  "mio",
  "nix 0.31.3",
+ "object 0.40.0",
  "owo-colors",
  "rand 0.10.3",
  "ratatui",

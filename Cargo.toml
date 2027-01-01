@@ -39,6 +39,7 @@ owo-colors = "4.3.0"
 # kmiri
 kmiri-helper = { path = "../kmiri-helper/", default-features = false }
 basic-toml = "0.1.10"
+object = { version = "0.40", default-features = false, features = ["read_core", "elf", "std"] }
 socket2 = "0.6.5"
 # rust-vmm
 virtio-queue = { git = "https://github.com/rust-vmm/vm-virtio", rev = "87bf424736548126983c278b0d49a7b061e38b12" }

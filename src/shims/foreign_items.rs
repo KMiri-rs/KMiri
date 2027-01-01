@@ -27,7 +27,7 @@ use crate::helpers::EvalContextExt as _;
 use crate::mirch::{
     PageState, PageTable, dealloc_pages, insert_init_mask,
 };
-use crate::shims::kmiri_user_flow::{Access, What};
+use crate::shims::kmiri_user_flow::{Access, What, image};
 use crate::*;
 
 /// Type of dynamic symbols (for `dlsym` et al)
@@ -124,6 +124,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     ) -> InterpResult<'tcx, Option<(&'tcx mir::Body<'tcx>, ty::Instance<'tcx>)>> {
         let ecx = self.eval_context_mut();
 
+        if abi.conv == CanonAbi::C && image::descriptor(&ecx.machine).is_some() {
+            if let Some(body) = ecx.lookup_exported_fn(link_name)? {
+                return interp_ok(Some(body));
+            }
+            throw_unsup_format!("unbound image function {link_name}");
+        }
         // Handle allocator shim.
         if let Some(shim) = ecx.machine.allocator_shim_symbols.get(&link_name) {
             match *shim {
@@ -204,6 +210,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let ecx = self.eval_context_ref();
         let tcx = ecx.tcx.tcx;
 
+        if let Some(image) = image::descriptor(&ecx.machine) {
+            return interp_ok(image.exports.get(&link_name).map(|&def| Instance::mono(tcx, def)));
+        }
         // If the result was cached, just return it.
         // (Cannot use `or_insert` since the code below might have to throw an error.)
         let mut cache = ecx.machine.exported_symbols_cache.borrow_mut();
@@ -220,6 +229,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 }
                 let mut symbol_target: Option<SymbolTarget<'tcx>> = None;
                 helpers::iter_exported_symbols(tcx, |cnum, def_id, _used| {
+                    if image::is_image_crate(ecx, cnum) {
+                        return interp_ok(());
+                    }
                     let attrs = tcx.codegen_fn_attrs(def_id);
                     // Skip over items without an explicitly defined symbol name.
                     if !(attrs.symbol_name.is_some()
@@ -1182,6 +1194,18 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 let [parent, child] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 ecx.user_fork(ecx.read_target_usize(parent)?, ecx.read_target_usize(child)?)?;
+            }
+            "kern_miri_user_register" | "kern_miri_u_exec_bind" => {
+                let [ptr, len, arg] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ptr = ecx.read_pointer(ptr)?;
+                let len = Size::from_bytes(ecx.read_target_usize(len)?);
+                let id = ecx.read_bytes_ptr_strip_provenance(ptr, len)?.to_vec();
+                if link_name.as_str() == "kern_miri_user_register" {
+                    image::register(ecx, id, ecx.read_pointer(arg)?)?;
+                } else {
+                    image::bind(ecx, id, ecx.read_target_usize(arg)?)?;
+                }
             }
             "kern_miri_user_end" => {
                 let [ctx] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;

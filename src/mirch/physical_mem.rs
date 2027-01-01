@@ -541,7 +541,7 @@ pub fn untyped_paddr<'tcx>(
 
 /// Returns the physical base address of a live, non-empty interpreter
 /// allocation that overlaps the `len` bytes at physical address `paddr`.
-fn overlapping_allocation(this: &MiriInterpCx<'_>, paddr: usize, len: usize) -> Option<u64> {
+pub(crate) fn overlapping_allocation(this: &MiriInterpCx<'_>, paddr: usize, len: usize) -> Option<u64> {
     let (start, end) = (paddr as u64, (paddr + len) as u64);
     let candidates: Vec<(u64, AllocId)> = {
         let global_state = this.machine.alloc_addresses.borrow();
