@@ -69,6 +69,7 @@ extern crate rustc_apfloat;
 extern crate rustc_ast;
 extern crate rustc_attr_ir;
 extern crate rustc_codegen_ssa;
+#[cfg(not(kmiri_snapshot))]
 extern crate rustc_const_eval;
 extern crate rustc_data_structures;
 extern crate rustc_errors;

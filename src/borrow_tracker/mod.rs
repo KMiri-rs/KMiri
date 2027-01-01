@@ -68,7 +68,7 @@ impl fmt::Debug for BorTag {
 }
 
 /// Per-call-stack-frame data for borrow tracking
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FrameState {
     /// If this frame is protecting any tags, they are listed here. We use this list to do
     /// incremental updates of the global list of protected tags stored in the

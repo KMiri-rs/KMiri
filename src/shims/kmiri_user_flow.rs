@@ -507,6 +507,14 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     // No child was made.
                     this.machine.user_flows.children.remove(&label);
                 }
+                #[cfg(kmiri_snapshot)]
+                if std::env::var_os("KMIRI_VERIFY_FRAME_RESTORE").is_some() {
+                    let thread = this.machine.user_flows.flows[k].thread;
+                    match this.machine.threads.restore_snapshot(thread) {
+                        Ok(depth) => eprintln!("[kmiri snapshot] restored {depth} frames"),
+                        Err(reason) => throw_unsup_format!("{reason}"),
+                    }
+                }
                 this.uf_write(ret, 0, &results)?;
             }
             // The kernel moved the program counter back: the same call again.

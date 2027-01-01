@@ -22,7 +22,7 @@ use rustc_target::spec::PanicStrategy;
 use crate::*;
 
 /// Holds all of the relevant data for when unwinding hits a `try` frame.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CatchUnwindData<'tcx> {
     /// The `catch_fn` callback to call in case of a panic.
     catch_fn: Pointer,

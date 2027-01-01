@@ -1563,7 +1563,7 @@ impl VClockAlloc {
 
 /// Vector clock state for a stack frame (tracking the local variables
 /// that do not have an allocation yet).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FrameState {
     local_clocks: RefCell<FxHashMap<mir::Local, LocalClocks>>,
 }
@@ -1571,7 +1571,7 @@ pub struct FrameState {
 /// Stripped-down version of [`MemoryCellClocks`] for the clocks we need to keep track
 /// of in a local that does not yet have addressable memory -- and hence can only
 /// be accessed from the thread its stack frame belongs to, and cannot be access atomically.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct LocalClocks {
     write: VTimestamp,
     write_type: NaWriteType,

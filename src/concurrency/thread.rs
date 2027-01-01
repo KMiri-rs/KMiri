@@ -252,6 +252,28 @@ impl<'tcx> Thread<'tcx> {
         self.state.is_enabled()
     }
 
+    /// Snapshot all frames together so local return places refer to the
+    /// copied caller. The source can still be resumed independently.
+    #[cfg(kmiri_snapshot)]
+    fn snapshot_frames(
+        &self,
+        map: impl FnMut(Provenance) -> Result<Provenance, &'static str>,
+    ) -> Result<Vec<Frame<'tcx, Provenance, FrameExtra<'tcx>>>, &'static str> {
+        Frame::try_snapshot_stack(&self.stack, map, |extra| {
+            if extra.timing.is_some() {
+                return Err("cannot duplicate an active profiling interval");
+            }
+            Ok(FrameExtra {
+                borrow_tracker: extra.borrow_tracker.clone(),
+                catch_unwind: extra.catch_unwind.clone(),
+                timing: None,
+                user_relevance: extra.user_relevance,
+                data_race: extra.data_race.clone(),
+                irq_resume: extra.irq_resume,
+            })
+        })
+    }
+
     /// The number of frames on this thread's stack.
     pub fn stack_len(&self) -> usize {
         self.stack.len()
@@ -811,6 +833,15 @@ impl<'tcx> ThreadManager<'tcx> {
     /// Panics if a thread local is initialized twice for the same thread.
     fn set_thread_local_alloc(&mut self, def_id: DefId, ptr: StrictPointer) {
         self.thread_local_allocs.try_insert((def_id, self.active_thread), ptr).unwrap();
+    }
+
+    /// Replace a stopped stack to exercise the snapshot on a real return.
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn restore_snapshot(&mut self, id: ThreadId) -> Result<usize, &'static str> {
+        let thread = &mut self.threads[id];
+        let snapshot = thread.snapshot_frames(Ok)?;
+        thread.stack = snapshot;
+        Ok(thread.stack.len())
     }
 
     /// Borrow the stack of the active thread.
