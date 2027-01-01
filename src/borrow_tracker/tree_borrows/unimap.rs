@@ -91,6 +91,12 @@ impl<K> UniKeyMap<K>
 where
     K: Hash + Eq,
 {
+    #[cfg(kmiri_snapshot)]
+    pub(super) fn rename(&mut self, old: &K, new: K) {
+        let index = self.mapping.remove(old).unwrap();
+        assert!(self.mapping.insert(new, index).is_none());
+    }
+
     /// How many keys/index pairs are currently active.
     pub fn len(&self) -> usize {
         self.mapping.len()

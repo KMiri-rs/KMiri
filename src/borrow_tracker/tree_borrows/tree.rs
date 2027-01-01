@@ -334,6 +334,18 @@ pub(super) struct Node {
 }
 
 impl Tree {
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_tags(&mut self, mut fresh: impl FnMut(BorTag) -> BorTag) {
+        // Preserve creation order, including the order of wildcard roots.
+        let mut nodes: Vec<_> = self.nodes.iter().map(|(i, n)| (n.tag, i)).collect();
+        nodes.sort_unstable_by_key(|&(tag, _)| tag);
+        for (old, index) in nodes {
+            let tag = fresh(old);
+            self.tag_mapping.rename(&old, tag);
+            self.nodes.get_mut(index).unwrap().tag = tag;
+        }
+    }
+
     /// Create a new tree, with only a root pointer.
     pub fn new(root_tag: BorTag, size: Size, span: Span) -> Self {
         // The root has `Disabled` as the default permission,

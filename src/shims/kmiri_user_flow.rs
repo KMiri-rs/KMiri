@@ -44,6 +44,9 @@
 //! programs that synchronize through atomic accesses to user memory (`atomic`,
 //! `kern_miri_u_cas`) are synchronized for what the kernel does for them too.
 
+#[cfg(kmiri_snapshot)]
+mod fork;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -103,6 +106,10 @@ pub struct UserFlows {
     /// The functions of children that have not run yet, by the stop of the
     /// system call that made them.
     children: BTreeMap<u64, Child>,
+    /// Guest addresses of inherited private objects, indexed by the new
+    /// allocation identity. The interpreter backing is distinct in each child.
+    #[cfg(kmiri_snapshot)]
+    pub(crate) inherited: rustc_data_structures::fx::FxHashMap<AllocId, u64>,
     /// How many stops there were.
     labels: u64,
     /// For each CPU in user mode, how it got there.
@@ -274,6 +281,12 @@ pub fn check_user_flow_memory<'tcx>(
     let Some(k) = flows.running(threads.active_cpu, threads.active_thread()) else {
         return interp_ok(());
     };
+    #[cfg(kmiri_snapshot)]
+    if flows.inherited.contains_key(&alloc_id)
+        && threads.active_thread_ref().live_stack_vaddrs.borrow().contains_key(&alloc_id)
+    {
+        return interp_ok(());
+    }
     if flows.flows[k].stack.contains(&addr)
         || flows.flows[k].heap.contains(&alloc_id)
         || flows.own.contains(&alloc_id)
@@ -567,6 +580,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             }
         }
         this.user_flow_enter(k, pos, why)
+    }
+
+    #[cfg(kmiri_snapshot)]
+    fn user_fork(&mut self, parent: u64, child: u64) -> InterpResult<'tcx> {
+        fork::snapshot(self.eval_context_mut(), parent, child)
     }
 
     /// Starts `child.func(child.data)` in the user context `ctx`.

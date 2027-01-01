@@ -116,6 +116,9 @@ pub struct GlobalStateInner {
     /// we remove tags from this when the call which is protecting them returns, in
     /// `GlobalStateInner::end_call`. See `Stack::item_invalidated` for more details.
     protected_tags: FxHashMap<BorTag, ProtectorKind>,
+    /// Protectors on shared, immutable allocations outlive either stack.
+    #[cfg(kmiri_snapshot)]
+    shared_protectors: FxHashMap<BorTag, usize>,
     /// The pointer ids to trace
     tracked_pointer_tags: FxHashSet<BorTag>,
 }
@@ -163,6 +166,8 @@ impl GlobalStateInner {
             next_ptr_tag: BorTag::one(),
             root_ptr_tags: FxHashMap::default(),
             protected_tags: FxHashMap::default(),
+            #[cfg(kmiri_snapshot)]
+            shared_protectors: FxHashMap::default(),
             tracked_pointer_tags,
         }
     }
@@ -172,6 +177,43 @@ impl GlobalStateInner {
         let id = self.next_ptr_tag;
         self.next_ptr_tag = id.succ().unwrap();
         id
+    }
+
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_tree(
+        &mut self,
+        tree: &mut Tree,
+        source: AllocId,
+        target: AllocId,
+        tags: &mut FxHashMap<BorTag, BorTag>,
+    ) {
+        tree.fork_tags(|old| {
+            let tag = self.new_ptr();
+            tags.insert(old, tag);
+            tag
+        });
+        if let Some(root) = self.root_ptr_tags.get(&source).and_then(|r| tags.get(r)) {
+            self.root_ptr_tags.insert(target, *root);
+        }
+    }
+
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_protectors(
+        &mut self,
+        frame: &mut FrameState,
+        ids: &FxHashMap<AllocId, AllocId>,
+        tags: &FxHashMap<BorTag, BorTag>,
+    ) {
+        for (id, tag) in &mut frame.protected_tags {
+            if let Some(&copy) = ids.get(id) {
+                *id = copy;
+                let new = tags[tag];
+                self.protected_tags.insert(new, self.protected_tags[tag]);
+                *tag = new;
+            } else {
+                *self.shared_protectors.entry(*tag).or_default() += 1;
+            }
+        }
     }
 
     pub fn new_frame(&mut self) -> FrameState {
@@ -185,6 +227,14 @@ impl GlobalStateInner {
             .expect("we should have borrow tracking data")
             .protected_tags
         {
+            #[cfg(kmiri_snapshot)]
+            if let Some(copies) = self.shared_protectors.get_mut(tag) {
+                *copies -= 1;
+                if *copies == 0 {
+                    self.shared_protectors.remove(tag);
+                }
+                continue;
+            }
             self.protected_tags.remove(tag);
         }
     }

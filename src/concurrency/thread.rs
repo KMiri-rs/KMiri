@@ -844,6 +844,45 @@ impl<'tcx> ThreadManager<'tcx> {
         Ok(thread.stack.len())
     }
 
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_tls(&self, id: ThreadId) -> Vec<(DefId, StrictPointer)> {
+        self.thread_local_allocs.iter().filter_map(|(&(def, owner), &ptr)| {
+            (owner == id).then_some((def, ptr))
+        }).collect()
+    }
+
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_thread(&mut self, stack: Stack) -> ThreadId {
+        let mut state = tls::TlsDtorsState::new_for_thread_finish();
+        self.create_thread(Box::new(move |m| state.on_stack_empty(m)), stack)
+    }
+
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn install_fork_stack(
+        &mut self, parent: ThreadId, child: ThreadId,
+        map: impl Fn(Provenance) -> Provenance,
+    ) -> Result<(), &'static str> {
+        let source = &self.threads[parent];
+        if source.stack.iter().any(|f| f.extra.catch_unwind.is_some()) {
+            return Err("fork inside a catch_unwind handler");
+        }
+        let offset = self.threads[child].stack_top.wrapping_sub(source.stack_top);
+        let next = source.next_stack_vaddr.borrow().wrapping_add(offset);
+        let mut records = source.stack_addr_records.clone();
+        for record in &mut records {
+            record.addr = record.addr.wrapping_add(offset);
+        }
+        let stack = source.snapshot_frames(|p| Ok(map(p)))?;
+        for (def, ptr) in self.fork_tls(parent) {
+            self.thread_local_allocs.insert((def, child), ptr.map_provenance(&map));
+        }
+        let target = &mut self.threads[child];
+        target.stack = stack;
+        target.stack_addr_records = records;
+        *target.next_stack_vaddr.get_mut() = next;
+        Ok(())
+    }
+
     /// Borrow the stack of the active thread.
     pub fn active_thread_stack(&self) -> &[Frame<'tcx, Provenance, FrameExtra<'tcx>>] {
         &self.threads[self.active_thread].stack
@@ -885,7 +924,7 @@ impl<'tcx> ThreadManager<'tcx> {
     }
 
     /// Set an active thread and return the id of the thread that was active before.
-    pub(super) fn set_active_thread(&mut self, id: ThreadId) -> ThreadId {
+    pub(crate) fn set_active_thread(&mut self, id: ThreadId) -> ThreadId {
         assert!(id.index() < self.threads.len());
         info!(
             "---------- Now executing on thread `{}` (previous: `{}`) ----------------------------------------",
