@@ -4,5 +4,6 @@ total_mem_size = 0x08000000
 [[virtio_net]]
 base_addr = 0x10008000
 irq = 8
+delay = 0
 mac = "02:00:00:00:00:01"
 peer = "none"

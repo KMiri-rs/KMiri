@@ -3,4 +3,5 @@ total_mem_size = 0x08000000
 [[virtio_blk]]
 base_addr = 0xfeb0_0000
 irq = 16
+delay = 0
 capacity_sectors = 8

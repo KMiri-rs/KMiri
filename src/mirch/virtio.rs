@@ -12,7 +12,8 @@
 //! and what it does with the buffers (`VirtioDevice::notify`, with its DMA
 //! through `guest.rs`).
 //!
-//! The device acts on buffers when the driver notifies their queue. With a
+//! The device acts on buffers when the driver notifies their queue, `delay`
+//! nanoseconds later (`DEFAULT_DELAY` if the config does not say). With a
 //! `delay` of 0 the notification returns once the device has used every
 //! buffer it can, as a device as fast as can be would. With a `delay` of `d`
 //! it returns at once and the device uses the buffers `d` nanoseconds of the
@@ -47,6 +48,15 @@ use super::dma::device_read;
 use super::guest::Guest;
 use super::rvmm_log;
 use crate::*;
+
+/// The `delay` of a device whose config gives none, in nanoseconds. It is not
+/// 0: a driver that does not wait for the device would never be caught by one
+/// that is done at once.
+pub const DEFAULT_DELAY: u64 = 1000;
+
+pub fn default_delay() -> u64 {
+    DEFAULT_DELAY
+}
 
 pub const F_INDIRECT_DESC: u64 = 1 << 28;
 pub const F_EVENT_IDX: u64 = 1 << 29;

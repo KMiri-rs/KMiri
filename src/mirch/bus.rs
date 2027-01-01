@@ -130,23 +130,23 @@ pub fn devices_from_config(toml: &KMiriConfigToml) -> Vec<Option<Box<dyn Device>
         devices.push(mmio(blk.base_addr, blk.irq, blk.delay, device));
     }
     for rng in toml.virtio_rng() {
-        devices.push(mmio(rng.base_addr, rng.irq, 0, Box::new(VirtioRng)));
+        devices.push(mmio(rng.base_addr, rng.irq, rng.delay, Box::new(VirtioRng)));
     }
     for console in toml.virtio_console() {
         let device = Box::new(VirtioConsole::new(&console.input));
-        devices.push(mmio(console.base_addr, console.irq, 0, device));
+        devices.push(mmio(console.base_addr, console.irq, console.delay, device));
     }
     for net in toml.virtio_net() {
         let device = Box::new(VirtioNet::new(&net.mac, net.peer));
-        devices.push(mmio(net.base_addr, net.irq, 0, device));
+        devices.push(mmio(net.base_addr, net.irq, net.delay, device));
     }
     for gpu in toml.virtio_gpu() {
         let device = Box::new(VirtioGpu::new(gpu));
-        devices.push(mmio(gpu.base_addr, gpu.irq, 0, device));
+        devices.push(mmio(gpu.base_addr, gpu.irq, gpu.delay, device));
     }
     for keyboard in toml.virtio_keyboard() {
         let device = Box::new(VirtioKeyboard::new(&keyboard.input));
-        devices.push(mmio(keyboard.base_addr, keyboard.irq, 0, device));
+        devices.push(mmio(keyboard.base_addr, keyboard.irq, keyboard.delay, device));
     }
     for transport in toml.virtio_mmio_empty() {
         devices.push(Box::new(VirtioMmioEmpty::new(transport)));

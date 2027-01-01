@@ -62,9 +62,9 @@ pub struct VirtioBlkConfigToml {
     #[serde(skip)]
     pub image: Option<Vec<u8>>,
     /// The nanoseconds (`clock.rs`) from a notification to the
-    /// completion of the requests; 0 completes them before the notifying
-    /// store returns.
-    #[serde(default)]
+    /// completion of the requests, by default `DEFAULT_DELAY`; 0 completes
+    /// them before the notifying store returns.
+    #[serde(default = "super::virtio::default_delay")]
     pub delay: u64,
 }
 

@@ -3,6 +3,7 @@ total_mem_size = 0x08000000
 [[virtio_console]]
 base_addr = 0x10008000
 irq = 8
+delay = 0
 
 # The input arrives once the driver has transmitted this.
 [[virtio_console.input]]

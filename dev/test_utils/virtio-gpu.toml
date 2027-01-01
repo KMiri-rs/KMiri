@@ -5,4 +5,5 @@ total_mem_size = 0x08000000
 [[virtio_gpu]]
 base_addr = 0x10008000
 irq = 8
+delay = 0
 screendump = "../../target/kmiri-virtio-gpu-test.ppm"

@@ -4,6 +4,7 @@ total_mem_size = 0x08000000
 [[virtio_console]]
 base_addr = 0x10008000
 irq = 8
+delay = 0
 
 [[virtio_console.input]]
 bytes = "hi\n"

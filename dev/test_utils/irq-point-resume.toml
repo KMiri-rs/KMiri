@@ -26,3 +26,4 @@ statement = 6
 [[virtio_keyboard]]
 base_addr = 0x10002000
 irq = 3
+delay = 0

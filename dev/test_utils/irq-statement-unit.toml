@@ -10,10 +10,12 @@ random_seed = 1
 [[virtio_keyboard]]
 base_addr = 0x10002000
 irq = 3
+delay = 0
 
 [[virtio_keyboard]]
 base_addr = 0x10001000
 irq = 7
+delay = 0
 
 # The test makes both keyboards raise their lines before its loop. Each line
 # waits for a point in the middle of a basic block of `mix`, that of line 7 for

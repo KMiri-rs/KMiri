@@ -33,7 +33,9 @@ occurrence = 2
 [[virtio_keyboard]]
 base_addr = 0x10002000
 irq = 3
+delay = 0
 
 [[virtio_keyboard]]
 base_addr = 0x10001000
 irq = 7
+delay = 0

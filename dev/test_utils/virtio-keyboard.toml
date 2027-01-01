@@ -4,6 +4,7 @@ total_mem_size = 0x08000000
 [[virtio_keyboard]]
 base_addr = 0x10008000
 irq = 8
+delay = 0
 
 # As Tock's CI types: the key goes down, then up.
 [[virtio_keyboard.input]]

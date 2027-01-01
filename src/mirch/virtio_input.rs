@@ -117,6 +117,10 @@ pub struct VirtioKeyboardConfigToml {
     pub base_addr: u64,
     /// The number of its interrupt line (`irq.rs`).
     pub irq: u32,
+    /// The nanoseconds from a notification until the device acts on it, as
+    /// for `[[virtio_blk]]`.
+    #[serde(default = "super::virtio::default_delay")]
+    pub delay: u64,
     /// What is typed on the keyboard.
     #[serde(default)]
     pub input: Vec<VirtioKeyboardInputToml>,

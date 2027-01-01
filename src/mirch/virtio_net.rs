@@ -154,6 +154,10 @@ pub struct VirtioNetConfigToml {
     pub base_addr: u64,
     /// The number of its interrupt line (`irq.rs`).
     pub irq: u32,
+    /// The nanoseconds from a notification until the device acts on it, as
+    /// for `[[virtio_blk]]`.
+    #[serde(default = "super::virtio::default_delay")]
+    pub delay: u64,
     /// The MAC address, as `52:54:00:12:34:56` (the default, QEMU's).
     #[serde(default = "default_mac")]
     pub mac: String,

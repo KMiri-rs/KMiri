@@ -1,0 +1,18 @@
+error: machine rule violation (dma): a device wrote 32 bytes at physical address $HEX, but the kernel has not handed the byte at $HEX to devices to write (`kern_miri_dma_map`)
+  --> tests/fail/kmiri/../../../dev/test_utils/virtio_rng.rs:LL:CC
+   |
+LL |     unsafe { phys::<u16>(USED + 2).read_volatile() }
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ machine rule violation (dma) occurred here
+   |
+   = note: this access was made by the device at $HEX (DMA), acting on its own when its time came; the code shown here is what the active CPU was running then
+   = help: this indicates a bug in the kernel: it broke a rule of the machine it runs on, which is not one of Rust's rules
+   = note: stack backtrace:
+           0: utils::used_idx
+               at tests/fail/kmiri/../../../dev/test_utils/virtio_rng.rs:LL:CC
+           1: main
+               at tests/fail/kmiri/virtio-rng-async-taken-back.rs:LL:CC
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+

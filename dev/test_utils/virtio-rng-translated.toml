@@ -5,3 +5,4 @@ dma_translation = true
 [[virtio_rng]]
 base_addr = 0x10008000
 irq = 8
+delay = 0

@@ -1,0 +1,8 @@
+total_mem_size = 0x08000000
+
+# Where QEMU's `virt` puts the first virtio-rng-device (its last slot), and
+# the number of its line there.
+[[virtio_rng]]
+base_addr = 0x10008000
+irq = 8
+# No `delay`: the default, which is not 0.
