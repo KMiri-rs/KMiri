@@ -1183,6 +1183,11 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 ecx.user_fork(ecx.read_target_usize(parent)?, ecx.read_target_usize(child)?)?;
             }
+            "kern_miri_user_thread" => {
+                let [parent, child] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                ecx.user_thread(ecx.read_target_usize(parent)?, ecx.read_target_usize(child)?)?;
+            }
             "kern_miri_user_step" => {
                 let [ctx, pos, why] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;

@@ -37,10 +37,18 @@ pub(super) fn snapshot<'tcx>(
         .rev()
         .map(|(&addr, &id)| (id, MemoryKind::Stack, addr))
         .collect();
-    for &id in &source.heap {
+    let process = &flows.flows[source.process];
+    let globals = process.process_globals.clone();
+    let mut tls = ecx.machine.threads.fork_tls(from);
+    if process.thread != from {
+        tls.extend(ecx.machine.threads.fork_tls(process.thread).into_iter().filter(|(_, p)| {
+            globals.contains(&p.provenance.get_alloc_id().unwrap())
+        }));
+    }
+    for &id in &process.heap {
         private.push((id, MiriMemoryKind::Rust.into(), 0));
     }
-    for (_, ptr) in ecx.machine.threads.fork_tls(from) {
+    for (_, ptr) in &tls {
         private.push((ptr.provenance.get_alloc_id().unwrap(), MiriMemoryKind::Tls.into(), 0));
     }
     for &(id, _, _) in &private {
@@ -159,7 +167,7 @@ pub(super) fn snapshot<'tcx>(
             dst.write_scalar(&tcx, r, value).unwrap();
         }
     }
-    if let Err(reason) = ecx.machine.threads.install_fork_stack(from, thread, map) {
+    if let Err(reason) = ecx.machine.threads.install_fork_stack(from, thread, tls, map) {
         throw_unsup_format!("{reason}");
     }
     if let Some(global) = &mut ecx.machine.borrow_tracker {
@@ -187,6 +195,8 @@ pub(super) fn snapshot<'tcx>(
         stack_ptr: stack,
         stack: start..end,
         heap,
+        process: idx,
+        process_globals: globals.iter().map(|id| ids[id]).collect(),
         label,
         stop: Stop::Call { nr, args, ret, again: None },
         arrives: true,
@@ -214,7 +224,8 @@ impl UserFlows {
         let tid = threads.active_thread();
         let flow = &self.flows[self.running(threads.active_cpu, tid)?];
         self.inherited.iter().find_map(|(&id, &base)| {
-            if !(flow.heap.contains(&id)
+            if !(self.flows[flow.process].heap.contains(&id)
+                || self.flows[flow.process].process_globals.contains(&id)
                 || threads.active_thread_ref().live_stack_vaddrs.borrow().contains_key(&id)
                 || threads.tls_owner(id) == Some(tid))
             {

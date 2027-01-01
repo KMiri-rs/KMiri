@@ -106,6 +106,8 @@ pub struct UserFlows {
     /// The functions of children that have not run yet, by the stop of the
     /// system call that made them.
     children: BTreeMap<u64, Child>,
+    /// Kernel-authorized thread starts keyed by (context, stopped call).
+    threads: BTreeMap<(u64, u64), usize>,
     /// Guest addresses of inherited private objects, indexed by the new
     /// allocation identity. The interpreter backing is distinct in each child.
     #[cfg(kmiri_snapshot)]
@@ -147,7 +149,11 @@ struct Flow {
     /// Its stack, and the addresses of that.
     stack_ptr: Pointer,
     stack: Range<u64>,
-    /// Interpreter-side Rust buffers. Unlike UPtr memory these are never shared.
+    /// Index of the initial flow. Only that entry owns process resources.
+    process: usize,
+    /// Runtime globals declared in the .kmiri_process section.
+    process_globals: FxHashSet<AllocId>,
+    /// Interpreter-side Rust buffers shared by threads of this process.
     heap: FxHashSet<AllocId>,
     /// The stop it is at.
     label: u64,
@@ -231,6 +237,17 @@ impl UserFlows {
         self.entered.get(&cpu).map(|e| e.flow).filter(|&k| self.flows[k].thread == thread)
     }
 
+    pub(crate) fn process_thread(&self, cpu: usize, tid: ThreadId) -> Option<ThreadId> {
+        let k = self.running(cpu, tid)?;
+        Some(self.flows[self.flows[k].process].thread)
+    }
+
+    pub(crate) fn register_global(&mut self, cpu: usize, tid: ThreadId, id: AllocId) {
+        let k = self.running(cpu, tid).unwrap();
+        let owner = self.flows[k].process;
+        self.flows[owner].process_globals.insert(id);
+    }
+
     fn new_label(&mut self) -> u64 {
         self.labels += 1;
         self.labels
@@ -287,8 +304,14 @@ pub fn check_user_flow_memory<'tcx>(
     {
         return interp_ok(());
     }
+    let owner = flows.flows[k].process;
     if flows.flows[k].stack.contains(&addr)
-        || flows.flows[k].heap.contains(&alloc_id)
+        || flows.flows[owner].heap.contains(&alloc_id)
+        || flows.flows[owner].process_globals.contains(&alloc_id)
+        || flows.flows.iter().any(|f| {
+            f.process == owner && f.thread != threads.active_thread()
+                && threads.thread_ref(f.thread).live_stack_vaddrs.borrow().contains_key(&alloc_id)
+        })
         || flows.own.contains(&alloc_id)
         || tcx.try_get_global_alloc(alloc_id).is_some_and(|alloc| {
             alloc.mutability(*tcx, ty::TypingEnv::fully_monomorphized()).is_not()
@@ -397,7 +420,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                 // The kernel may have used the context for a program that is gone.
                 let over = this.machine.user_flows.contexts.remove(&ctx).unwrap_or_default();
                 this.user_flows_end(over)?;
-                return this.user_flow_start(ctx, child, pos, why);
+                let owner = this.machine.user_flows.threads.remove(&(ctx, label));
+                return this.user_flow_start(ctx, child, owner, pos, why);
             }
             throw_machine_stop!(TerminationInfo::Abort(format!(
                 "the kernel resumes a user context ({ctx:#x}) at {pc:#x}, where it did not stop, and no child of a system call made there is left to start"
@@ -453,7 +477,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             None => "a program".to_owned(),
         };
         eprintln!("[kmiri user] flow {}: starts, {what}", this.machine.user_flows.flows.len());
-        this.user_flow_start(ctx, Child { func, data }, pos, why)
+        this.user_flow_start(ctx, Child { func, data }, None, pos, why)
     }
 
     /// The program that may start anywhere whose name contains `program`: its
@@ -582,6 +606,22 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         this.user_flow_enter(k, pos, why)
     }
 
+    /// A new thread shares the caller's address space, but starts with its own TLS.
+    fn user_thread(&mut self, parent: u64, child: u64) -> InterpResult<'tcx> {
+        let flows = &mut self.eval_context_mut().machine.user_flows;
+        let Some(&k) = flows.contexts.get(&parent).and_then(|v| v.last()) else {
+            throw_unsup_format!("unknown thread creator");
+        };
+        let caller = &flows.flows[k];
+        if !flows.children.contains_key(&caller.label) || flows.contexts.contains_key(&child)
+            || flows.threads.keys().any(|&(id, call)| id == child || call == caller.label)
+        {
+            throw_unsup_format!("thread start needs a unique pending child and fresh context");
+        }
+        flows.threads.insert((child, caller.label), caller.process);
+        interp_ok(())
+    }
+
     #[cfg(kmiri_snapshot)]
     fn user_fork(&mut self, parent: u64, child: u64) -> InterpResult<'tcx> {
         fork::snapshot(self.eval_context_mut(), parent, child)
@@ -592,6 +632,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         &mut self,
         ctx: u64,
         child: Child,
+        owner: Option<usize>,
         pos: Pointer,
         why: Pointer,
     ) -> InterpResult<'tcx> {
@@ -636,6 +677,8 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         this.machine.user_flows.flows.push(Flow {
             thread,
             stack_ptr: stack,
+            process: owner.unwrap_or(k),
+            process_globals: FxHashSet::default(),
             heap: FxHashSet::default(),
             stack: start as u64..start as u64 + stack_size,
             label: 0,
@@ -849,6 +892,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn user_alloc(&mut self, size: u64, align: u64) -> InterpResult<'tcx, Pointer> {
         let this = self.eval_context_mut();
         let k = this.user_flow_of("kern_miri_u_alloc")?;
+        let k = this.machine.user_flows.flows[k].process;
         this.check_rust_alloc_request(size, align)?;
         let ptr: Pointer = this.allocate_ptr(
             Size::from_bytes(size),
@@ -864,6 +908,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     fn user_dealloc(&mut self, ptr: Pointer, size: u64, align: u64) -> InterpResult<'tcx> {
         let this = self.eval_context_mut();
         let k = this.user_flow_of("kern_miri_u_dealloc")?;
+        let k = this.machine.user_flows.flows[k].process;
         this.check_rust_alloc_request(size, align)?;
         let Some(id) = ptr.provenance.and_then(|p| p.get_alloc_id())
             .filter(|id| this.machine.user_flows.flows[k].heap.contains(id))
