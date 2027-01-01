@@ -975,7 +975,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         if let Some(clock) = &irq.clock {
             this.acquire_clock(clock)?;
         }
-        this.devices_to_thread();
+        if let mirch::IrqSource::Line(_) = irq.source {
+            this.devices_to_thread();
+        }
         this.machine.user_irqs.insert(kernel);
         if this.machine.irq_config.trace() {
             let cpu = this.machine.threads.active_cpu;

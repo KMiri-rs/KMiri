@@ -470,10 +470,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         if let Some(clock) = clock {
             ecx.acquire_clock(&clock)?;
         }
-        // What the devices did by DMA before an interrupt happens before what
-        // the CPU does after it takes one. Which device sent this one is not
-        // looked at.
-        ecx.devices_to_thread();
+        // What the devices did by DMA before one of them interrupts happens
+        // before what the CPU does after it takes the interrupt. Which device
+        // sent this one is not looked at.
+        if let mirch::IrqSource::Line(_) = source {
+            ecx.devices_to_thread();
+        }
         let Some(entry) = ecx.machine.irq_entry else {
             throw_machine_stop!(TerminationInfo::Abort(format!(
                 "an interrupt ({source}) arrived on CPU {cpu} with interrupts on, but the kernel registered no interrupt entry (`kern_miri_register_irq_entry`)"
