@@ -270,8 +270,27 @@ pub(super) fn start<'tcx>(
         throw_unsup_format!("wrong user entry PC {pc:#x} for image {:?}", id);
     }
     let space = address_space()?;
-    if ecx.machine.user_flows.contexts.contains_key(&ctx) {
-        ecx.user_context_end(ctx)?;
+    if let Some(over) = ecx.machine.user_flows.contexts.get(&ctx) {
+        let old_owners: FxHashSet<usize> =
+            over.iter().map(|&k| ecx.machine.user_flows.flows[k].process).collect();
+        let sibling_ctxs: Vec<u64> = ecx
+            .machine
+            .user_flows
+            .contexts
+            .iter()
+            .filter_map(|(&sctx, flows)| {
+                flows
+                    .iter()
+                    .any(|&k| old_owners.contains(&ecx.machine.user_flows.flows[k].process))
+                    .then_some(sctx)
+            })
+            .collect();
+        ecx.machine.user_flows.threads.retain(|&(child, _), owner| {
+            !old_owners.contains(owner) && !sibling_ctxs.contains(&child)
+        });
+        for sctx in sibling_ctxs {
+            ecx.user_context_end(sctx)?;
+        }
     }
     if ecx.machine.user_flows.images.live.values().any(|inst| inst.space == space) {
         throw_unsup_format!("user address space already has a loaded image");
