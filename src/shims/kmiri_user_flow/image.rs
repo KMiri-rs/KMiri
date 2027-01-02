@@ -117,6 +117,12 @@ pub(crate) fn descriptor<'a>(machine: &'a MiriMachine<'_>) -> Option<&'a KmiriIm
     active(machine).map(|i| &*i.image)
 }
 
+/// OS-independent C memory shims that `core` (e.g. `CStr::from_ptr`) may call
+/// when no C library export provides them.
+pub(crate) fn is_freestanding_c_shim(name: &str) -> bool {
+    matches!(name, "memcpy" | "memset" | "memcmp" | "memchr" | "strlen" | "strnlen")
+}
+
 /// The kernel linker must ignore image exports even before registration.
 pub(crate) fn is_image_crate(ecx: &MiriInterpCx<'_>, krate: CrateNum) -> bool {
     ecx.machine.kmiri_toml.as_ref().and_then(|c| c.user()).is_some_and(|user| {

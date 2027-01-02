@@ -1390,7 +1390,9 @@ impl<'tcx> MiriMachine<'tcx> {
 
         let link_name = Symbol::intern(ecx.tcx.symbol_name(instance).name);
         if let Some(image) = image::descriptor(&ecx.machine) {
-            return interp_ok((!image.exports.contains_key(&link_name)).then_some(link_name));
+            let resolved = image.exports.contains_key(&link_name)
+                || image::is_freestanding_c_shim(link_name.as_str());
+            return interp_ok((!resolved).then_some(link_name));
         }
         if ecx.is_dyn_sym(link_name.as_str()) {
             return interp_ok(None);

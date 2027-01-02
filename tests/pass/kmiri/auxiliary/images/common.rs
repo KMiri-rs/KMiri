@@ -35,6 +35,7 @@ pub fn start(sp: usize) {
         *TABLE.data += token;
         TLS += token;
         let () = ZST;
+        let slen = core::ffi::CStr::from_ptr(c"kmiri".as_ptr()).to_bytes().len();
         switch_here();
         ZERO += token;
         call(10, [initial, counter, TLS, ZERO, TABLE.data.addr(), (&raw const TLS).addr()]);
@@ -46,7 +47,7 @@ pub fn start(sp: usize) {
                 TLS,
                 TABLE.callback as usize,
                 *NESTED.data,
-                IMMUT_TLS,
+                IMMUT_TLS + slen,
             ],
         );
     }

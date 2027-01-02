@@ -59,7 +59,7 @@ fn finish(ctx: usize, mut pos: UserPosition, n: usize) {
     let (nr, [indirect, foreign, tls, function, nested, extra]) = next_syscall(ctx, &mut pos);
     assert_eq!([nr, indirect, foreign, tls], [11, 2 * n + ctx, n + ctx, 7 + ctx]);
     assert_eq!(nested, n + ctx);
-    assert_eq!(extra, 99);
+    assert_eq!(extra, 104);
     let bias = pos.values[3];
     assert!((BASE + bias..BASE + bias + 4096).contains(&function));
     unsafe { kern_miri_user_end(ctx) };

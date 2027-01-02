@@ -128,7 +128,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             if let Some(body) = ecx.lookup_exported_fn(link_name)? {
                 return interp_ok(Some(body));
             }
-            throw_unsup_format!("unbound image function {link_name}");
+            if !image::is_freestanding_c_shim(link_name.as_str()) {
+                throw_unsup_format!("unbound image function {link_name}");
+            }
         }
         // Handle allocator shim.
         if let Some(shim) = ecx.machine.allocator_shim_symbols.get(&link_name) {
