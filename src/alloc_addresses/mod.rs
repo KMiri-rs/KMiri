@@ -254,7 +254,7 @@ impl GlobalStateInner {
     }
 
     /// Add the info of exposed paddr and AllocId to the interpreter, like int_to_ptr_map.
-    fn set_exposed_kernel_padd(&mut self, alloc_id: AllocId, paddr: usize) {
+    pub(crate) fn set_exposed_kernel_padd(&mut self, alloc_id: AllocId, paddr: usize) {
         let paddr = paddr as u64;
         // An allocation may start where another one starts that it lies in
         // (e.g. a kernel object at the start of a thread's stack). It goes
@@ -1004,6 +1004,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let ecx = self.eval_context_ref();
         let mut global_state = ecx.machine.alloc_addresses.borrow_mut();
 
+        #[cfg(kmiri_snapshot)]
+        if let Some(&addr) = ecx.machine.user_flows.inherited.get(&alloc_id) {
+            return interp_ok(addr);
+        }
         if let Some(vmap) = global_state.vmap_objects.get(&alloc_id) {
             return interp_ok(vmap.addr);
         }
@@ -1306,7 +1310,12 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let alloc_id = if let Provenance::Concrete { alloc_id, .. } = tag {
             alloc_id
         } else {
-            // A wildcard pointer.
+            // A wildcard pointer. Inherited private addresses must resolve in
+            // the active process, even if the parent has already freed them.
+            #[cfg(kmiri_snapshot)]
+            if let Some((id, offset)) = ecx.machine.user_flows.inherited_at(ecx, vaddr.bytes(), size) {
+                return Some((id, Size::from_bytes(offset)));
+            }
             ecx.alloc_id_from_addr(vaddr.bytes(), size)?
         };
 
@@ -1314,6 +1323,11 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         // (`end_thread_on_stack`): the stack may already be unmapped.
         if ecx.machine.ended_thread_local.get() == Some(alloc_id) {
             return Some((alloc_id, Size::ZERO));
+        }
+
+        #[cfg(kmiri_snapshot)]
+        if let Some(&base) = ecx.machine.user_flows.inherited.get(&alloc_id) {
+            return Some((alloc_id, Size::from_bytes(vaddr.bytes().wrapping_sub(base))));
         }
 
         let info = ecx.get_alloc_info(alloc_id);

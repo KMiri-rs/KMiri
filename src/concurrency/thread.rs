@@ -252,6 +252,28 @@ impl<'tcx> Thread<'tcx> {
         self.state.is_enabled()
     }
 
+    /// Snapshot all frames together so local return places refer to the
+    /// copied caller. The source can still be resumed independently.
+    #[cfg(kmiri_snapshot)]
+    fn snapshot_frames(
+        &self,
+        map: impl FnMut(Provenance) -> Result<Provenance, &'static str>,
+    ) -> Result<Vec<Frame<'tcx, Provenance, FrameExtra<'tcx>>>, &'static str> {
+        Frame::try_snapshot_stack(&self.stack, map, |extra| {
+            if extra.timing.is_some() {
+                return Err("cannot duplicate an active profiling interval");
+            }
+            Ok(FrameExtra {
+                borrow_tracker: extra.borrow_tracker.clone(),
+                catch_unwind: extra.catch_unwind.clone(),
+                timing: None,
+                user_relevance: extra.user_relevance,
+                data_race: extra.data_race.clone(),
+                irq_resume: extra.irq_resume,
+            })
+        })
+    }
+
     /// The number of frames on this thread's stack.
     pub fn stack_len(&self) -> usize {
         self.stack.len()
@@ -794,16 +816,91 @@ impl<'tcx> ThreadManager<'tcx> {
 
     /// Check if we have an allocation for the given thread local static for the
     /// active thread.
-    fn get_thread_local_alloc_id(&self, def_id: DefId) -> Option<StrictPointer> {
-        self.thread_local_allocs.get(&(def_id, self.active_thread)).cloned()
+    fn get_thread_local_alloc_id(&self, def_id: DefId, owner: ThreadId) -> Option<StrictPointer> {
+        self.thread_local_allocs.get(&(def_id, owner)).cloned()
+    }
+
+    /// Only the interpreter thread running this user flow may use its TLS.
+    pub(crate) fn tls_owner(&self, id: AllocId) -> Option<ThreadId> {
+        self.thread_local_allocs.iter().find_map(|(&(_, tid), ptr)| {
+            (ptr.provenance.get_alloc_id() == Some(id)).then_some(tid)
+        })
     }
 
     /// Set the pointer for the allocation of the given thread local
     /// static for the active thread.
     ///
     /// Panics if a thread local is initialized twice for the same thread.
-    fn set_thread_local_alloc(&mut self, def_id: DefId, ptr: StrictPointer) {
-        self.thread_local_allocs.try_insert((def_id, self.active_thread), ptr).unwrap();
+    fn set_thread_local_alloc(&mut self, def_id: DefId, owner: ThreadId, ptr: StrictPointer) {
+        self.thread_local_allocs.try_insert((def_id, owner), ptr).unwrap();
+    }
+
+    /// Replace a stopped stack to exercise the snapshot on a real return.
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn restore_snapshot(&mut self, id: ThreadId) -> Result<usize, &'static str> {
+        let thread = &mut self.threads[id];
+        let snapshot = thread.snapshot_frames(Ok)?;
+        thread.stack = snapshot;
+        Ok(thread.stack.len())
+    }
+
+    pub(crate) fn take_user_tls(
+        &mut self,
+        exiting: &[ThreadId],
+        globals: &rustc_data_structures::fx::FxHashSet<AllocId>,
+        last: bool,
+    ) -> Vec<StrictPointer> {
+        let mut removed = Vec::new();
+        self.thread_local_allocs.retain(|&(_, tid), ptr| {
+            let global = globals.contains(&ptr.provenance.get_alloc_id().unwrap());
+            let remove = if global { last } else { exiting.contains(&tid) };
+            if remove {
+                removed.push(*ptr);
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
+
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_tls(&self, id: ThreadId) -> Vec<(DefId, StrictPointer)> {
+        self.thread_local_allocs.iter().filter_map(|(&(def, owner), &ptr)| {
+            (owner == id).then_some((def, ptr))
+        }).collect()
+    }
+
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_thread(&mut self, stack: Stack) -> ThreadId {
+        let mut state = tls::TlsDtorsState::new_for_thread_finish();
+        self.create_thread(Box::new(move |m| state.on_stack_empty(m)), stack)
+    }
+
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn install_fork_stack(
+        &mut self, parent: ThreadId, child: ThreadId, tls: Vec<(DefId, StrictPointer)>,
+        map: impl Fn(Provenance) -> Provenance,
+    ) -> Result<(), &'static str> {
+        let source = &self.threads[parent];
+        if source.stack.iter().any(|f| f.extra.catch_unwind.is_some()) {
+            return Err("fork inside a catch_unwind handler");
+        }
+        let offset = self.threads[child].stack_top.wrapping_sub(source.stack_top);
+        let next = source.next_stack_vaddr.borrow().wrapping_add(offset);
+        let mut records = source.stack_addr_records.clone();
+        for record in &mut records {
+            record.addr = record.addr.wrapping_add(offset);
+        }
+        let stack = source.snapshot_frames(|p| Ok(map(p)))?;
+        for (def, ptr) in tls {
+            self.thread_local_allocs.insert((def, child), ptr.map_provenance(&map));
+        }
+        let target = &mut self.threads[child];
+        target.stack = stack;
+        target.stack_addr_records = records;
+        *target.next_stack_vaddr.get_mut() = next;
+        Ok(())
     }
 
     /// Borrow the stack of the active thread.
@@ -847,7 +944,7 @@ impl<'tcx> ThreadManager<'tcx> {
     }
 
     /// Set an active thread and return the id of the thread that was active before.
-    pub(super) fn set_active_thread(&mut self, id: ThreadId) -> ThreadId {
+    pub(crate) fn set_active_thread(&mut self, id: ThreadId) -> ThreadId {
         assert!(id.index() < self.threads.len());
         info!(
             "---------- Now executing on thread `{}` (previous: `{}`) ----------------------------------------",
@@ -1115,11 +1212,22 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
     ) -> InterpResult<'tcx, StrictPointer> {
         let ecx = self.eval_context_mut();
         let tcx = ecx.tcx;
-        if let Some(old_alloc) = ecx.machine.threads.get_thread_local_alloc_id(def_id) {
+        let threads = &ecx.machine.threads;
+        let tid = threads.active_thread();
+        let cpu = threads.active_cpu;
+        let process = ecx.machine.user_flows.process_thread(cpu, tid).filter(|_| {
+            tcx.codegen_fn_attrs(def_id).link_section.is_some_and(|s| s.as_str() == ".kmiri_process")
+        });
+        let owner = process.unwrap_or(tid);
+        if let Some(old_alloc) = ecx.machine.threads.get_thread_local_alloc_id(def_id, owner) {
             // We already have a thread-specific allocation id for this
             // thread-local static.
             interp_ok(old_alloc)
         } else {
+            if let Some(ptr) = crate::shims::kmiri_user_flow::image::static_ptr(ecx, def_id)? {
+                ecx.machine.threads.set_thread_local_alloc(def_id, tid, ptr);
+                return interp_ok(ptr);
+            }
             // We need to allocate a thread-specific allocation id for this
             // thread-local static.
             // First, we compute the initial value for this static.
@@ -1144,7 +1252,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             alloc.mutability = Mutability::Mut;
             // Create a fresh allocation with this content.
             let ptr = ecx.insert_allocation(alloc, MiriMemoryKind::Tls.into())?;
-            ecx.machine.threads.set_thread_local_alloc(def_id, ptr);
+            ecx.machine.threads.set_thread_local_alloc(def_id, owner, ptr);
+            if process.is_some() {
+                ecx.machine.user_flows.register_global(cpu, tid, ptr.provenance.get_alloc_id().unwrap());
+            }
             interp_ok(ptr)
         }
     }

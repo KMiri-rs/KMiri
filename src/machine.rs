@@ -46,6 +46,7 @@ use crate::data_structures::range_object_map::RangeObjectMap;
 use crate::debugger::reachability;
 use crate::helpers::{adjust_stack_addr, is_no_core};
 use crate::mirch::{self, IrqConfigToml, PageState, SmpConfigToml, TypedKind};
+use crate::shims::kmiri_user_flow::image;
 use crate::*;
 
 /// First real-time signal.
@@ -1394,6 +1395,11 @@ impl<'tcx> MiriMachine<'tcx> {
         }
 
         let link_name = Symbol::intern(ecx.tcx.symbol_name(instance).name);
+        if let Some(image) = image::descriptor(&ecx.machine) {
+            let resolved = image.exports.contains_key(&link_name)
+                || image::is_freestanding_c_shim(link_name.as_str());
+            return interp_ok((!resolved).then_some(link_name));
+        }
         if ecx.is_dyn_sym(link_name.as_str()) {
             return interp_ok(None);
         }
@@ -1410,8 +1416,8 @@ impl<'tcx> MiriMachine<'tcx> {
 
         let tcx = ecx.tcx.tcx;
         let mut resolved = false;
-        crate::helpers::iter_exported_symbols(tcx, |_cnum, def_id, _used| {
-            if tcx.is_foreign_item(def_id) {
+        crate::helpers::iter_exported_symbols(tcx, |cnum, def_id, _used| {
+            if tcx.is_foreign_item(def_id) || image::is_image_crate(ecx, cnum) {
                 return interp_ok(());
             }
 
@@ -2014,15 +2020,24 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         def_id: DefId,
     ) -> InterpResult<'tcx, StrictPointer> {
         let link_name = Symbol::intern(ecx.tcx.symbol_name(Instance::mono(*ecx.tcx, def_id)).name);
+        let active_image = image::descriptor(&ecx.machine);
+        if active_image.is_some_and(|image| !image.exports.contains_key(&link_name))
+        {
+            throw_unsup_format!("unbound image static {link_name}");
+        }
         let def_ty = ecx.tcx.type_of(def_id).instantiate_identity().skip_norm_wip();
         let extern_decl_layout =
             ecx.tcx.layout_of(ecx.typing_env().as_query_input(def_ty)).unwrap();
 
         // Look up the `ptr` in the right map, depending on whether this is an "import"
         // static or a real one.
-        let ptr = match ecx.tcx.codegen_fn_attrs(def_id).import_linkage {
-            None => ecx.machine.extern_statics.get(&link_name),
-            Some(_) => ecx.machine.extern_statics_imports.get(&link_name),
+        let ptr = if active_image.is_some() {
+            None
+        } else {
+            match ecx.tcx.codegen_fn_attrs(def_id).import_linkage {
+                None => ecx.machine.extern_statics.get(&link_name),
+                Some(_) => ecx.machine.extern_statics_imports.get(&link_name),
+            }
         };
         if let Some(&ptr) = ptr {
             ecx.check_shim_symbol_clash(link_name)?;
@@ -2168,6 +2183,9 @@ impl<'tcx> Machine<'tcx> for MiriMachine<'tcx> {
         }
 
         if kind == MiriMemoryKind::Global.into() {
+            if let Some(base) = image::relocate(ecx, alloc_id)? {
+                return interp_ok(base.wrapping_offset(ptr.into_raw_parts().1, ecx));
+            }
             if let Some(GlobalAlloc::Static(def_id)) = ecx.tcx.try_get_global_alloc(alloc_id) {
                 let attrs = ecx.tcx.codegen_fn_attrs(def_id);
                 if let Some(section) = attrs.link_section {
@@ -3124,6 +3142,9 @@ pub(crate) fn place_allocation_at<'tcx>(
         Layout::from_size_align(alloc_size_usize, origin_alloc.align.bytes_usize()).unwrap(),
         ecx.machine.get_default_alloc_params(),
     );
+    if alloc_size_usize == 0 {
+        return new_allocation;
+    }
 
     let alloc_range = rustc_middle::mir::interpret::alloc_range(Size::ZERO, origin_alloc.size());
     let init_mask = origin_alloc.init_mask();

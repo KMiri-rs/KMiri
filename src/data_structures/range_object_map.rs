@@ -126,6 +126,11 @@ impl<T> RangeObjectMap<T> {
         self.v.remove(pos).data
     }
 
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.v.iter_mut().map(|e| &mut e.data)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.v.iter().map(|e| &e.data)
     }

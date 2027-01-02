@@ -249,6 +249,14 @@ fn remove_unreachable_tags<'tcx>(ecx: &mut MiriInterpCx<'tcx>, tags: FxHashSet<B
 }
 
 fn remove_unreachable_allocs<'tcx>(ecx: &mut MiriInterpCx<'tcx>, allocs: FxHashSet<AllocId>) {
+    // A freed private object may still be named by a dangling pointer. Keep
+    // its process address for diagnostics until the last provenance dies.
+    #[cfg(kmiri_snapshot)]
+    {
+        let mut inherited = std::mem::take(&mut ecx.machine.user_flows.inherited);
+        inherited.retain(|id, _| allocs.contains(id) || ecx.is_alloc_live(*id));
+        ecx.machine.user_flows.inherited = inherited;
+    }
     let allocs = LiveAllocs { ecx, collected: allocs };
     ecx.machine.allocation_spans.borrow_mut().retain(|id, _| allocs.is_live(*id));
     ecx.machine.symbolic_alignment.borrow_mut().retain(|id, _| allocs.is_live(*id));

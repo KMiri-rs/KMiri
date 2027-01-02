@@ -22,7 +22,7 @@ pub enum GlobalDataRaceHandler {
     Vclocks(Box<data_race::GlobalState>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum AllocDataRaceHandler {
     None,
     Genmc,

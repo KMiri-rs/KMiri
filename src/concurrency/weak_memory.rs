@@ -178,6 +178,17 @@ struct LoadInfo {
 }
 
 impl StoreBufferAlloc {
+    #[cfg(kmiri_snapshot)]
+    pub(crate) fn fork_pointers(&mut self, map: impl Fn(Provenance) -> Provenance) {
+        for buffer in self.store_buffers.get_mut().iter_mut() {
+            for entry in &mut buffer.buffer {
+                if let Some(Scalar::Ptr(ptr, _)) = &mut entry.val {
+                    *ptr = ptr.map_provenance(&map);
+                }
+            }
+        }
+    }
+
     pub fn new_allocation() -> Self {
         Self { store_buffers: RefCell::new(RangeObjectMap::new()) }
     }
