@@ -45,6 +45,7 @@ class Images(unittest.TestCase):
             self.assertEqual(result.returncode, 0, log)
             self.assertEqual(log.count("syscall 11("), 6, log)
             self.assertRegex(log, r"alpha::program::common::switch_here .*moved=true")
+            self.assertLess(log.index("flow 6: syscall 10"), log.index("flow 5: syscall 10"), log)
 
     def replace(self, name, source):
         self.addCleanup(self.build, "image", name, PASS / f"{name}.rs")

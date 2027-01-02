@@ -82,7 +82,7 @@ pub fn run(images: &[Image]) {
     smp::start_with_stack(1, other_cpu, 0, LINEAR + 0x0620_0000);
     let pos = begin(1, a, 0, 10);
     // CPU 1 completed its first trap while CPU 0 was inside alpha.
-    assert_eq!(STEP.load(Ordering::Acquire), 1);
+    wait(1);
     finish(1, pos, 10);
     STEP.store(2, Ordering::Release);
     wait(3);
