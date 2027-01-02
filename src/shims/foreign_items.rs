@@ -1197,17 +1197,22 @@ trait EvalContextExtPriv<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 ecx.user_fork(ecx.read_target_usize(parent)?, ecx.read_target_usize(child)?)?;
             }
-            "kern_miri_user_register" | "kern_miri_u_exec_bind" => {
-                let [ptr, len, arg] =
+            "kern_miri_user_register" => {
+                let [ptr, len, start] =
                     ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
                 let ptr = ecx.read_pointer(ptr)?;
                 let len = Size::from_bytes(ecx.read_target_usize(len)?);
                 let id = ecx.read_bytes_ptr_strip_provenance(ptr, len)?.to_vec();
-                if link_name.as_str() == "kern_miri_user_register" {
-                    image::register(ecx, id, ecx.read_pointer(arg)?)?;
-                } else {
-                    image::bind(ecx, id, ecx.read_target_usize(arg)?)?;
-                }
+                image::register(ecx, id, ecx.read_pointer(start)?)?;
+            }
+            "kern_miri_u_exec_bind" => {
+                let [ctx, ptr, len, bias] =
+                    ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;
+                let ctx = ecx.read_target_usize(ctx)?;
+                let ptr = ecx.read_pointer(ptr)?;
+                let len = Size::from_bytes(ecx.read_target_usize(len)?);
+                let id = ecx.read_bytes_ptr_strip_provenance(ptr, len)?.to_vec();
+                image::bind(ecx, ctx, id, ecx.read_target_usize(bias)?)?;
             }
             "kern_miri_user_end" => {
                 let [ctx] = ecx.check_shim_sig_lenient(abi, CanonAbi::Rust, link_name, args)?;

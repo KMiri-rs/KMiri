@@ -8,7 +8,7 @@ use memory::*;
 use user_step::{UserPosition, next_syscall};
 
 unsafe extern "Rust" {
-    fn kern_miri_u_exec_bind(id: *const u8, len: usize, bias: usize);
+    fn kern_miri_u_exec_bind(ctx: usize, id: *const u8, len: usize, bias: usize);
     fn kern_miri_user_end(ctx: usize);
 }
 
@@ -38,13 +38,12 @@ fn prepare(ctx: usize) {
 fn launch(ctx: usize, (id, pc): Image, bias: usize) -> UserPosition {
     unsafe {
         kern_miri_set_root_page_table(root(ctx));
-        kern_miri_u_exec_bind(id.as_ptr(), id.len(), bias);
+        kern_miri_u_exec_bind(ctx, id.as_ptr(), id.len(), bias);
     }
     UserPosition { pc: pc + bias, sp: BASE + 0xe000 + 16 * ctx, tls: BASE + 0xf000, values: [0; 4] }
 }
 
-fn begin(ctx: usize, image: Image, bias: usize, n: usize) -> UserPosition {
-    let mut pos = launch(ctx, image, bias);
+fn begin_bound(ctx: usize, mut pos: UserPosition, bias: usize, n: usize) -> UserPosition {
     let (nr, [initial, current, tls, zero, addr, tls_addr]) = next_syscall(ctx, &mut pos);
     assert_eq!([nr, initial, current, tls, zero], [10, n, n + ctx, 7 + ctx, ctx]);
     assert_eq!(tls_addr, pos.tls);
@@ -52,6 +51,11 @@ fn begin(ctx: usize, image: Image, bias: usize, n: usize) -> UserPosition {
     assert_eq!(unsafe { at(addr).cast::<usize>().read() }, n + ctx);
     pos.values[3] = bias;
     pos
+}
+
+fn begin(ctx: usize, image: Image, bias: usize, n: usize) -> UserPosition {
+    let pos = launch(ctx, image, bias);
+    begin_bound(ctx, pos, bias, n)
 }
 
 fn finish(ctx: usize, mut pos: UserPosition, n: usize) {
@@ -81,6 +85,8 @@ pub fn run(images: &[Image]) {
     // Replace a stopped process without ending the context beforehand.
     let _old = begin(1, a, 0, 10);
     finish(1, begin(1, b, 0x4000, 20), 20);
+    // Bind ctx 2 on CPU 0, then step it on CPU 1 (cross-thread exec_bind).
+    unsafe { kern_miri_u_exec_bind(2, b.0.as_ptr(), b.0.len(), 0) };
     SECOND.set(b).unwrap();
     smp::start_with_stack(1, other_cpu, 0, LINEAR + 0x0620_0000);
     let pos = begin(1, a, 0, 10);
@@ -104,7 +110,10 @@ fn wait(step: usize) {
     }
 }
 fn other_cpu(_: usize) {
-    let second = begin(2, *SECOND.get().unwrap(), 0, 20);
+    let (_, pc) = *SECOND.get().unwrap();
+    unsafe { kern_miri_set_root_page_table(root(2)) };
+    let pos = UserPosition { pc, sp: BASE + 0xe000 + 16 * 2, tls: BASE + 0xf000, values: [0; 4] };
+    let second = begin_bound(2, pos, 0, 20);
     STEP.store(1, Ordering::Release);
     wait(2);
     finish(2, second, 20);

@@ -541,6 +541,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         let Some(over) = flows.contexts.remove(&ctx) else {
             throw_unsup_format!("exit of an unknown user context");
         };
+        flows.images.clear_pending(ctx);
         let owners: FxHashSet<_> = over.iter().map(|&k| flows.flows[k].process).collect();
         let tids: Vec<_> = over.iter().map(|&k| flows.flows[k].thread).collect();
         this.user_flows_end(over)?;

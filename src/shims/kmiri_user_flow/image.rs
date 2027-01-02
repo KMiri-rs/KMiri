@@ -57,7 +57,7 @@ pub(super) struct LoadedInstance {
 #[derive(Default, Debug)]
 pub(super) struct Images {
     descriptors: FxHashMap<ImageId, Rc<KmiriImageDescriptor>>,
-    pending: FxHashMap<ThreadId, (ImageId, u64)>,
+    pending: FxHashMap<u64, (ImageId, u64)>,
     pub(super) live: FxHashMap<usize, LoadedInstance>,
 }
 
@@ -81,6 +81,10 @@ impl VisitProvenance for Images {
 impl Images {
     pub(super) fn enabled(&self) -> bool {
         !self.descriptors.is_empty()
+    }
+
+    pub(super) fn clear_pending(&mut self, ctx: u64) {
+        self.pending.remove(&ctx);
     }
 
     pub(super) fn owns(&self, owner: usize, id: AllocId) -> bool {
@@ -232,6 +236,7 @@ pub(crate) fn register<'tcx>(
 
 pub(crate) fn bind<'tcx>(
     ecx: &mut MiriInterpCx<'tcx>,
+    ctx: u64,
     bytes: Vec<u8>,
     bias: u64,
 ) -> InterpResult<'tcx> {
@@ -242,11 +247,10 @@ pub(crate) fn bind<'tcx>(
     }
     let id = ImageId(bytes);
     let images = &mut ecx.machine.user_flows.images;
-    let tid = ecx.machine.threads.active_thread();
-    if !images.descriptors.contains_key(&id) || images.pending.contains_key(&tid) {
+    if !images.descriptors.contains_key(&id) || images.pending.contains_key(&ctx) {
         throw_unsup_format!("unknown or already pending user image binding");
     }
-    images.pending.insert(tid, (id, bias));
+    images.pending.insert(ctx, (id, bias));
     interp_ok(())
 }
 
@@ -258,7 +262,7 @@ pub(super) fn start<'tcx>(
     why: Pointer,
 ) -> InterpResult<'tcx, bool> {
     let images = &mut ecx.machine.user_flows.images;
-    let Some((id, load_bias)) = images.pending.remove(&ecx.machine.threads.active_thread()) else {
+    let Some((id, load_bias)) = images.pending.remove(&ctx) else {
         return interp_ok(false);
     };
     let image = images.descriptors[&id].clone();
