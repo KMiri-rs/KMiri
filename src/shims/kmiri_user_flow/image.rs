@@ -409,7 +409,7 @@ pub(crate) fn static_ptr<'tcx>(
         throw_unsup_format!("ELF layout mismatch for {symbol}");
     }
     let page = mirch::page_size();
-    let writable = alloc.mutability == rustc_ast::Mutability::Mut;
+    let writable = tls || alloc.mutability == rustc_ast::Mutability::Mut;
     let pa = if len == 0 {
         mirch::physical_mem()
             .page_table()
@@ -461,6 +461,9 @@ pub(crate) fn static_ptr<'tcx>(
     }
     let mut placed = crate::machine::place_allocation_at(ecx, pa, &adjusted);
     let kind = if tls {
+        // TLS allocations are deallocated via `deallocate_ptr` when the thread exits,
+        // matching `concurrency/thread.rs`.
+        placed.mutability = rustc_ast::Mutability::Mut;
         MiriMemoryKind::Tls.into()
     } else {
         placed.mutability = alloc.mutability;
@@ -473,17 +476,38 @@ pub(crate) fn static_ptr<'tcx>(
     interp_ok(Some(ptr))
 }
 
-pub(super) fn unload(ecx: &mut MiriInterpCx<'_>, owner: usize) {
-    let Some(instance) = ecx.machine.user_flows.images.live.remove(&owner) else { return };
+pub(super) fn free_placed_alloc<'tcx>(
+    ecx: &mut MiriInterpCx<'tcx>,
+    ptr: StrictPointer,
+    kind: MemoryKind,
+) -> InterpResult<'tcx> {
+    let id = ptr.provenance.get_alloc_id().unwrap();
+    if !ecx.is_alloc_live(id) {
+        return interp_ok(());
+    }
+    if ecx.memory.alloc_map().get(id).is_some_and(|(_, a)| a.mutability.is_not()) {
+        let info = ecx.get_alloc_info(id);
+        ecx.machine.free_alloc_id(id, info.size, info.align, kind);
+        ecx.memory.alloc_map().remove(&id);
+        return interp_ok(());
+    }
+    ecx.machine.ended_thread_local.set(Some(id));
+    let freed = ecx.deallocate_ptr(ptr.into(), None, kind);
+    ecx.machine.ended_thread_local.set(None);
+    freed
+}
+
+pub(super) fn unload<'tcx>(ecx: &mut MiriInterpCx<'tcx>, owner: usize) -> InterpResult<'tcx> {
+    let Some(instance) = ecx.machine.user_flows.images.live.remove(&owner) else {
+        return interp_ok(());
+    };
     for id in instance.functions.into_inner() {
         ecx.machine.alloc_addresses.borrow_mut().layout_fn_vaddr.remove(&id);
     }
-    // As for the kernel image, discard even immutable backing without
-    // deallocating the kernel-owned frames or requiring the old root active.
+    // Discard even immutable backing without deallocating kernel-owned frames
+    // or requiring the old address space to still be active.
     for ptr in instance.globals.into_inner().into_values() {
-        let id = ptr.provenance.get_alloc_id().unwrap();
-        let info = ecx.get_alloc_info(id);
-        ecx.machine.free_alloc_id(id, info.size, info.align, MiriMemoryKind::Kernel.into());
-        ecx.memory.alloc_map().remove(&id);
+        free_placed_alloc(ecx, ptr, MiriMemoryKind::Kernel.into())?;
     }
+    interp_ok(())
 }

@@ -8,6 +8,8 @@ unsafe extern "C" {
 
 #[thread_local]
 static mut TLS: usize = 7;
+#[thread_local]
+static IMMUT_TLS: usize = 99;
 static mut ZERO: usize = 0;
 static ZST: () = ();
 
@@ -44,7 +46,7 @@ pub fn start(sp: usize) {
                 TLS,
                 TABLE.callback as usize,
                 *NESTED.data,
-                0,
+                IMMUT_TLS,
             ],
         );
     }

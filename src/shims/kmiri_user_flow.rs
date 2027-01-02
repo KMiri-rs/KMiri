@@ -550,19 +550,15 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             let leader = &mut flows.flows[owner];
             let tls = this.machine.threads.take_user_tls(&tids, &leader.process_globals, last);
             for ptr in tls {
-                // An exec may already have switched to another page table.
-                let ptr = if this.machine.user_flows.images.live.contains_key(&owner) {
-                    let id = ptr.provenance.get_alloc_id().unwrap();
-                    let pa = this.machine.alloc_addresses.borrow().get_base_addr(id);
-                    let va = mirch::kernel_code_paddr_to_vaddr(pa as usize);
-                    StrictPointer::new(ptr.provenance, Size::from_bytes(va))
+                // An exec or exit may already have switched to another page table.
+                if this.machine.user_flows.images.live.contains_key(&owner) {
+                    image::free_placed_alloc(this, ptr, MiriMemoryKind::Tls.into())?;
                 } else {
-                    ptr
-                };
-                this.deallocate_ptr(ptr.into(), None, MiriMemoryKind::Tls.into())?;
+                    this.deallocate_ptr(ptr.into(), None, MiriMemoryKind::Tls.into())?;
+                }
             }
             if last {
-                image::unload(this, owner);
+                image::unload(this, owner)?;
                 let leader = &mut this.machine.user_flows.flows[owner];
                 leader.process_globals.clear();
                 for id in std::mem::take(&mut leader.heap) {

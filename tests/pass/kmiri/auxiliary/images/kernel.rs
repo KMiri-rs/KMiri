@@ -23,10 +23,12 @@ fn prepare(ctx: usize) {
     let pt = root(ctx);
     let frame = SRC + 0x200000 * ctx;
     unsafe {
-        kern_miri_alloc_pages(pt, 3);
-        kern_miri_pool_born(at(KERNEL + pt), 3 * 4096, 4096);
+        kern_miri_alloc_pages(pt, 4);
+        kern_miri_pool_born(at(KERNEL + pt), 4 * 4096, 4096);
         kern_miri_alloc_pages(frame, 16);
         at(KERNEL + pt + 256 * 8).cast::<usize>().write(0x81);
+        at(KERNEL + pt + 511 * 8).cast::<usize>().write((pt + 3 * 4096) | 3);
+        at(KERNEL + pt + 3 * 4096 + 510 * 8).cast::<usize>().write(0x83);
         at(KERNEL + pt).cast::<usize>().write((pt + 4096) | 7);
         at(KERNEL + pt + 4096 + 8).cast::<usize>().write((pt + 8192) | 7);
         at(KERNEL + pt + 8192).cast::<usize>().write(frame | 0x87);
@@ -54,9 +56,10 @@ fn begin(ctx: usize, image: Image, bias: usize, n: usize) -> UserPosition {
 
 fn finish(ctx: usize, mut pos: UserPosition, n: usize) {
     unsafe { kern_miri_set_root_page_table(root(ctx)) };
-    let (nr, [indirect, foreign, tls, function, nested, _]) = next_syscall(ctx, &mut pos);
+    let (nr, [indirect, foreign, tls, function, nested, extra]) = next_syscall(ctx, &mut pos);
     assert_eq!([nr, indirect, foreign, tls], [11, 2 * n + ctx, n + ctx, 7 + ctx]);
     assert_eq!(nested, n + ctx);
+    assert_eq!(extra, 99);
     let bias = pos.values[3];
     assert!((BASE + bias..BASE + bias + 4096).contains(&function));
     unsafe { kern_miri_user_end(ctx) };
