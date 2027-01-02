@@ -3115,6 +3115,9 @@ pub(crate) fn place_allocation_at<'tcx>(
         Layout::from_size_align(alloc_size_usize, origin_alloc.align.bytes_usize()).unwrap(),
         ecx.machine.get_default_alloc_params(),
     );
+    if alloc_size_usize == 0 {
+        return new_allocation;
+    }
 
     let alloc_range = rustc_middle::mir::interpret::alloc_range(Size::ZERO, origin_alloc.size());
     let init_mask = origin_alloc.init_mask();

@@ -9,6 +9,7 @@ unsafe extern "C" {
 #[thread_local]
 static mut TLS: usize = 7;
 static mut ZERO: usize = 0;
+static ZST: () = ();
 
 struct Table {
     data: *mut usize,
@@ -31,6 +32,7 @@ pub fn start(sp: usize) {
         let initial = *TABLE.data;
         *TABLE.data += token;
         TLS += token;
+        let () = ZST;
         switch_here();
         ZERO += token;
         call(10, [initial, counter, TLS, ZERO, TABLE.data.addr(), (&raw const TLS).addr()]);

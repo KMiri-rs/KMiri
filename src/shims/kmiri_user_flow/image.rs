@@ -410,23 +410,33 @@ pub(crate) fn static_ptr<'tcx>(
     }
     let page = mirch::page_size();
     let writable = alloc.mutability == rustc_ast::Mutability::Mut;
-    let mut pa = 0;
-    let mut done = 0;
-    while done < len.max(1) as usize {
-        let va = addr as usize + done;
-        let Ok(p) = mirch::physical_mem().page_table().unwrap().user_walk(va, writable) else {
-            throw_unsup_format!("missing user page for {symbol} at {va:#x}")
-        };
-        if done == 0 {
-            pa = p;
+    let pa = if len == 0 {
+        mirch::physical_mem()
+            .page_table()
+            .unwrap()
+            .user_walk(addr as usize, false)
+            .unwrap_or(addr as usize)
+    } else {
+        let mut pa = 0;
+        let mut done = 0;
+        while done < len as usize {
+            let va = addr as usize + done;
+            let Ok(p) = mirch::physical_mem().page_table().unwrap().user_walk(va, writable) else {
+                throw_unsup_format!("missing user page for {symbol} at {va:#x}")
+            };
+            if done == 0 {
+                pa = p;
+            }
+            if p != pa + done
+                || mirch::physical_mem().page_states.get(p / page)
+                    != Some(&mirch::PageState::Untyped)
+            {
+                throw_unsup_format!("user static {symbol} needs contiguous allocated frames");
+            }
+            done += page - va % page;
         }
-        if p != pa + done
-            || mirch::physical_mem().page_states.get(p / page) != Some(&mirch::PageState::Untyped)
-        {
-            throw_unsup_format!("user static {symbol} needs contiguous allocated frames");
-        }
-        done += page - va % page;
-    }
+        pa
+    };
     let id = ecx.tcx.reserve_alloc_id();
     let tag = ecx.object_root_tag(id);
     let ptr =
@@ -444,7 +454,7 @@ pub(crate) fn static_ptr<'tcx>(
         },
         |ptr| ecx.global_root_pointer(ptr),
     )?;
-    if mirch::overlapping_allocation(ecx, pa, len as usize).is_some()
+    if (len > 0 && mirch::overlapping_allocation(ecx, pa, len as usize).is_some())
         || !pa.is_multiple_of(alloc.align.bytes_usize())
     {
         throw_unsup_format!("overlapping or misaligned image static {symbol}");
