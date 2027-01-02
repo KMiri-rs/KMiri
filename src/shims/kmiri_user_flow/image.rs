@@ -31,7 +31,7 @@ struct Segment {
 #[derive(Debug)]
 pub(crate) struct KmiriImageDescriptor {
     id: ImageId,
-    krate: CrateNum,
+    crates: FxHashSet<CrateNum>,
     entry: u64,
     start: Pointer,
     segments: Vec<Segment>,
@@ -134,8 +134,12 @@ pub(crate) fn is_freestanding_c_shim(name: &str) -> bool {
 
 /// The kernel linker must ignore image exports even before registration.
 pub(crate) fn is_image_crate(ecx: &MiriInterpCx<'_>, krate: CrateNum) -> bool {
+    let crate_name = ecx.tcx.crate_name(krate);
+    let crate_name = crate_name.as_str();
     ecx.machine.kmiri_toml.as_ref().and_then(|c| c.user()).is_some_and(|user| {
-        user.binary.iter().any(|b| b.rlib_crate == ecx.tcx.crate_name(krate).as_str())
+        user.binary
+            .iter()
+            .any(|b| b.rlib_crate == crate_name || b.rlib_deps.iter().any(|d| d == crate_name))
     })
 }
 
@@ -211,11 +215,20 @@ pub(crate) fn register<'tcx>(
             table.insert(name.to_owned(), (sym.address(), sym.size()));
         }
     }
+    let mut crates = FxHashSet::default();
+    crates.insert(krate);
+    for dep in &config.rlib_deps {
+        let Some(&dep_cnum) = tcx.crates(()).iter().find(|&&c| tcx.crate_name(c).as_str() == dep)
+        else {
+            throw_unsup_format!("missing dependency crate {dep} for image {name}");
+        };
+        crates.insert(dep_cnum);
+    }
     let prefix = format!("__kmiri_img_{name}_");
     let mut exports = FxHashMap::default();
     let mut exported_statics = Vec::new();
     crate::helpers::iter_exported_symbols(tcx, |cnum, def, _| {
-        if cnum != krate {
+        if !crates.contains(&cnum) {
             return interp_ok(());
         }
         if tcx.is_static(def) && !tcx.is_thread_local_static(def) {
@@ -226,6 +239,10 @@ pub(crate) fn register<'tcx>(
         }
         if tcx.codegen_fn_attrs(def).symbol_name.is_some() {
             let symbol = tcx.symbol_name(ty::Instance::mono(tcx, def)).name;
+            // For shared dependency crates, only bind symbols linked into this ELF.
+            if cnum != krate && !functions.contains_key(symbol) && !statics.contains_key(symbol) {
+                return interp_ok(());
+            }
             let local = Symbol::intern(symbol.strip_prefix(&prefix).unwrap_or(symbol));
             if exports.insert(local, def).is_some() {
                 throw_unsup_format!("duplicate image symbol {local} in {name}");
@@ -233,9 +250,14 @@ pub(crate) fn register<'tcx>(
         }
         interp_ok(())
     })?;
+    for &cnum in &crates {
+        if !ecx.machine.user_relevant_crates.contains(&cnum) {
+            ecx.machine.user_relevant_crates.push(cnum);
+        }
+    }
     let image = KmiriImageDescriptor {
         id: id.clone(),
-        krate,
+        crates,
         start,
         entry: elf.entry(),
         segments,
@@ -245,7 +267,6 @@ pub(crate) fn register<'tcx>(
         exported_statics,
         exports,
     };
-    ecx.machine.user_relevant_crates.push(krate);
     ecx.machine.user_flows.images.descriptors.insert(id, Rc::new(image));
     interp_ok(())
 }
@@ -397,7 +418,7 @@ pub(crate) fn relocate<'tcx>(
             interp_ok(Some(ptr))
         }
         Some(GlobalAlloc::Function { instance: function })
-            if function.def_id().krate == instance.image.krate =>
+            if instance.image.crates.contains(&function.def_id().krate) =>
         {
             let symbol = ecx.tcx.symbol_name(function).name;
             let Some(&offset) = instance.image.functions.get(symbol) else {
@@ -423,8 +444,9 @@ pub(crate) fn static_ptr<'tcx>(
     def: DefId,
 ) -> InterpResult<'tcx, Option<StrictPointer>> {
     let Some(instance) = active(&ecx.machine) else { return interp_ok(None) };
-    if def.krate != instance.image.krate {
-        if ecx.machine.user_flows.images.descriptors.values().any(|d| d.krate == def.krate) {
+    if !instance.image.crates.contains(&def.krate) {
+        if ecx.machine.user_flows.images.descriptors.values().any(|d| d.crates.contains(&def.krate))
+        {
             throw_unsup_format!("static from a different user image");
         }
         return interp_ok(None);

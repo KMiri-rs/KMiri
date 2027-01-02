@@ -185,6 +185,8 @@ pub struct UserBinaryToml {
     pub name: String,
     pub build_id: String,
     pub rlib_crate: String,
+    #[serde(default)]
+    pub rlib_deps: Vec<String>,
     pub elf_path: String,
     #[serde(skip)]
     pub(crate) elf: std::sync::Arc<[u8]>,
@@ -212,6 +214,15 @@ fn load_user_binaries(path: &Path, binaries: &mut [UserBinaryToml]) -> Result<()
             || !crates.insert(&binary.rlib_crate)
         {
             return Err(format!("invalid or duplicate [[user.binary]]: {}", binary.name));
+        }
+        let mut deps = HashSet::new();
+        for dep in &binary.rlib_deps {
+            if dep.is_empty() || dep == &binary.rlib_crate || !deps.insert(dep) {
+                return Err(format!(
+                    "invalid or duplicate rlib_deps entry `{dep}` for {}",
+                    binary.name
+                ));
+            }
         }
     }
     Ok(())
