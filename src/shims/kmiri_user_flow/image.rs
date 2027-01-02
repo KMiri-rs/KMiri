@@ -38,6 +38,7 @@ pub(crate) struct KmiriImageDescriptor {
     functions: FxHashMap<String, u64>,
     statics: FxHashMap<String, (u64, u64)>,
     tls_offsets: FxHashMap<String, (u64, u64)>,
+    exported_statics: Vec<DefId>,
     pub(crate) exports: FxHashMap<Symbol, DefId>,
 }
 
@@ -59,6 +60,7 @@ pub(super) struct Images {
     descriptors: FxHashMap<ImageId, Rc<KmiriImageDescriptor>>,
     pending: FxHashMap<u64, (ImageId, u64)>,
     pub(super) live: FxHashMap<usize, LoadedInstance>,
+    initializing: Option<usize>,
 }
 
 impl VisitProvenance for Images {
@@ -110,6 +112,9 @@ fn address_space<'tcx>() -> InterpResult<'tcx, AddressSpaceId> {
 
 fn active<'a>(machine: &'a MiriMachine<'_>) -> Option<&'a LoadedInstance> {
     let flows = &machine.user_flows;
+    if let Some(owner) = flows.images.initializing {
+        return flows.images.live.get(&owner);
+    }
     if flows.images.live.is_empty() {
         return None;
     }
@@ -208,8 +213,18 @@ pub(crate) fn register<'tcx>(
     }
     let prefix = format!("__kmiri_img_{name}_");
     let mut exports = FxHashMap::default();
+    let mut exported_statics = Vec::new();
     crate::helpers::iter_exported_symbols(tcx, |cnum, def, _| {
-        if cnum == krate && tcx.codegen_fn_attrs(def).symbol_name.is_some() {
+        if cnum != krate {
+            return interp_ok(());
+        }
+        if tcx.is_static(def) && !tcx.is_thread_local_static(def) {
+            let symbol = tcx.symbol_name(ty::Instance::mono(tcx, def)).name;
+            if statics.contains_key(symbol) {
+                exported_statics.push(def);
+            }
+        }
+        if tcx.codegen_fn_attrs(def).symbol_name.is_some() {
             let symbol = tcx.symbol_name(ty::Instance::mono(tcx, def)).name;
             let local = Symbol::intern(symbol.strip_prefix(&prefix).unwrap_or(symbol));
             if exports.insert(local, def).is_some() {
@@ -227,6 +242,7 @@ pub(crate) fn register<'tcx>(
         functions,
         statics,
         tls_offsets,
+        exported_statics,
         exports,
     };
     ecx.machine.user_relevant_crates.push(krate);
@@ -328,6 +344,7 @@ pub(super) fn start<'tcx>(
         }
     }
     let func = image.start;
+    let exported_statics = image.exported_statics.clone();
     let owner = ecx.machine.user_flows.flows.len();
     ecx.machine.user_flows.images.live.insert(
         owner,
@@ -342,6 +359,15 @@ pub(super) fn start<'tcx>(
             globals: Default::default(),
         },
     );
+    ecx.machine.user_flows.images.initializing = Some(owner);
+    let init_res = (|| -> InterpResult<'tcx> {
+        for def in exported_statics {
+            static_ptr(ecx, def)?;
+        }
+        interp_ok(())
+    })();
+    ecx.machine.user_flows.images.initializing = None;
+    init_res?;
     ecx.user_flow_start(ctx, UserStart::Image(func), None, pos, why)?;
     interp_ok(true)
 }
@@ -425,15 +451,18 @@ pub(crate) fn static_ptr<'tcx>(
     else {
         throw_unsup_format!("invalid address for {symbol}")
     };
-    if !tls
-        && !image.segments.iter().any(|seg| {
+    let containing_seg = if !tls {
+        let Some(seg) = image.segments.iter().find(|seg| {
             offset >= seg.start
                 && offset + len <= seg.start + seg.size
                 && (alloc.mutability.is_not() || seg.writable)
-        })
-    {
-        throw_unsup_format!("static {symbol} outside its PT_LOAD");
-    }
+        }) else {
+            throw_unsup_format!("static {symbol} outside its PT_LOAD");
+        };
+        Some(seg)
+    } else {
+        None
+    };
     if alloc.size().bytes() != len || !addr.is_multiple_of(alloc.align.bytes()) {
         throw_unsup_format!("ELF layout mismatch for {symbol}");
     }
@@ -488,7 +517,32 @@ pub(crate) fn static_ptr<'tcx>(
     {
         throw_unsup_format!("overlapping or misaligned image static {symbol}");
     }
+    let mut modified = Vec::new();
+    if let Some(seg) = containing_seg
+        && len > 0
+    {
+        let seg_off = (offset - seg.start) as usize;
+        let live = unsafe { std::slice::from_raw_parts(mirch::paddr_to_mem(pa), len as usize) };
+        for i in 0..len as usize {
+            let expected = seg.data.get(seg_off + i).copied().unwrap_or(0);
+            if live[i] != expected {
+                modified.push((i, live[i]));
+            }
+        }
+    }
     let mut placed = crate::machine::place_allocation_at(ecx, pa, &adjusted);
+    for (i, byte) in modified {
+        placed
+            .write_scalar(
+                &ecx.tcx,
+                rustc_middle::mir::interpret::alloc_range(
+                    Size::from_bytes(i as u64),
+                    Size::from_bytes(1),
+                ),
+                Scalar::from_u8(byte),
+            )
+            .unwrap();
+    }
     let kind = if tls {
         // TLS allocations are deallocated via `deallocate_ptr` when the thread exits,
         // matching `concurrency/thread.rs`.
